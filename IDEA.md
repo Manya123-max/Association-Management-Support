@@ -1,0 +1,1 @@
+Azurity Pharmaceuticals is looking to transition from its existing TrackWise QMS and TrackWise DMS environment to Veeva Quality. The objective of the transition is to establish the target Veeva Quality environment while ensuring that relevant business and quality records are migrated securely, compliantly, and with minimal disruption to ongoing operations.

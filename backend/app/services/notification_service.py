@@ -1,0 +1,153 @@
+"""
+Persistent store for real-time operational notifications.
+Tracks auto-resolved tickets, human approval requests, and manager actions.
+"""
+import os
+import json
+import time
+import uuid
+import logging
+from typing import Dict, Any, List, Optional
+
+logger = logging.getLogger(__name__)
+
+DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
+NOTIFICATIONS_FILE = os.path.join(DATA_DIR, "notifications.json")
+OLD_NOTIFICATIONS_FILE = os.path.join(os.path.dirname(__file__), "notifications.json")
+MAX_NOTIFICATIONS = 200
+
+_notifications: List[Dict[str, Any]] = []
+
+
+def _load_from_disk():
+    global _notifications
+    os.makedirs(DATA_DIR, exist_ok=True)
+    
+    # Auto-migrate legacy file if new one doesn't exist
+    if not os.path.exists(NOTIFICATIONS_FILE) and os.path.exists(OLD_NOTIFICATIONS_FILE):
+        try:
+            import shutil
+            shutil.copy2(OLD_NOTIFICATIONS_FILE, NOTIFICATIONS_FILE)
+            logger.info(f"Migrated legacy notifications.json to {NOTIFICATIONS_FILE}")
+        except Exception as e:
+            logger.warning(f"Could not migrate legacy notifications: {e}")
+
+    target_file = NOTIFICATIONS_FILE if os.path.exists(NOTIFICATIONS_FILE) else OLD_NOTIFICATIONS_FILE
+    if os.path.exists(target_file):
+        try:
+            with open(target_file, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, list):
+                    _notifications = loaded
+                    logger.info(f"Loaded {len(_notifications)} notifications from disk")
+        except Exception as e:
+            logger.warning(f"Could not load notifications from disk ({e}). Initializing clean state.")
+            _notifications = []
+
+
+def _save_to_disk():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp_file = f"{NOTIFICATIONS_FILE}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(_notifications, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_file, NOTIFICATIONS_FILE)
+    except Exception as e:
+        logger.warning(f"Could not save notifications to disk: {e}")
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except Exception:
+                pass
+
+
+# Initialize on import
+_load_from_disk()
+
+
+class NotificationService:
+    def add_notification(
+        self,
+        ticket_id: str,
+        notif_type: str,  # "auto-resolved", "approval-required", "approved"
+        title: str,
+        message: str,
+        severity: str = "info",  # "success", "warning", "error", "info"
+        operational_priority: str = "P2",
+        effort_level: str = "Low",
+        security_risk: str = "Secure",
+        sfdc_case_id: Optional[str] = None,
+        sfdc_url: Optional[str] = None,
+        summary: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Creates and persists a new operational notification."""
+        global _notifications
+        now = time.time()
+        notif_id = f"notif-{notif_type}-{ticket_id}-{int(now)}"
+
+        # Avoid immediate duplicate notifications for the same ticket and type
+        for existing in _notifications[:10]:
+            if existing.get("ticketId") == ticket_id and existing.get("type") == notif_type:
+                return existing
+
+        notif = {
+            "id": notif_id,
+            "ticketId": ticket_id,
+            "ticket_id": ticket_id,
+            "type": notif_type,
+            "notif_type": notif_type,
+            "title": title,
+            "message": message,
+            "time": "Just now",
+            "timestamp": now,
+            "severity": severity,
+            "unread": True,
+            "operationalPriority": operational_priority,
+            "effortLevel": effort_level,
+            "securityRisk": security_risk,
+            "sfdcCaseId": sfdc_case_id,
+            "sfdcUrl": sfdc_url,
+            "summary": summary or message
+        }
+
+        _notifications.insert(0, notif)
+        while len(_notifications) > MAX_NOTIFICATIONS:
+            _notifications.pop()
+        _save_to_disk()
+        return notif
+
+    def get_notifications(self, limit: int = 50, unread_only: bool = False) -> List[Dict[str, Any]]:
+        """Returns notifications ordered newest first."""
+        items = _notifications
+        if unread_only:
+            items = [n for n in items if n.get("unread")]
+        return items[:limit]
+
+    def mark_as_read(self, notif_id: str) -> bool:
+        """Marks a notification as read."""
+        for n in _notifications:
+            if n.get("id") == notif_id:
+                n["unread"] = False
+                _save_to_disk()
+                return True
+        return False
+
+    def mark_all_read(self) -> int:
+        """Marks all notifications as read."""
+        count = 0
+        for n in _notifications:
+            if n.get("unread"):
+                n["unread"] = False
+                count += 1
+        if count > 0:
+            _save_to_disk()
+        return count
+
+    def get_unread_count(self) -> int:
+        """Returns the number of unread notifications."""
+        return sum(1 for n in _notifications if n.get("unread"))
+
+
+notification_service = NotificationService()
