@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
+import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -16,6 +17,7 @@ export function ResolutionWorkspacePage() {
   const [liveRun, setLiveRun] = useState(null);
   const [planData, setPlanData] = useState(null);
   const [isRejecting, setIsRejecting] = useState(false);
+  const [isModalOpen, setIsModalOpen] = useState(false);
 
   const fetchLiveRun = async () => {
     if (!targetId) return;
@@ -99,6 +101,7 @@ export function ResolutionWorkspacePage() {
 
   let specialistName = "Record Creation Specialist";
   let step3Action = "Processes CRM Support Case creation";
+  let step4Action = "Creates Case & posts Jira resolution";
   let workBriefTitle = "Record Creation Specialist Work Brief";
   let briefBadge = "Case Formulated";
   let briefParams = [
@@ -108,9 +111,22 @@ export function ResolutionWorkspacePage() {
     { label: "Salesforce Integration", value: "Salesforce REST API Connected" }
   ];
 
-  if (summaryLower.includes("doctor") || titleLower.includes("cardiorelief") || idUpper === "KAN-5" || (titleLower.includes("demo") && !titleLower.includes("lead"))) {
+  if (summaryLower.includes("cycle") || titleLower.includes("cycle") || summaryLower.includes("excel") || titleLower.includes("excel") || summaryLower.includes("target") || idUpper.startsWith("DEEP") || idUpper === "DEEP-1") {
+    specialistName = "Cycle Plan Data Ingestion Specialist";
+    step3Action = "Ingests Excel sheet & prepares Cycle Plan records";
+    step4Action = "Creates Cycle_Plan__c & Target records in Salesforce";
+    workBriefTitle = "Cycle Plan Data Ingestion Work Brief";
+    briefBadge = "Records Formulated";
+    briefParams = [
+      { label: "Target Objects", value: "Cycle_Plan__c, Cycle_Plan_Target__c" },
+      { label: "Record Owner", value: "Manya (manya.m@forcecloudlabs.com)" },
+      { label: "Ingestion Source", value: "Attached Excel Sheet Data Import" },
+      { label: "Salesforce Integration", value: "Salesforce REST API Connected" }
+    ];
+  } else if (summaryLower.includes("doctor") || titleLower.includes("cardiorelief") || idUpper === "KAN-5" || (titleLower.includes("demo") && !titleLower.includes("lead"))) {
     specialistName = "Healthcare Visit Specialist";
     step3Action = "Prepares doctor demo visit parameters";
+    step4Action = "Schedules Visit record & posts Jira resolution";
     workBriefTitle = "Healthcare Visit Specialist Work Brief";
     briefBadge = "Visit Scheduled";
     briefParams = [
@@ -122,6 +138,7 @@ export function ResolutionWorkspacePage() {
   } else if (titleLower.includes("lead") || idUpper === "KAN-7") {
     specialistName = "Lead Generation Specialist";
     step3Action = "Creates verified Lead record in Salesforce";
+    step4Action = "Creates Lead record & posts Jira resolution";
     workBriefTitle = "Lead Generation Specialist Work Brief";
     briefBadge = "Lead Formulated";
     briefParams = [
@@ -134,6 +151,7 @@ export function ResolutionWorkspacePage() {
   } else if (titleLower.includes("custom object") || summaryLower.includes("equipment_order") || idUpper === "KAN-3") {
     specialistName = "Custom Object Architect";
     step3Action = "Provisions Equipment_Order__c schema entity";
+    step4Action = "Deploys Custom Object & posts Jira resolution";
     workBriefTitle = "Custom Object Architect Work Brief";
     briefBadge = "Schema Defined";
     briefParams = [
@@ -145,6 +163,7 @@ export function ResolutionWorkspacePage() {
   } else if (titleLower.includes("relationship") || titleLower.includes("field") || idUpper === "KAN-4") {
     specialistName = "Field & Relationship Agent";
     step3Action = "Creates Lookup field Hospital_Affiliation__c";
+    step4Action = "Creates Custom Field & posts Jira resolution";
     workBriefTitle = "Field & Relationship Agent Work Brief";
     briefBadge = "Relationship Mapped";
     briefParams = [
@@ -156,6 +175,7 @@ export function ResolutionWorkspacePage() {
   } else if (titleLower.includes("repair") || titleLower.includes("missing field") || idUpper === "KAN-2") {
     specialistName = "Missing Field Auto-Repair Agent";
     step3Action = "Auto-heals missing schema fields";
+    step4Action = "Heals schema, creates record & posts Jira resolution";
     workBriefTitle = "Missing Field Auto-Repair Work Brief";
     briefBadge = "Schema Healed";
     briefParams = [
@@ -337,12 +357,12 @@ export function ResolutionWorkspacePage() {
           ) : isPendingApproval ? (
             <div className="flex items-center gap-2">
               <button 
-                onClick={handleRejectPlan} 
-                disabled={isExecuting || isRejecting} 
-                className="h-9 px-3.5 flex items-center gap-1.5 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold border border-rose-300 shadow-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                onClick={() => setIsModalOpen(true)}
+                disabled={isExecuting} 
+                className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-on-amber-container font-black text-xs shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer animate-pulse"
               >
-                <span className="material-symbols-outlined text-sm text-rose-600">close</span>
-                <span>{isRejecting ? "Rejecting..." : "Reject Plan"}</span>
+                <span className="material-symbols-outlined text-sm">warning</span>
+                <span>Review Warning &amp; Grant Permission</span>
               </button>
 
               <button 
@@ -351,7 +371,7 @@ export function ResolutionWorkspacePage() {
                 className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-sm">verified</span>
-                <span>{isExecuting ? "Executing Plan..." : "Approve & Execute Resolution"}</span>
+                <span>{isExecuting ? "Executing Plan..." : "Quick Approve"}</span>
               </button>
             </div>
           ) : (
@@ -457,7 +477,7 @@ export function ResolutionWorkspacePage() {
                   <span className="text-xs font-extrabold uppercase">4. Salesforce Sync Agent</span>
                   {activeAgentStep === 4 && <span className="text-[10px] font-extrabold uppercase animate-pulse">Syncing...</span>}
                 </div>
-                <span className="text-xs font-medium">Creates Case & posts Jira resolution</span>
+                <span className="text-xs font-medium">{step4Action}</span>
               </div>
             </div>
           </div>
@@ -476,19 +496,20 @@ export function ResolutionWorkspacePage() {
                   ? "bg-amber-100 text-amber-900 border border-amber-300" 
                   : "bg-secondary-fixed text-on-secondary-fixed"
               }`}>
-                {isPendingApproval ? "Awaiting L1/L2 Approval" : briefBadge}
+                {isPendingApproval ? "Awaiting Approval" : briefBadge}
               </span>
             </div>
 
             {planData?.classification?.complexity_reason && (
-              <div className="p-3 rounded-lg bg-amber-500/10 border-l-4 border-amber-500 text-xs flex flex-col gap-1">
-                <span className="font-extrabold uppercase text-[10px] text-amber-900 flex items-center gap-1">
-                  <span className="material-symbols-outlined text-sm text-amber-700">security</span>
-                  Complexity Reason &amp; Blast Radius:
+              <div className="p-3 rounded-lg bg-amber-100 border-l-4 border-amber-500 text-xs flex flex-col gap-1 shadow-2xs">
+                <span className="font-black uppercase text-[11px] text-amber-950 flex items-center gap-1">
+                  <span className="material-symbols-outlined text-sm text-amber-800">shield</span>
+                  Why Approval is Required &amp; System Impact:
                 </span>
-                <p className="text-on-surface text-xs font-medium leading-relaxed">{planData.classification.complexity_reason}</p>
+                <p className="text-amber-950 text-xs font-bold leading-relaxed">{planData.classification.complexity_reason}</p>
               </div>
             )}
+
 
             {planData?.proposed_plan && planData.proposed_plan.length > 0 ? (
               <div className="overflow-x-auto">
@@ -676,6 +697,23 @@ export function ResolutionWorkspacePage() {
           </div>
         </div>
       </div>
+
+      {/* Tier 2 (L2) Warning & Permission Approval Pop-Up Modal */}
+      <ApprovalWarningModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        ticket={ticket}
+        planData={planData}
+        onApproved={() => {
+          refreshTickets();
+          fetchLiveRun();
+          fetchPlan();
+        }}
+        onRejected={() => {
+          refreshTickets();
+          fetchPlan();
+        }}
+      />
     </div>
   );
 }

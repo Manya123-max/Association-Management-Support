@@ -1,5 +1,1040 @@
 [
   {
+    "run_id": "ALPHA-40",
+    "plan_id": "plan_ALPHA-404",
+    "ticket_id": "ALPHA-404",
+    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-404)",
+    "priority": "High",
+    "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "target_system": "Salesforce",
+        "action": "TOOLING_DDL_FIELD",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c",
+          "project_id": "Project_Alpha"
+        },
+        "risk_level": "HIGH"
+      },
+      {
+        "step_number": 2,
+        "target_system": "Salesforce",
+        "action": "VALIDATE_SCHEMA",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c"
+        },
+        "risk_level": "MEDIUM"
+      }
+    ],
+    "classification": {
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "is_complex": true,
+      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+      "confidence_score": 0.96,
+      "target_objects": [
+        "CustomField"
+      ],
+      "project_id": "Project_Alpha",
+      "security_eval": {
+        "security_risk_score": 7,
+        "is_privilege_escalation": false,
+        "is_ddl_mutation": true,
+        "prohibited_actions_detected": [],
+        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
+      },
+      "agent_effort_eval": {
+        "agent_effort_score": 5,
+        "step_count": 2,
+        "requires_sandbox_dry_run": true,
+        "requires_log_diagnostics": false
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Alpha"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ]
+    },
+    "pending_plan": {
+      "issue_key": "ALPHA-404",
+      "plan_id": "plan_ALPHA-404",
+      "status": "PENDING_APPROVAL",
+      "project_id": "Project_Alpha",
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "classification": {
+        "tier": "L2",
+        "execution_mode": "WARNING_POPUP_L2",
+        "is_complex": true,
+        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "confidence_score": 0.96,
+        "target_objects": [
+          "CustomField"
+        ],
+        "project_id": "Project_Alpha",
+        "security_eval": {
+          "security_risk_score": 7,
+          "is_privilege_escalation": false,
+          "is_ddl_mutation": true,
+          "prohibited_actions_detected": [],
+          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
+        },
+        "agent_effort_eval": {
+          "agent_effort_score": 5,
+          "step_count": 2,
+          "requires_sandbox_dry_run": true,
+          "requires_log_diagnostics": false
+        },
+        "proposed_plan": [
+          {
+            "step_number": 1,
+            "target_system": "Salesforce",
+            "action": "TOOLING_DDL_FIELD",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c",
+              "project_id": "Project_Alpha"
+            },
+            "risk_level": "HIGH"
+          },
+          {
+            "step_number": 2,
+            "target_system": "Salesforce",
+            "action": "VALIDATE_SCHEMA",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c"
+            },
+            "risk_level": "MEDIUM"
+          }
+        ]
+      },
+      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'.",
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Alpha"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ],
+      "raw_ticket": {
+        "id": "ALPHA-404",
+        "key": "ALPHA-404",
+        "fields": {
+          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-404)",
+          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (ALPHA-404).",
+          "status": {
+            "name": "Awaiting Approval"
+          },
+          "priority": {
+            "name": "High"
+          },
+          "issuetype": {
+            "name": "Task"
+          }
+        }
+      }
+    },
+    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Ingested ALPHA-404",
+        "timestamp": 1790324754.2693017
+      },
+      {
+        "step": "Two-Tier Classifier",
+        "status": "completed",
+        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "timestamp": 1790324757.2693017
+      },
+      {
+        "step": "Human Gatekeeper",
+        "status": "paused",
+        "detail": "Execution paused awaiting L1/L2 approval",
+        "timestamp": 1790324759.2693017
+      },
+      {
+        "step": "Salesforce Execution",
+        "status": "blocked",
+        "detail": "Waiting for authorization",
+        "timestamp": null
+      }
+    ],
+    "salesforce_id": null,
+    "salesforce_url": null,
+    "error": null,
+    "started_at": 1790324754.2693017,
+    "finished_at": null,
+    "duration_ms": null
+  },
+  {
+    "run_id": "BETA-505",
+    "plan_id": "plan_BETA-505",
+    "ticket_id": "BETA-505",
+    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-505)",
+    "priority": "High",
+    "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "target_system": "Salesforce",
+        "action": "TOOLING_DDL_FIELD",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c",
+          "project_id": "Project_Beta"
+        },
+        "risk_level": "HIGH"
+      },
+      {
+        "step_number": 2,
+        "target_system": "Salesforce",
+        "action": "VALIDATE_SCHEMA",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c"
+        },
+        "risk_level": "MEDIUM"
+      }
+    ],
+    "classification": {
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "is_complex": true,
+      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+      "confidence_score": 0.96,
+      "target_objects": [
+        "CustomField"
+      ],
+      "project_id": "Project_Beta",
+      "security_eval": {
+        "security_risk_score": 7,
+        "is_privilege_escalation": false,
+        "is_ddl_mutation": true,
+        "prohibited_actions_detected": [],
+        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
+      },
+      "agent_effort_eval": {
+        "agent_effort_score": 5,
+        "step_count": 2,
+        "requires_sandbox_dry_run": true,
+        "requires_log_diagnostics": false
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Beta"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ]
+    },
+    "pending_plan": {
+      "issue_key": "BETA-505",
+      "plan_id": "plan_BETA-505",
+      "status": "PENDING_APPROVAL",
+      "project_id": "Project_Beta",
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "classification": {
+        "tier": "L2",
+        "execution_mode": "WARNING_POPUP_L2",
+        "is_complex": true,
+        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "confidence_score": 0.96,
+        "target_objects": [
+          "CustomField"
+        ],
+        "project_id": "Project_Beta",
+        "security_eval": {
+          "security_risk_score": 7,
+          "is_privilege_escalation": false,
+          "is_ddl_mutation": true,
+          "prohibited_actions_detected": [],
+          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
+        },
+        "agent_effort_eval": {
+          "agent_effort_score": 5,
+          "step_count": 2,
+          "requires_sandbox_dry_run": true,
+          "requires_log_diagnostics": false
+        },
+        "proposed_plan": [
+          {
+            "step_number": 1,
+            "target_system": "Salesforce",
+            "action": "TOOLING_DDL_FIELD",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c",
+              "project_id": "Project_Beta"
+            },
+            "risk_level": "HIGH"
+          },
+          {
+            "step_number": 2,
+            "target_system": "Salesforce",
+            "action": "VALIDATE_SCHEMA",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c"
+            },
+            "risk_level": "MEDIUM"
+          }
+        ]
+      },
+      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'.",
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Beta"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ],
+      "raw_ticket": {
+        "id": "BETA-505",
+        "key": "BETA-505",
+        "fields": {
+          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-505)",
+          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (BETA-505).",
+          "status": {
+            "name": "Awaiting Approval"
+          },
+          "priority": {
+            "name": "High"
+          },
+          "issuetype": {
+            "name": "Task"
+          }
+        }
+      }
+    },
+    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Ingested BETA-505",
+        "timestamp": 1790324391.9418602
+      },
+      {
+        "step": "Two-Tier Classifier",
+        "status": "completed",
+        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "timestamp": 1790324394.9418602
+      },
+      {
+        "step": "Human Gatekeeper",
+        "status": "paused",
+        "detail": "Execution paused awaiting L1/L2 approval",
+        "timestamp": 1790324396.9418602
+      },
+      {
+        "step": "Salesforce Execution",
+        "status": "blocked",
+        "detail": "Waiting for authorization",
+        "timestamp": null
+      }
+    ],
+    "salesforce_id": null,
+    "salesforce_url": null,
+    "error": null,
+    "started_at": 1790324350.1029317,
+    "finished_at": null,
+    "duration_ms": null
+  },
+  {
+    "run_id": "GAMMA-30",
+    "plan_id": "plan_GAMMA-303",
+    "ticket_id": "GAMMA-303",
+    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (GAMMA-303)",
+    "priority": "High",
+    "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "target_system": "Salesforce",
+        "action": "TOOLING_DDL_FIELD",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c",
+          "project_id": "Project_Gamma"
+        },
+        "risk_level": "HIGH"
+      },
+      {
+        "step_number": 2,
+        "target_system": "Salesforce",
+        "action": "VALIDATE_SCHEMA",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c"
+        },
+        "risk_level": "MEDIUM"
+      }
+    ],
+    "classification": {
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "is_complex": true,
+      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+      "confidence_score": 0.96,
+      "target_objects": [
+        "CustomField"
+      ],
+      "project_id": "Project_Gamma",
+      "security_eval": {
+        "security_risk_score": 7,
+        "is_privilege_escalation": false,
+        "is_ddl_mutation": true,
+        "prohibited_actions_detected": [],
+        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Gamma'."
+      },
+      "agent_effort_eval": {
+        "agent_effort_score": 5,
+        "step_count": 2,
+        "requires_sandbox_dry_run": true,
+        "requires_log_diagnostics": false
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Gamma"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ]
+    },
+    "pending_plan": {
+      "issue_key": "GAMMA-303",
+      "plan_id": "plan_GAMMA-303",
+      "status": "PENDING_APPROVAL",
+      "project_id": "Project_Gamma",
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "classification": {
+        "tier": "L2",
+        "execution_mode": "WARNING_POPUP_L2",
+        "is_complex": true,
+        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "confidence_score": 0.96,
+        "target_objects": [
+          "CustomField"
+        ],
+        "project_id": "Project_Gamma",
+        "security_eval": {
+          "security_risk_score": 7,
+          "is_privilege_escalation": false,
+          "is_ddl_mutation": true,
+          "prohibited_actions_detected": [],
+          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Gamma'."
+        },
+        "agent_effort_eval": {
+          "agent_effort_score": 5,
+          "step_count": 2,
+          "requires_sandbox_dry_run": true,
+          "requires_log_diagnostics": false
+        },
+        "proposed_plan": [
+          {
+            "step_number": 1,
+            "target_system": "Salesforce",
+            "action": "TOOLING_DDL_FIELD",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c",
+              "project_id": "Project_Gamma"
+            },
+            "risk_level": "HIGH"
+          },
+          {
+            "step_number": 2,
+            "target_system": "Salesforce",
+            "action": "VALIDATE_SCHEMA",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c"
+            },
+            "risk_level": "MEDIUM"
+          }
+        ]
+      },
+      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Gamma'.",
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Gamma"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ],
+      "raw_ticket": {
+        "id": "GAMMA-303",
+        "key": "GAMMA-303",
+        "fields": {
+          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (GAMMA-303)",
+          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (GAMMA-303).",
+          "status": {
+            "name": "Awaiting Approval"
+          },
+          "priority": {
+            "name": "High"
+          },
+          "issuetype": {
+            "name": "Task"
+          }
+        }
+      }
+    },
+    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Ingested GAMMA-303",
+        "timestamp": 1790324752.2659574
+      },
+      {
+        "step": "Two-Tier Classifier",
+        "status": "completed",
+        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "timestamp": 1790324755.2659574
+      },
+      {
+        "step": "Human Gatekeeper",
+        "status": "paused",
+        "detail": "Execution paused awaiting L1/L2 approval",
+        "timestamp": 1790324757.2659574
+      },
+      {
+        "step": "Salesforce Execution",
+        "status": "blocked",
+        "detail": "Waiting for authorization",
+        "timestamp": null
+      }
+    ],
+    "salesforce_id": null,
+    "salesforce_url": null,
+    "error": null,
+    "started_at": 1790323878.3992684,
+    "finished_at": null,
+    "duration_ms": null
+  },
+  {
+    "run_id": "BETA-202",
+    "plan_id": "plan_BETA-202",
+    "ticket_id": "BETA-202",
+    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-202)",
+    "priority": "High",
+    "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "target_system": "Salesforce",
+        "action": "TOOLING_DDL_FIELD",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c",
+          "project_id": "Project_Beta"
+        },
+        "risk_level": "HIGH"
+      },
+      {
+        "step_number": 2,
+        "target_system": "Salesforce",
+        "action": "VALIDATE_SCHEMA",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c"
+        },
+        "risk_level": "MEDIUM"
+      }
+    ],
+    "classification": {
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "is_complex": true,
+      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+      "confidence_score": 0.96,
+      "target_objects": [
+        "CustomField"
+      ],
+      "project_id": "Project_Beta",
+      "security_eval": {
+        "security_risk_score": 7,
+        "is_privilege_escalation": false,
+        "is_ddl_mutation": true,
+        "prohibited_actions_detected": [],
+        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
+      },
+      "agent_effort_eval": {
+        "agent_effort_score": 5,
+        "step_count": 2,
+        "requires_sandbox_dry_run": true,
+        "requires_log_diagnostics": false
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Beta"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ]
+    },
+    "pending_plan": {
+      "issue_key": "BETA-202",
+      "plan_id": "plan_BETA-202",
+      "status": "PENDING_APPROVAL",
+      "project_id": "Project_Beta",
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "classification": {
+        "tier": "L2",
+        "execution_mode": "WARNING_POPUP_L2",
+        "is_complex": true,
+        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "confidence_score": 0.96,
+        "target_objects": [
+          "CustomField"
+        ],
+        "project_id": "Project_Beta",
+        "security_eval": {
+          "security_risk_score": 7,
+          "is_privilege_escalation": false,
+          "is_ddl_mutation": true,
+          "prohibited_actions_detected": [],
+          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
+        },
+        "agent_effort_eval": {
+          "agent_effort_score": 5,
+          "step_count": 2,
+          "requires_sandbox_dry_run": true,
+          "requires_log_diagnostics": false
+        },
+        "proposed_plan": [
+          {
+            "step_number": 1,
+            "target_system": "Salesforce",
+            "action": "TOOLING_DDL_FIELD",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c",
+              "project_id": "Project_Beta"
+            },
+            "risk_level": "HIGH"
+          },
+          {
+            "step_number": 2,
+            "target_system": "Salesforce",
+            "action": "VALIDATE_SCHEMA",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c"
+            },
+            "risk_level": "MEDIUM"
+          }
+        ]
+      },
+      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'.",
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Beta"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ],
+      "raw_ticket": {
+        "id": "BETA-202",
+        "key": "BETA-202",
+        "fields": {
+          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-202)",
+          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (BETA-202).",
+          "status": {
+            "name": "Awaiting Approval"
+          },
+          "priority": {
+            "name": "High"
+          },
+          "issuetype": {
+            "name": "Task"
+          }
+        }
+      }
+    },
+    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Ingested BETA-202",
+        "timestamp": 1790324750.081375
+      },
+      {
+        "step": "Two-Tier Classifier",
+        "status": "completed",
+        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "timestamp": 1790324753.081375
+      },
+      {
+        "step": "Human Gatekeeper",
+        "status": "paused",
+        "detail": "Execution paused awaiting L1/L2 approval",
+        "timestamp": 1790324755.081375
+      },
+      {
+        "step": "Salesforce Execution",
+        "status": "blocked",
+        "detail": "Waiting for authorization",
+        "timestamp": null
+      }
+    ],
+    "salesforce_id": null,
+    "salesforce_url": null,
+    "error": null,
+    "started_at": 1790323873.0923014,
+    "finished_at": null,
+    "duration_ms": null
+  },
+  {
+    "run_id": "ALPHA-10",
+    "plan_id": "plan_ALPHA-101",
+    "ticket_id": "ALPHA-101",
+    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-101)",
+    "priority": "High",
+    "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "target_system": "Salesforce",
+        "action": "TOOLING_DDL_FIELD",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c",
+          "project_id": "Project_Alpha"
+        },
+        "risk_level": "HIGH"
+      },
+      {
+        "step_number": 2,
+        "target_system": "Salesforce",
+        "action": "VALIDATE_SCHEMA",
+        "object_name": "CustomField",
+        "payload": {
+          "field_name": "Equipment_Order__c"
+        },
+        "risk_level": "MEDIUM"
+      }
+    ],
+    "classification": {
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "is_complex": true,
+      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+      "confidence_score": 0.96,
+      "target_objects": [
+        "CustomField"
+      ],
+      "project_id": "Project_Alpha",
+      "security_eval": {
+        "security_risk_score": 7,
+        "is_privilege_escalation": false,
+        "is_ddl_mutation": true,
+        "prohibited_actions_detected": [],
+        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
+      },
+      "agent_effort_eval": {
+        "agent_effort_score": 5,
+        "step_count": 2,
+        "requires_sandbox_dry_run": true,
+        "requires_log_diagnostics": false
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Alpha"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ]
+    },
+    "pending_plan": {
+      "issue_key": "ALPHA-101",
+      "plan_id": "plan_ALPHA-101",
+      "status": "PENDING_APPROVAL",
+      "project_id": "Project_Alpha",
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "classification": {
+        "tier": "L2",
+        "execution_mode": "WARNING_POPUP_L2",
+        "is_complex": true,
+        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "confidence_score": 0.96,
+        "target_objects": [
+          "CustomField"
+        ],
+        "project_id": "Project_Alpha",
+        "security_eval": {
+          "security_risk_score": 7,
+          "is_privilege_escalation": false,
+          "is_ddl_mutation": true,
+          "prohibited_actions_detected": [],
+          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
+        },
+        "agent_effort_eval": {
+          "agent_effort_score": 5,
+          "step_count": 2,
+          "requires_sandbox_dry_run": true,
+          "requires_log_diagnostics": false
+        },
+        "proposed_plan": [
+          {
+            "step_number": 1,
+            "target_system": "Salesforce",
+            "action": "TOOLING_DDL_FIELD",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c",
+              "project_id": "Project_Alpha"
+            },
+            "risk_level": "HIGH"
+          },
+          {
+            "step_number": 2,
+            "target_system": "Salesforce",
+            "action": "VALIDATE_SCHEMA",
+            "object_name": "CustomField",
+            "payload": {
+              "field_name": "Equipment_Order__c"
+            },
+            "risk_level": "MEDIUM"
+          }
+        ]
+      },
+      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'.",
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "project_id": "Project_Alpha"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "CustomField",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        }
+      ],
+      "raw_ticket": {
+        "id": "ALPHA-101",
+        "key": "ALPHA-101",
+        "fields": {
+          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-101)",
+          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (ALPHA-101).",
+          "status": {
+            "name": "Awaiting Approval"
+          },
+          "priority": {
+            "name": "High"
+          },
+          "issuetype": {
+            "name": "Task"
+          }
+        }
+      }
+    },
+    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Ingested ALPHA-101",
+        "timestamp": 1790324748.0533307
+      },
+      {
+        "step": "Two-Tier Classifier",
+        "status": "completed",
+        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
+        "timestamp": 1790324751.0533307
+      },
+      {
+        "step": "Human Gatekeeper",
+        "status": "paused",
+        "detail": "Execution paused awaiting L1/L2 approval",
+        "timestamp": 1790324753.0533307
+      },
+      {
+        "step": "Salesforce Execution",
+        "status": "blocked",
+        "detail": "Waiting for authorization",
+        "timestamp": null
+      }
+    ],
+    "salesforce_id": null,
+    "salesforce_url": null,
+    "error": null,
+    "started_at": 1790323870.9220104,
+    "finished_at": null,
+    "duration_ms": null
+  },
+  {
     "run_id": "097C14F0",
     "ticket_id": "KAN-18",
     "summary": "Data Load: Ingest spreadsheet into Salesforce (KAN-18)",

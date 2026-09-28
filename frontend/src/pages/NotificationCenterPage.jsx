@@ -44,6 +44,11 @@ export function NotificationCenterPage() {
     setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
   };
 
+  const handleClearStale = async () => {
+    await apiService.clearStaleNotifications();
+    setNotifications([]);
+  };
+
   const handleApprove = async (ticketId, notifId) => {
     setApprovingId(ticketId);
     try {
@@ -95,16 +100,28 @@ export function NotificationCenterPage() {
           </p>
         </div>
 
-        {unreadCount > 0 && (
+        <div className="flex items-center gap-2 self-start lg:self-auto shrink-0 flex-wrap">
           <button
-            onClick={handleMarkAllRead}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-secondary bg-surface-container hover:bg-surface-container-high transition-colors self-start lg:self-auto shrink-0 cursor-pointer"
+            onClick={handleClearStale}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-error bg-error/10 hover:bg-error/20 border border-error/20 transition-colors cursor-pointer"
             type="button"
+            title="Purge old historical notifications"
           >
-            <span className="material-symbols-outlined text-sm">done_all</span>
-            Mark All as Read
+            <span className="material-symbols-outlined text-sm">delete_sweep</span>
+            Clear Stale Alerts
           </button>
-        )}
+
+          {unreadCount > 0 && (
+            <button
+              onClick={handleMarkAllRead}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-secondary bg-surface-container hover:bg-surface-container-high transition-colors cursor-pointer"
+              type="button"
+            >
+              <span className="material-symbols-outlined text-sm">done_all</span>
+              Mark All as Read
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filter Tabs */}

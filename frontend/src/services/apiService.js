@@ -89,10 +89,46 @@ export function formatSalesforceUrl(id, rawUrl) {
 }
 
 export const apiService = {
+  // Fetch Real Jira Projects & Namespaces
+  async getProjects() {
+    try {
+      const res = await fetch(`${BACKEND_API_URL}/tickets/projects`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.projects && Array.isArray(data.projects)) {
+          return data.projects;
+        }
+      }
+    } catch (err) {
+      console.error("Failed to fetch projects list:", err);
+    }
+    return [
+      { project_id: 'ALL', jira_project_key: 'ALL', project_name: 'All Projects' },
+      { project_id: 'Project_DeepHealth', jira_project_key: 'DEEP', project_name: 'Deep Health Care' },
+      { project_id: 'Project_Alpha', jira_project_key: 'ALPHA', project_name: 'Project Alpha (Sales Cloud)' },
+      { project_id: 'Project_Beta', jira_project_key: 'BETA', project_name: 'Project Beta (Service Cloud)' },
+      { project_id: 'Project_Gamma', jira_project_key: 'GAMMA', project_name: 'Project Gamma (Veeva Quality)' },
+      { project_id: 'KAN', jira_project_key: 'KAN', project_name: 'IT Helpdesk' }
+    ];
+  },
+
   // Fetch Real Jira Tickets & Salesforce Resolution Data
   async getTickets(filters = {}) {
+    const isForce = filters.force || filters.forceRefresh;
+    if (isForce) {
+      liveTicketsCache = null;
+    }
     try {
-      const res = await fetch(`${BACKEND_API_URL}/jira/issues/search`);
+      const projKey = filters.projectKey || filters.project || '';
+      let endpoint = projKey && projKey !== 'ALL' 
+        ? `${BACKEND_API_URL}/jira/issues/search?jql=project%20%3D%20${projKey}%20ORDER%20BY%20created%20DESC`
+        : `${BACKEND_API_URL}/jira/issues/search`;
+
+      if (isForce) {
+        endpoint += (endpoint.includes('?') ? '&' : '?') + 'force=true';
+      }
+
+      const res = await fetch(endpoint);
       if (res.ok) {
         const data = await res.json();
         if (data && data.issues && Array.isArray(data.issues) && data.issues.length > 0) {
@@ -105,9 +141,10 @@ export const apiService = {
             const reporter = fields.reporter?.displayName || "Jira User";
             const issueType = fields.issuetype?.name || "Task";
             const descText = extractDescriptionText(fields.description) || summary;
+            const projectObj = fields.project || {};
+            const projectKey = (projectObj.key || iss.key.split('-')[0] || 'KAN').toUpperCase();
+            const projectName = projectObj.name || projectKey;
 
-            // Extract real Jira Cloud base URL from the issue's self URL
-            // iss.self = "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10051"
             let jiraBaseUrl = 'https://forcecloudlabs-team.atlassian.net';
             if (iss.self) {
               try {
@@ -145,18 +182,24 @@ export const apiService = {
               }
             });
 
-            // Normalize and ensure correct SObject path (Lead vs Case vs Account vs ObjectManager)
             sfdcUrl = formatSalesforceUrl(sfdcCaseId, sfdcUrl);
 
             const isHealthcareDemo = descText.toLowerCase().includes("doctor") || 
                                      summary.toLowerCase().includes("demo") || 
-                                     summary.toLowerCase().includes("cardiorelief");
+                                     summary.toLowerCase().includes("cardiorelief") ||
+                                     projectKey === "DEEP";
 
-            // Evaluate Effort & Security Risk
-            const isHighEffort = summary.toLowerCase().includes("custom object") || 
-                                 summary.toLowerCase().includes("field") || 
-                                 summary.toLowerCase().includes("relationship") ||
-                                 descText.toLowerCase().includes("provision") ||
+            const textLower = (summary + " " + descText).toLowerCase();
+            const isHighEffort = textLower.includes("custom object") || 
+                                 textLower.includes("field") || 
+                                 textLower.includes("relationship") ||
+                                 textLower.includes("cycle") ||
+                                 textLower.includes("target") ||
+                                 textLower.includes("excel") ||
+                                 textLower.includes("bulk") ||
+                                 textLower.includes("provision") ||
+                                 textLower.includes("permission") ||
+                                 projectKey === "DEEP" ||
                                  iss.key === "KAN-4" ||
                                  iss.key === "KAN-3";
             const isSensitive = isHighEffort;
@@ -170,6 +213,8 @@ export const apiService = {
               id: iss.key,
               jiraUrl: jiraUrl,
               title: summary,
+              projectKey: projectKey,
+              projectName: projectName,
               severity: rawPriority === "Highest" || rawPriority === "High" ? "High" : rawPriority,
               operationalPriority: opPriority,
               effortLevel: effortLevel,
@@ -203,31 +248,14 @@ export const apiService = {
             };
           });
 
-          // Filter: only keep Salesforce-related tickets
-          // KAN = IT Helpdesk (Salesforce automation project)
-          // Exclude SAM1 = Quarterly Hardware Refresh (unrelated to Salesforce)
-          const isSalesforceRelated = (iss) => {
-            const key = iss.key || '';
-            const s = ((iss.fields?.summary || '') + ' ' + extractDescriptionText(iss.fields?.description || '')).toLowerCase();
-            const projectKey = iss.fields?.project?.key || '';
-            // KAN project is the Salesforce/IT Helpdesk project
-            if (projectKey === 'KAN') return true;
-            // Any other project: only include if it mentions Salesforce
-            return s.includes('salesforce') || s.includes('sfdc') || s.includes('case record') || s.includes('crm');
-          };
-
-          liveTicketsCache = realTickets.filter(t => {
-            // Match by project key in id (e.g. 'KAN-5') or salesforce mention in title/summary
-            const idProject = t.id.split('-')[0];
-            if (idProject === 'KAN') return true;
-            const combined = (t.title + ' ' + t.summary).toLowerCase();
-            return combined.includes('salesforce') || combined.includes('sfdc') || combined.includes('case record') || combined.includes('crm');
-          });
+          // Include all tickets from all Jira Cloud projects
+          liveTicketsCache = realTickets;
         }
       }
     } catch (err) {
       console.error("Failed to fetch live Jira issues:", err);
     }
+
 
 
     let result = [...liveTicketsCache];
@@ -625,72 +653,88 @@ export const apiService = {
   // Dynamic Notification Center list generator
   async getNotifications() {
     let rawNotifs = [];
-    // 1. Try to fetch persistent real-time notifications from backend API
+
+    // Ensure live tickets cache is loaded
+    if (!liveTicketsCache || liveTicketsCache.length === 0) {
+      await this.getTickets();
+    }
+
+    const liveKeys = new Set(liveTicketsCache.map(t => t.id.toUpperCase()));
+
+    // 1. Fetch persistent backend notifications if available
     try {
       const res = await fetch(`${BACKEND_API_URL}/notifications`);
       if (res.ok) {
         const backendNotifs = await res.json();
-        if (Array.isArray(backendNotifs) && backendNotifs.length > 0) {
-          rawNotifs = backendNotifs;
+        if (Array.isArray(backendNotifs)) {
+          // Purge any backend notification for a ticket that NO LONGER exists in Jira
+          rawNotifs = backendNotifs.filter(n => {
+            const tid = (n.ticketId || n.ticket_id || '').toUpperCase();
+            return !tid || liveKeys.has(tid);
+          });
         }
       }
     } catch (e) {
-      // Graceful fallback to ticket cache
+      // Graceful fallback
     }
 
-    if (rawNotifs.length === 0) {
-      if (liveTicketsCache.length === 0) {
-        await this.getTickets();
+    // 2. Synthesize notifications for any live Jira tickets that need approval or are resolved
+    liveTicketsCache.forEach(t => {
+      const tid = t.id.toUpperCase();
+      const hasApprovalNotif = rawNotifs.some(n => (n.ticketId || n.ticket_id || '').toUpperCase() === tid && (n.type === 'approval-required' || n.notif_type === 'approval-required'));
+      const hasResolvedNotif = rawNotifs.some(n => (n.ticketId || n.ticket_id || '').toUpperCase() === tid && (n.type === 'auto-resolved' || n.notif_type === 'auto-resolved' || n.type === 'approved' || n.notif_type === 'approved'));
+
+      if (t.requiresApproval || t.status === "Awaiting Approval" || t.status === "Pending Approval") {
+        if (!hasApprovalNotif && !hasResolvedNotif) {
+          rawNotifs.unshift({
+            id: `notif-approval-${t.id}`,
+            ticketId: t.id,
+            ticket_id: t.id,
+            type: "approval-required",
+            notif_type: "approval-required",
+            title: `[ACTION REQUIRED] ${t.title}`,
+            message: `Task Effort: ${t.effortLevel || 'High'} | Security Risk: ${t.securityRisk || 'Sensitive'}. Human approval required in Resolution Workspace before executing Salesforce changes.`,
+            time: t.createdAt || "Just now",
+            timestamp: Date.now() / 1000,
+            severity: "warning",
+            unread: true,
+            operationalPriority: t.operationalPriority || "P2",
+            effortLevel: t.effortLevel || "High",
+            securityRisk: t.securityRisk || "Sensitive",
+            summary: t.summary
+          });
+        }
+      } else if (t.isResolvedByClaude || t.status === "Resolved" || t.status === "Done") {
+        if (!hasResolvedNotif) {
+          rawNotifs.push({
+            id: `notif-resolved-${t.id}`,
+            ticketId: t.id,
+            ticket_id: t.id,
+            type: "auto-resolved",
+            notif_type: "auto-resolved",
+            title: `[AUTO-RESOLVED] ${t.title}`,
+            message: `Task Effort: ${t.effortLevel || 'Low'} | Security: ${t.securityRisk || 'Secure'}. Ticket resolved by AI Agent in Salesforce.`,
+            time: t.createdAt || "Just now",
+            timestamp: Date.now() / 1000 - 10,
+            severity: "success",
+            unread: false,
+            sfdcCaseId: t.sfdcCaseId,
+            sfdcUrl: t.sfdcUrl,
+            summary: t.summary
+          });
+        }
       }
+    });
 
-      // Add Approval Required notifications for tickets needing review
-      liveTicketsCache.filter(t => t.requiresApproval || t.status === "Awaiting Approval").forEach(t => {
-        rawNotifs.push({
-          id: `notif-approval-${t.id}`,
-          ticketId: t.id,
-          ticket_id: t.id,
-          type: "approval-required",
-          notif_type: "approval-required",
-          title: `[APPROVAL REQUIRED] ${t.title}`,
-          message: `Operational Priority: ${t.operationalPriority || 'P2'} | Task Effort: ${t.effortLevel || 'High'} | Security Risk: ${t.securityRisk || 'Sensitive'}. Requires human approval before invoking Salesforce modifications.`,
-          time: t.createdAt || "Just now",
-          timestamp: Date.now() / 1000,
-          severity: "warning",
-          unread: true,
-          operationalPriority: t.operationalPriority || "P2",
-          effortLevel: t.effortLevel || "High",
-          securityRisk: t.securityRisk || "Sensitive",
-          summary: t.summary
-        });
-      });
-
-      // Add Auto-Resolved notifications for tickets completed automatically
-      liveTicketsCache.filter(t => t.isResolvedByClaude || t.status === "Resolved").forEach(t => {
-        rawNotifs.push({
-          id: `notif-resolved-${t.id}`,
-          ticketId: t.id,
-          ticket_id: t.id,
-          type: "auto-resolved",
-          notif_type: "auto-resolved",
-          title: `[AUTO-RESOLVED] ${t.title}`,
-          message: `Task Effort: ${t.effortLevel || 'Low'} | Security: ${t.securityRisk || 'Secure'}. Ticket automatically resolved by AI Agent in Salesforce.`,
-          time: t.createdAt || "Just now",
-          timestamp: Date.now() / 1000 - 10,
-          severity: "success",
-          unread: false,
-          sfdcCaseId: t.sfdcCaseId,
-          sfdcUrl: t.sfdcUrl,
-          summary: t.summary
-        });
-      });
-
-      // Include any custom dynamically emitted notifications
-      customNotificationsList.forEach(cn => {
+    // 3. Include any custom dynamically emitted notifications
+    customNotificationsList.forEach(cn => {
+      const cntid = (cn.ticketId || cn.ticket_id || '').toUpperCase();
+      if (!cntid || liveKeys.has(cntid)) {
         if (!rawNotifs.some(n => n.id === cn.id)) {
           rawNotifs.unshift(cn);
         }
-      });
-    }
+      }
+    });
 
     // Strict chronological & unread sorting:
     // Primary: Unread first
@@ -738,6 +782,16 @@ export const apiService = {
       if (res.ok) return await res.json();
     } catch (e) {
       // Ignored
+    }
+    return { success: true };
+  },
+
+  async clearStaleNotifications() {
+    customNotificationsList = [];
+    try {
+      await fetch(`${BACKEND_API_URL}/notifications/clear-stale`, { method: "POST" });
+    } catch (e) {
+      console.error("Failed to clear notifications on backend:", e);
     }
     return { success: true };
   },

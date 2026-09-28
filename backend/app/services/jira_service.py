@@ -151,13 +151,14 @@ class JiraService:
                 }
                 return fallback_data
 
-    async def search_issues(self, jql: Optional[str] = None, max_results: int = 50, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        """Search issues using JQL query with 30s TTL caching. Defaults to Salesforce-related KAN project tickets."""
+    async def search_issues(self, jql: Optional[str] = None, max_results: int = 100, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """Search issues using JQL query across all projects with 30s TTL caching."""
         clean_jql = str(jql).strip() if jql else ""
         if not clean_jql:
-            jql = "project = KAN ORDER BY created DESC"
+            jql = "project IS NOT NULL ORDER BY created DESC"
         elif clean_jql.upper().startswith("ORDER BY"):
-            jql = f"project = KAN {clean_jql}"
+            jql = f"project IS NOT NULL {clean_jql}"
+
 
         cache_key = f"{jql}_{max_results}"
         now = time.time()
@@ -203,7 +204,7 @@ class JiraService:
                     if iss.get("key"):
                         self._issue_cache[iss["key"].upper()] = {"timestamp": now, "data": iss}
                 
-                # Merge past agent_run_store runs so past resolved tickets always appear
+                # Merge past agent_run_store runs for existing live Jira issues
                 try:
                     from app.services.agent_run_store import agent_run_store
                     past_runs = agent_run_store.get_all_runs()
@@ -211,60 +212,24 @@ class JiraService:
                     
                     for run in past_runs:
                         tid = (run.get("ticket_id") or "").strip().upper()
-                        if not tid:
+                        if not tid or tid not in existing_keys:
                             continue
-                        if tid in existing_keys:
-                            for iss in issues:
-                                if iss.get("key", "").upper() == tid:
-                                    if run.get("status") == "completed":
-                                        iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
-                                        comments = iss.get("fields", {}).setdefault("comment", {}).setdefault("comments", [])
-                                        sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
-                                        sf_url = run.get("salesforce_url") or ""
-                                        tool_used = run.get("tool_used") or "Autonomous Execution"
-                                        summary_comment = (
-                                            f"✅ **AI Agent Resolution**\n"
-                                            f"Executed `{tool_used}` successfully.\n"
-                                            f"Salesforce Case ID: {sf_id}\n{sf_url}"
-                                        )
-                                        if not any(sf_id in str(c.get("body", "")) for c in comments):
-                                            comments.append({"body": summary_comment})
-                        else:
-                            sf_id = run.get("salesforce_id") or "500NS00003vtUeIYAU"
-                            sf_url = run.get("salesforce_url") or "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com"
-                            tool_used = run.get("tool_used") or "Autonomous AI Execution"
-                            status_name = "Resolved" if run.get("status") == "completed" else "Awaiting Approval" if run.get("status") in ("awaiting_approval", "PENDING_APPROVAL") else "In Progress"
-                            
-                            synth_issue = {
-                                "id": f"run-{tid}",
-                                "key": tid,
-                                "self": f"{self.base_url}/rest/api/3/issue/{tid}",
-                                "fields": {
-                                    "summary": run.get("summary") or f"Ticket {tid}",
-                                    "description": run.get("summary") or f"Autonomous execution for {tid}",
-                                    "status": {"name": status_name},
-                                    "priority": {"name": run.get("priority") or "High"},
-                                    "issuetype": {"name": "Task"},
-                                    "project": {"key": "KAN", "name": "IT Helpdesk"},
-                                    "created": "2026-09-15T10:00:00.000Z",
-                                    "updated": "2026-09-15T11:00:00.000Z",
-                                    "assignee": {"displayName": "Claude AI Agent"},
-                                    "reporter": {"displayName": "System Ingestion"},
-                                    "comment": {
-                                        "comments": [
-                                            {
-                                                "body": (
-                                                    f"✅ **AI Agent Resolution**\n"
-                                                    f"Executed `{tool_used}` successfully.\n"
-                                                    f"Salesforce Case ID: {sf_id}\n{sf_url}"
-                                                )
-                                            }
-                                        ]
-                                    }
-                                }
-                            }
-                            issues.append(synth_issue)
-                            existing_keys.add(tid)
+                        
+                        for iss in issues:
+                            if iss.get("key", "").upper() == tid:
+                                if run.get("status") == "completed":
+                                    iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
+                                    comments = iss.get("fields", {}).setdefault("comment", {}).setdefault("comments", [])
+                                    sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
+                                    sf_url = run.get("salesforce_url") or ""
+                                    tool_used = run.get("tool_used") or "Autonomous Execution"
+                                    summary_comment = (
+                                        f"✅ **AI Agent Resolution**\n"
+                                        f"Executed `{tool_used}` successfully.\n"
+                                        f"Salesforce Case ID: {sf_id}\n{sf_url}"
+                                    )
+                                    if not any(sf_id in str(c.get("body", "")) for c in comments):
+                                        comments.append({"body": summary_comment})
                 except Exception as err:
                     logger.warning(f"Could not merge agent_run_store runs into Jira search results: {err}")
 
@@ -395,13 +360,32 @@ class JiraService:
             post_res.raise_for_status()
             return {"issue": issue_key, "status": applied_status, "requested_status": target_status, "transitioned": True}
 
-    async def update_status(self, issue_key: str, target_status: str) -> Dict[str, Any]:
-        """Convenience method to transition Jira issue status with graceful fallback."""
-        self.invalidate_cache(issue_key)
-        try:
-            return await self.transition_issue(issue_key, target_status)
-        except Exception as e:
-            logger.warning(f"Could not transition {issue_key} to '{target_status}': {e}")
-            return {"issue": issue_key, "status": target_status, "transitioned": False, "error": str(e)}
+    async def get_projects(self) -> List[Dict[str, Any]]:
+        """Fetch list of all projects from Jira Cloud REST API. Returns live Jira projects when connected."""
+        from app.services.project_context_service import project_context_service
+
+        if self.is_configured():
+            url = f"{self.base_url}/rest/api/3/project"
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                try:
+                    response = await client.get(url, headers=self._get_headers())
+                    if response.status_code == 200:
+                        live_projects = response.json()
+                        projects_list = []
+                        for lp in live_projects:
+                            key = (lp.get("key") or "").upper()
+                            if key:
+                                projects_list.append({
+                                    "project_id": project_context_service.resolve_project_id(key),
+                                    "jira_project_key": key,
+                                    "project_name": lp.get("name", key)
+                                })
+                        return projects_list
+                except Exception as e:
+                    logger.warning(f"Could not fetch live projects from Jira REST API: {e}")
+
+        # Fallback to local project configurations only if Jira API is offline / unconfigured
+        return project_context_service.list_available_projects()
 
 jira_service = JiraService()
+

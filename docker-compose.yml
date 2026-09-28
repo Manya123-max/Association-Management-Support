@@ -1,6 +1,28 @@
-version: '3.8'
-
 services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: cms_qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - cms-network
+
+  redis:
+    image: redis:alpine
+    container_name: cms_redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/var/lib/redis
+    networks:
+      - cms-network
+
+
   cms-backend:
     build:
       context: ./backend
@@ -9,12 +31,19 @@ services:
     restart: unless-stopped
     ports:
       - "8001:8000"
+    depends_on:
+      - qdrant
+      - redis
     env_file:
       - ./backend/.env
     environment:
       - BACKEND_HOST=0.0.0.0
       - BACKEND_PORT=8000
       - ENVIRONMENT=production
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
     volumes:
       - cms-data:/app/data
     extra_hosts:
@@ -38,7 +67,12 @@ services:
 volumes:
   cms-data:
     driver: local
+  qdrant_data:
+    driver: local
+  redis_data:
+    driver: local
 
 networks:
   cms-network:
     driver: bridge
+

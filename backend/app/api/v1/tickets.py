@@ -8,13 +8,32 @@ from app.services.agents.ticket_classifier import ticket_classifier
 router = APIRouter(prefix="/tickets", tags=["Tickets Queue"])
 
 @router.get("", response_model=Dict[str, Any])
-async def list_tickets():
-    """Retrieve operational tickets queue (combines Jira issues and active AI agent runs)."""
-    jira_issues = await jira_service.search_issues()
+async def list_tickets(project_key: Optional[str] = None, force_refresh: bool = False):
+    """Retrieve operational tickets queue (combines Jira issues across all projects or filtered by project_key)."""
+    if force_refresh:
+        jira_service.invalidate_cache()
+    jql = f"project = '{project_key}' ORDER BY created DESC" if project_key and project_key != "ALL" else "project IS NOT NULL ORDER BY created DESC"
+    jira_issues = await jira_service.search_issues(jql=jql, force_refresh=force_refresh)
     return {
         "count": len(jira_issues),
         "tickets": jira_issues
     }
+
+@router.post("/refresh-cache", response_model=Dict[str, Any])
+async def refresh_tickets_cache():
+    """Flushes all backend ticket caches and syncs fresh data from Jira REST API."""
+    jira_service.invalidate_cache()
+    return {"status": "success", "message": "Ticket cache invalidated successfully."}
+
+@router.get("/projects", response_model=Dict[str, Any])
+async def list_projects():
+    """List all active Jira projects and backend project namespaces."""
+    projects = await jira_service.get_projects()
+    return {
+        "count": len(projects),
+        "projects": projects
+    }
+
 
 @router.get("/{issue_key}/plan", response_model=Dict[str, Any])
 async def get_ticket_resolution_plan(issue_key: str):

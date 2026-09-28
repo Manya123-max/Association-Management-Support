@@ -10,10 +10,10 @@ export function useTickets(initialFilters = {}) {
 
   const activeSearch = filters.search !== undefined ? filters.search : searchTerm;
 
-  const fetchTickets = useCallback(async () => {
+  const fetchTickets = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const activeFilters = { ...filters, search: activeSearch };
+      const activeFilters = { ...filters, search: activeSearch, force: force };
       const data = await apiService.getTickets(activeFilters);
       setTickets(data);
     } catch (err) {

@@ -1,12 +1,22 @@
 from fastapi import APIRouter, Query, HTTPException
 from typing import Dict, Any, List
 from app.services.notification_service import notification_service
+from app.services.jira_service import jira_service
 
 router = APIRouter(prefix="/notifications", tags=["Live Notification Center"])
 
 @router.get("", response_model=List[Dict[str, Any]])
 async def list_notifications(limit: int = Query(50, ge=1, le=200)):
     """Returns real-time notifications for auto-resolved tickets and human approval requests."""
+    # Sync with live Jira issues if connected to purge deleted ticket notifications
+    if jira_service.is_configured():
+        try:
+            live_issues = await jira_service.search_issues(max_results=100)
+            valid_keys = {iss.get("key") for iss in live_issues if iss.get("key")}
+            if valid_keys:
+                notification_service.sync_live_jira_notifications(valid_keys)
+        except Exception:
+            pass
     return notification_service.get_notifications(limit=limit)
 
 @router.get("/unread-count", response_model=Dict[str, int])
@@ -25,3 +35,9 @@ async def mark_all_notifications_read():
     """Marks all notifications as read."""
     count = notification_service.mark_all_read()
     return {"success": True, "marked_read": count}
+
+@router.post("/clear-stale", response_model=Dict[str, Any])
+async def clear_stale_notifications():
+    """Purges all historical notifications from memory and disk."""
+    notification_service.clear_all_notifications()
+    return {"status": "success", "message": "All stale notifications cleared successfully."}

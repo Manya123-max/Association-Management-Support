@@ -1,0 +1,167 @@
+[
+  {
+    "ticket_id": "ALPHA-101",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User jdoe password reset",
+    "extracted_hints": [
+      "jdoe@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324480.7363095
+  },
+  {
+    "ticket_id": "ALPHA-102",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User msmith password reset",
+    "extracted_hints": [
+      "msmith@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324480.7378895
+  },
+  {
+    "ticket_id": "ALPHA-103",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User rbrown password reset",
+    "extracted_hints": [
+      "rbrown@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324480.7387009
+  },
+  {
+    "ticket_id": "ALPHA-101",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User jdoe password reset",
+    "extracted_hints": [
+      "jdoe@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324517.310529
+  },
+  {
+    "ticket_id": "ALPHA-102",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User msmith password reset",
+    "extracted_hints": [
+      "msmith@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324517.311403
+  },
+  {
+    "ticket_id": "ALPHA-103",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User rbrown password reset",
+    "extracted_hints": [
+      "rbrown@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324517.3120313
+  },
+  {
+    "ticket_id": "ALPHA-104",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "Resolved ticket ALPHA-104 (Password Reset)",
+    "extracted_hints": [
+      "jdoe@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324518.885822
+  },
+  {
+    "ticket_id": "ALPHA-101",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User jdoe password reset",
+    "extracted_hints": [
+      "jdoe@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324549.3927827
+  },
+  {
+    "ticket_id": "ALPHA-102",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User msmith password reset",
+    "extracted_hints": [
+      "msmith@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324549.3936524
+  },
+  {
+    "ticket_id": "ALPHA-103",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "User rbrown password reset",
+    "extracted_hints": [
+      "rbrown@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324549.3944576
+  },
+  {
+    "ticket_id": "ALPHA-104",
+    "project_id": "Project_Alpha",
+    "category": "Password Reset",
+    "symptom_summary": "Resolved ticket ALPHA-104 (Password Reset)",
+    "extracted_hints": [
+      "jdoe@company.com"
+    ],
+    "executed_tools": [
+      "PATCH_RECORD"
+    ],
+    "execution_outcome": "SUCCESS",
+    "human_approval": true,
+    "timestamp": 1790324550.812601
+  }
+]

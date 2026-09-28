@@ -1,0 +1,24 @@
+{
+  "project_id": "Project_Alpha",
+  "sops": [
+    {
+      "category": "User Account / Password Reset",
+      "tier": "L1",
+      "required_steps": [
+        "Verify user email domain matches @company.com",
+        "Call Salesforce User.update to set IsActive or reset password via REST",
+        "Log resolution Chatter note"
+      ]
+    },
+    {
+      "category": "Permission Modification",
+      "tier": "L2",
+      "required_steps": [
+        "Verify permission set exists in project_config allowed list",
+        "Dry-run assignment and calculate user impact",
+        "Trigger Warning & Approval Pop-Up",
+        "Execute PermissionSetAssignment upon approval"
+      ]
+    }
+  ]
+}

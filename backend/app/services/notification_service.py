@@ -149,5 +149,58 @@ class NotificationService:
         """Returns the number of unread notifications."""
         return sum(1 for n in _notifications if n.get("unread"))
 
+    def resolve_ticket_notifications(self, ticket_id: str) -> None:
+        """Removes or updates approval-required notifications for a ticket once resolved."""
+        global _notifications
+        clean_id = (ticket_id or "").strip().upper()
+        if not clean_id:
+            return
+        modified = False
+        for n in _notifications:
+            if n.get("ticketId", "").upper() == clean_id or n.get("ticket_id", "").upper() == clean_id:
+                if n.get("type") in ("approval-required", "approval_required") or n.get("notif_type") in ("approval-required", "approval_required"):
+                    n["type"] = "auto-resolved"
+                    n["notif_type"] = "auto-resolved"
+                    n["title"] = f"[RESOLVED] {n.get('summary', clean_id)}"
+                    n["severity"] = "success"
+                    n["unread"] = False
+                    modified = True
+        if modified:
+            _save_to_disk()
+
+    def clear_ticket_notifications(self, ticket_id: str) -> None:
+        """Removes all notifications associated with a deleted Jira ticket."""
+        global _notifications
+        clean_id = (ticket_id or "").strip().upper()
+        if not clean_id:
+            return
+        initial_len = len(_notifications)
+        _notifications = [
+            n for n in _notifications 
+            if n.get("ticketId", "").upper() != clean_id and n.get("ticket_id", "").upper() != clean_id
+        ]
+        if len(_notifications) != initial_len:
+            _save_to_disk()
+
+    def sync_live_jira_notifications(self, valid_ticket_keys: set) -> None:
+        """Purges notifications for tickets that no longer exist in live Jira."""
+        global _notifications
+        if not valid_ticket_keys:
+            return
+        uppercase_valid = {k.upper() for k in valid_ticket_keys}
+        initial_len = len(_notifications)
+        _notifications = [
+            n for n in _notifications 
+            if (n.get("ticketId", "").upper() in uppercase_valid or n.get("ticket_id", "").upper() in uppercase_valid)
+        ]
+        if len(_notifications) != initial_len:
+            _save_to_disk()
+
+    def clear_all_notifications(self) -> None:
+        """Clears all notifications from memory and disk."""
+        global _notifications
+        _notifications = []
+        _save_to_disk()
+
 
 notification_service = NotificationService()

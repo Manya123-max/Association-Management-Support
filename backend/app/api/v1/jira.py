@@ -40,9 +40,14 @@ async def execute_mcp_tool(payload: Dict[str, Any] = Body(...)):
     return await jira_mcp_registry.execute_tool(tool_name, arguments)
 
 @router.get("/issues/search", response_model=Dict[str, Any])
-async def search_issues(jql: Optional[str] = Query(None, description="JQL search string")):
+async def search_issues(
+    jql: Optional[str] = Query(None, description="JQL search string"),
+    force: bool = Query(False, description="Force refresh cache from live Jira Cloud")
+):
     """Search Jira issues using JQL."""
-    issues = await jira_service.search_issues(jql)
+    if force:
+        jira_service.invalidate_cache()
+    issues = await jira_service.search_issues(jql, force_refresh=force)
     return {"total": len(issues), "issues": issues}
 
 @router.get("/issues/{issue_key}", response_model=Dict[str, Any])

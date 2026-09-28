@@ -186,10 +186,10 @@ export function RaiseIncidentPage() {
             onChange={(e) => handlePresetSelect(e.target.value)}
             className="w-full h-10 px-3.5 bg-surface-container-low text-on-surface text-sm font-bold rounded-lg outline-none cursor-pointer border border-outline-variant/30 focus:border-secondary focus:ring-1 focus:ring-secondary shadow-xs"
           >
-            <option value="healthcare">1. Healthcare Product Demo Visit (Doctor Visit Record Creation)</option>
-            <option value="custom_object">2. Create Custom Salesforce Object (Equipment_Order__c Provisioning)</option>
-            <option value="field_relationship">3. Field & Relationship Creation (Doctor_Specialty__c Lookup -&gt; Account)</option>
-            <option value="missing_field">4. Auto-Repair Missing Field (Patient_Consent_Date__c &amp; Case Ingestion)</option>
+            <option value="healthcare">1. Healthcare Product Demo Visit</option>
+            <option value="custom_object">2. Create Custom Salesforce Object</option>
+            <option value="field_relationship">3. Field & Relationship Creation</option>
+            <option value="missing_field">4. Auto-Repair Missing Field</option>
           </select>
         </div>
       </div>
