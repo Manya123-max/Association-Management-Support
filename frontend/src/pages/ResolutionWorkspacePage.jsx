@@ -132,23 +132,66 @@ export function ResolutionWorkspacePage() {
   const titleLower = (ticket.title || "").toLowerCase();
   const summaryLower = (ticket.summary || "").toLowerCase();
   const idUpper = (ticket.id || "").toUpperCase();
+  const combinedText = `${titleLower} ${summaryLower}`;
 
-  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned || "AI Resolution Agent";
-  let step3Action = planData?.plan_summary || "Executes plan actions";
-  let step4Action = "Syncs resolution with Salesforce & Jira";
+  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned;
+  if (!specialistName) {
+    if (combinedText.includes("permission set") || combinedText.includes("perm set") || combinedText.includes("access") || idUpper.startsWith("NRUC")) {
+      specialistName = "Identity & Access Specialist Agent";
+    } else if (combinedText.includes("cycle") || combinedText.includes("excel") || combinedText.includes("bulk") || idUpper.startsWith("DEEP")) {
+      specialistName = "Data Loader & Case Specialist Agent";
+    } else if (combinedText.includes("custom object") || combinedText.includes("field") || combinedText.includes("relationship")) {
+      specialistName = "Schema & Admin Specialist Agent";
+    } else {
+      specialistName = "Salesforce Automation AI Reasoner";
+    }
+  }
+
+  let step3Action = planData?.plan_summary;
+  if (!step3Action) {
+    if (planData?.operations && planData.operations.length > 0) {
+      const firstOp = planData.operations[0];
+      step3Action = `${firstOp.op}: ${firstOp.permission_set_name || firstOp.username_or_email || firstOp.target_user_id || 'Access Action'}`;
+    } else if (planData?.proposed_plan && planData.proposed_plan.length > 0) {
+      const firstStep = planData.proposed_plan[0];
+      step3Action = `${firstStep.action} ${firstStep.object_name || 'Record'}`;
+    } else {
+      step3Action = "Executes automated resolution plan";
+    }
+  }
+
+  let step4Action = liveRun?.salesforce_id 
+    ? `Verified Salesforce ID: ${liveRun.salesforce_id}` 
+    : "Syncs resolution with Salesforce & Jira";
   let workBriefTitle = `${specialistName} Work Brief`;
-  let briefBadge = "Plan Ready";
+  let briefBadge = isPendingApproval ? "Approval Gated" : isResolved ? "Resolved & Verified" : "Plan Ready";
+  
   let briefParams = [
-    { label: "Target System", value: "Salesforce & Jira Cloud" },
-    { label: "Operational Priority", value: ticket.operationalPriority || "P2" },
-    { label: "Governance Evaluation", value: planData?.requires_approval ? "Awaiting Review" : "Policy Evaluated" }
+    { label: "Target System", value: "Salesforce CRM & Jira Cloud" },
+    { label: "Operational Priority", value: ticket.severity || ticket.operationalPriority || "P2" },
+    { label: "Governance Evaluation", value: isPendingApproval ? "Awaiting Review" : "Policy Evaluated" }
   ];
 
-  if (planData && planData.proposed_steps) {
-    briefParams = planData.proposed_steps.map((s, idx) => ({
-      label: `Step ${idx + 1}: ${s.tool || s.action || 'Operation'}`,
-      value: JSON.stringify(s.args || s.parameters || s.details || s)
-    }));
+  const stepsList = planData?.proposed_plan || planData?.operations || planData?.proposed_steps;
+  if (stepsList && stepsList.length > 0) {
+    briefParams = stepsList.map((s, idx) => {
+      const actionLabel = s.action || s.op || s.tool || `Step ${idx + 1}`;
+      let targetVal = s.object_name || s.target_system || s.username_or_email || s.email || s.permission_set_name || s.target_user_id;
+      if (!targetVal && (s.args || s.payload || s.parameters)) {
+        targetVal = JSON.stringify(s.args || s.payload || s.parameters);
+      }
+      return {
+        label: `Step ${idx + 1}: ${actionLabel}`,
+        value: typeof targetVal === 'object' ? JSON.stringify(targetVal) : String(targetVal || 'Execution Action')
+      };
+    });
+  } else if (liveRun?.tool_used || liveRun?.salesforce_id) {
+    briefParams = [
+      { label: "Tool Executed", value: liveRun.tool_used || "Salesforce DML Action" },
+      { label: "Salesforce Record ID", value: liveRun.salesforce_id || "ASSIGNMENT_COMPLETED" },
+      { label: "Salesforce URL", value: liveRun.salesforce_url || "Lightning Link Active" },
+      { label: "Status Check", value: liveRun.status === 'completed' ? "Verified True" : liveRun.status }
+    ];
   }
 
   const isPendingApproval = 
@@ -241,6 +284,18 @@ export function ResolutionWorkspacePage() {
 
     try {
       const res = await apiService.processTicket(targetId);
+      if (res.plan) {
+        setPlanData(res.plan);
+      }
+      if (res.execution_results) {
+        setLiveRun(prev => ({
+          ...(prev || {}),
+          status: res.status === 'resolved' ? 'completed' : res.status,
+          tool_used: res.execution_results.target_object || res.execution_results.action || 'Salesforce Automation',
+          salesforce_id: res.execution_results.user_id || res.execution_results.salesforce_result?.salesforce_id || res.execution_results.first_record_id,
+          salesforce_url: res.execution_results.salesforce_result?.url || res.execution_results.first_record_url
+        }));
+      }
       if (res.status === 'resolved' || res.status === 'success') {
         setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
         setActiveAgentStep(5);
