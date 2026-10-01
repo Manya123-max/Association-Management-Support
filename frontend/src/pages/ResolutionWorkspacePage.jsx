@@ -7,8 +7,9 @@ import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
   const { ticketId, id } = useParams();
-  // Get the ticket ID from URL params — no hardcoded fallback
-  const targetId = (ticketId || id || '').toUpperCase();
+  // Get the ticket ID from URL params — normalize spaces to hyphens and upper case
+  const rawId = decodeURIComponent(ticketId || id || '').trim();
+  const targetId = rawId.replace(/\s+/g, '-').toUpperCase();
   const { tickets, loading: ticketsLoading, refreshTickets } = useTickets();
 
   const [fetchedTicket, setFetchedTicket] = useState(null);
@@ -628,18 +629,18 @@ export function ResolutionWorkspacePage() {
                     <tbody className="divide-y divide-outline-variant/10 font-medium">
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Is Active</td>
-                        <td className="px-3 py-2 font-mono">{String(planData.before.is_active)}</td>
-                        <td className="px-3 py-2 font-mono text-emerald-700 font-bold">{String(planData.expected_after.is_active)}</td>
+                        <td className="px-3 py-2 font-mono">{String(planData?.before?.is_active ?? 'False')}</td>
+                        <td className="px-3 py-2 font-mono text-emerald-700 font-bold">{String(planData?.expected_after?.is_active ?? 'True')}</td>
                       </tr>
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Profile</td>
-                        <td className="px-3 py-2 font-mono">{planData.before.profile || 'None'}</td>
-                        <td className="px-3 py-2 font-mono text-primary font-bold">{planData.expected_after.profile || 'None'}</td>
+                        <td className="px-3 py-2 font-mono">{planData?.before?.profile || 'None'}</td>
+                        <td className="px-3 py-2 font-mono text-primary font-bold">{planData?.expected_after?.profile || 'None'}</td>
                       </tr>
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Permission Sets</td>
-                        <td className="px-3 py-2 font-mono">{planData.before.permission_sets?.join(', ') || 'None'}</td>
-                        <td className="px-3 py-2 font-mono text-secondary font-bold">{planData.expected_after.permission_sets?.join(', ') || 'None'}</td>
+                        <td className="px-3 py-2 font-mono">{planData?.before?.permission_sets?.join(', ') || 'None'}</td>
+                        <td className="px-3 py-2 font-mono text-secondary font-bold">{planData?.expected_after?.permission_sets?.join(', ') || 'None'}</td>
                       </tr>
                     </tbody>
                   </table>
