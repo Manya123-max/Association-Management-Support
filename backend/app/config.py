@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     
     # Anthropic Claude SDK
     anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
-    anthropic_model: str = Field(default="claude-sonnet-4-5-20250929", env="ANTHROPIC_MODEL")
+    anthropic_model: str = Field(default="claude-3-5-sonnet-latest", env="ANTHROPIC_MODEL")
 
     # Salesforce Connection
     sf_username: str = Field(default="", env="SF_USERNAME")

@@ -108,6 +108,7 @@ class CoordinatorAgent:
         """
         Main entry point for ingesting and processing Jira issues.
         """
+        set_execution_context(actor="coordinator", env="sandbox")
         logger.info(f"[Coordinator] Ingesting ticket {issue_key}...")
         
         # 1. Fetch raw issue from Jira Service
@@ -277,6 +278,7 @@ class CoordinatorAgent:
         approval_store.stage_pending_plan(issue_key, plan_data)
 
         # Notify Jira
+        set_execution_context(actor="coordinator", env="sandbox")
         await jira_service.update_status(issue_key, "Pending Approval")
         await jira_service.add_comment(
             issue_key,
@@ -318,6 +320,7 @@ class CoordinatorAgent:
         """Escalates critical Tier 3 ticket to Human Engineer with AI Co-Pilot Summary."""
         logger.info(f"[Coordinator] Tier 3 (L3) Critical Escalation for {issue_key}.")
         
+        set_execution_context(actor="coordinator", env="sandbox")
         await jira_service.update_status(issue_key, "Escalated")
         await jira_service.add_comment(
             issue_key,

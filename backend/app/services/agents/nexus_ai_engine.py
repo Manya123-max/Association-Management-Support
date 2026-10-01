@@ -44,7 +44,7 @@ class NexusAIEngine:
     Handles multi-step reasoning, root cause analysis, and automated patch staging.
     """
     def __init__(self):
-        self.model = getattr(settings, "anthropic_model", "claude-sonnet-4-5-20250929")
+        self.model = getattr(settings, "anthropic_model", "claude-3-5-sonnet-latest")
 
     def _get_anthropic_client(self):
         if settings.anthropic_api_key:

@@ -193,6 +193,33 @@ class JiraService:
                 return data
             except Exception as e:
                 logger.warning(f"Could not fetch live issue {clean_key} from Jira API: {e}.")
+                try:
+                    from sqlalchemy import select
+                    from app.db.session import AsyncSessionLocal
+                    from app.models.db_models import Ticket
+                    async with AsyncSessionLocal() as session:
+                        stmt = select(Ticket).where(Ticket.id == clean_key)
+                        res = await session.execute(stmt)
+                        t = res.scalars().first()
+                        if t:
+                            db_data = {
+                                "id": t.id,
+                                "key": t.id,
+                                "fields": {
+                                    "summary": t.summary,
+                                    "description": t.description or t.summary,
+                                    "status": {"name": t.status},
+                                    "priority": {"name": t.priority or "Medium"},
+                                    "issuetype": {"name": t.issue_type or "Task"},
+                                    "assignee": {"displayName": t.assignee_display_name or "Unassigned"},
+                                    "reporter": {"displayName": t.reporter_display_name or "Jira User"}
+                                }
+                            }
+                            self._issue_cache[clean_key] = {"timestamp": now, "data": db_data}
+                            return db_data
+                except Exception as db_err:
+                    logger.warning(f"Could not fetch ticket {clean_key} from local DB fallback: {db_err}")
+
                 if not settings.is_mock_allowed:
                     raise RuntimeError(f"Failed to fetch live Jira issue {clean_key}: {e}. Mock fallback disabled.")
                 fallback_data = {
