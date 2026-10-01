@@ -173,6 +173,11 @@ export function ResolutionWorkspacePage() {
     try {
       const payload = planData?.plan_hash ? { plan_hash: planData.plan_hash } : {};
       const res = await apiService.approvePlan(targetId, payload);
+
+      if ((res.status !== 'success' && res.status !== 'resolved' && res.status !== 'completed') || res.verified === false) {
+        throw new Error(res.error || res.message || `Approval unverified (Status: ${res.status})`);
+      }
+
       setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
       await fetchLiveRun();
       await fetchPlan();
@@ -180,8 +185,8 @@ export function ResolutionWorkspacePage() {
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
 
-      const recordId = res?.results?.sf_id || res?.sf_id || res?.results?.results?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
-      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
+      const recordId = res?.sf_id || res?.results?.sf_id || res?.results?.results?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
+      const rawTargetUrl = res?.url || res?.results?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
       const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
       if (targetUrl) {
         apiService.openInChrome(targetUrl);
@@ -700,9 +705,13 @@ export function ResolutionWorkspacePage() {
                     </ol>
                   </div>
                 </div>
-              ) : liveRun?.tool_used ? (
+              ) : (liveRun?.tool_used && liveRun?.status === 'completed') ? (
                 <span>
                   AI Reasoner selected tool: <strong className="font-mono text-secondary">{liveRun.tool_used}</strong>. Executed on Salesforce org. Created Record ID: <strong className="font-mono text-on-surface">{liveRun.salesforce_id || 'Success'}</strong>.
+                </span>
+              ) : (liveRun?.status === 'awaiting_approval' || planData?.status === 'PENDING_APPROVAL') ? (
+                <span>
+                  AI Reasoner generated plan: <strong className="font-mono text-amber-700">{planData?.plan_summary || liveRun?.tool_used || 'Awaiting Approval'}</strong>. Execution paused awaiting authorization.
                 </span>
               ) : ticket.agentReasoningText ? (
                 ticket.agentReasoningText

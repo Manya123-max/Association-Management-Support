@@ -182,11 +182,15 @@ async def approve_and_execute_plan(
     exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
 
     # Perform Readback Verification
-    is_verified = exec_result.get("success", False)
-    if is_verified and "readback" in exec_result:
+    is_success = exec_result.get("success", False) or exec_result.get("status") == "success"
+    is_verified = exec_result.get("verified", True)
+    if "readback" in exec_result:
         is_verified = exec_result["readback"].get("verified", False)
 
-    if exec_result.get("success") and is_verified:
+    from app.services.policy import set_execution_context
+    set_execution_context(actor="coordinator", approver=reviewer_email)
+
+    if is_success and is_verified:
         # Success path: Transition ticket to Resolved
         await jira_service.update_status(clean_key, "Resolved")
         sanitized_summary = (
@@ -202,11 +206,14 @@ async def approve_and_execute_plan(
         await jira_service.add_comment(clean_key, sanitized_summary)
         await agent_run_store.mark_plan_executed(clean_key, exec_result)
         return {
+            "success": True,
             "status": "success",
             "issue_key": clean_key,
             "verified": True,
             "approver": reviewer_email,
-            "results": exec_result
+            "results": exec_result,
+            "sf_id": exec_result.get("sf_id"),
+            "url": exec_result.get("url")
         }
     else:
         # Failure / Unverified path: Transition ticket to Needs Human

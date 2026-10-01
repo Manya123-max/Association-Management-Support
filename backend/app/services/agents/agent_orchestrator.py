@@ -246,25 +246,32 @@ class AgentOrchestrator:
                 comment = f"🚨 **NexusOps AI Agent — Execution Error**\n\nFailed to execute approved operation: `{error_msg}`.\n\nTicket transition: **Needs Human**."
                 await jira_service.add_comment(issue_key, comment)
                 await jira_service.transition_issue(issue_key, "Needs Human")
-                return {"status": "error", "error": error_msg, "issue_key": issue_key}
+                return {"success": False, "status": "error", "verified": False, "error": error_msg, "issue_key": issue_key}
 
             # Verification SOQL readback (HARD RULE 7)
             verification = access_verifier_service.verify_execution(plan)
             result_comment = access_comment_service.format_result_comment(plan, verification, actor=approver)
             await jira_service.add_comment(issue_key, result_comment)
 
+            first_op_res = exec_res.get("results", [{}])[0].get("result", {}) if exec_res.get("results") else {}
+            real_sf_id = first_op_res.get("salesforce_id") or exec_res.get("sf_id") or exec_res.get("user_id") or "MUTATION_COMPLETED"
+            real_sf_url = first_op_res.get("url") or (f"{salesforce_service.base_lightning_url}/lightning/r/User/{real_sf_id}/view" if real_sf_id.startswith("005") else f"{salesforce_service.base_lightning_url}")
+
             if verification.get("verified"):
                 await jira_service.transition_issue(issue_key, "Resolved")
                 return {
+                    "success": True,
                     "status": "success",
                     "issue_key": issue_key,
                     "verified": True,
                     "results": exec_res,
-                    "sf_id": exec_res.get("results", [{}])[0].get("assignment_id") or exec_res.get("user_id") or "PSA_VERIFIED"
+                    "sf_id": real_sf_id,
+                    "url": real_sf_url
                 }
             else:
                 await jira_service.transition_issue(issue_key, "Needs Human")
                 return {
+                    "success": False,
                     "status": "readback_mismatch",
                     "issue_key": issue_key,
                     "verified": False,
