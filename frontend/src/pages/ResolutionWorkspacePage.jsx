@@ -220,8 +220,9 @@ export function ResolutionWorkspacePage() {
       await apiService.resetTicket(targetId);
       setActiveAgentStep(0);
       setLiveRun(null);
+      setPlanData(null);
       setIsExecuting(false);
-      setFetchedTicket(prev => prev ? { ...prev, status: 'In Progress' } : null);
+      setFetchedTicket(prev => prev ? { ...prev, status: 'In Progress', requiresApproval: false } : null);
       await fetchLiveRun();
       await fetchPlan();
       if (refreshTickets) refreshTickets();
