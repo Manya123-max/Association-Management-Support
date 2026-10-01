@@ -320,6 +320,14 @@ export const apiService = {
     };
   },
 
+  async processTicket(issueKey) {
+    if (!issueKey) throw new Error("issueKey is required");
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/process`, {
+      method: "POST"
+    });
+  },
+
   async approvePlan(issueKey, payload = {}) {
     const body = typeof payload === 'string' ? { plan_hash: payload } : (payload || {});
     return await api(`/tickets/${issueKey}/approve`, {

@@ -80,6 +80,8 @@ class AgentOrchestrator:
             "raw_ticket": ticket
         }
         await agent_run_store.save_pending_plan(plan_id, plan_data)
+        from app.services.approval_store import approval_store
+        approval_store.stage_pending_plan(issue_key, plan_data)
 
         # Update Jira status using alias-aware transition (maps to Waiting for Customer / In Progress)
         await jira_service.update_status(issue_key, "Pending Approval")

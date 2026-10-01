@@ -112,6 +112,23 @@ async def toggle_project_enabled(
         except ValueError as e:
             raise HTTPException(status_code=404, detail="Project not found.")
 
+@router.post("/{issue_key}/process", response_model=Dict[str, Any])
+async def process_ticket_remediation(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Triggers multi-agent orchestration for a ticket (Ingestion -> AI Reasoner -> Access/Remediation -> Execution/Approval).
+    Requires authentication.
+    """
+    clean_key = issue_key.upper().strip()
+    try:
+        res = await agent_orchestrator.process_ticket(clean_key)
+        return res
+    except Exception as e:
+        logger.error(f"Error processing ticket {clean_key}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Orchestration failed for {clean_key}: {str(e)}")
+
 @router.get("/{issue_key}/plan", response_model=Dict[str, Any])
 async def get_ticket_resolution_plan(
     issue_key: str,

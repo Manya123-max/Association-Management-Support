@@ -171,7 +171,8 @@ export function ResolutionWorkspacePage() {
     setActiveAgentStep(3);
 
     try {
-      const res = await apiService.approvePlan(targetId);
+      const payload = planData?.plan_hash ? { plan_hash: planData.plan_hash } : {};
+      const res = await apiService.approvePlan(targetId, payload);
       setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
       await fetchLiveRun();
       await fetchPlan();
@@ -179,7 +180,7 @@ export function ResolutionWorkspacePage() {
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
 
-      const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
+      const recordId = res?.results?.sf_id || res?.sf_id || res?.results?.results?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
       const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
       const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
       if (targetUrl) {
@@ -230,28 +231,28 @@ export function ResolutionWorkspacePage() {
   const handleExecuteAgent = async () => {
     setIsExecuting(true);
     setExecutionError(null);
-    setActiveAgentStep(3);
+    setActiveAgentStep(1);
 
     try {
-      const triggerRes = await fetch(`/api/v1/tickets/${targetId}/process`, { method: 'POST' });
-      if (!triggerRes.ok) {
-        const errBody = await triggerRes.text().catch(() => '');
-        throw new Error(`Process failed (${triggerRes.status}): ${errBody || triggerRes.statusText}`);
-      }
-      const res = await triggerRes.json();
+      const res = await apiService.processTicket(targetId);
       if (res.status === 'resolved' || res.status === 'success') {
         setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
+        setActiveAgentStep(5);
+      } else if (res.status === 'pending_approval' || res.status === 'requires_approval') {
+        setFetchedTicket(prev => prev ? { ...prev, status: 'Pending Approval' } : null);
+        setActiveAgentStep(3);
+      } else {
+        setActiveAgentStep(4);
       }
       await fetchLiveRun();
       await fetchPlan();
-      setActiveAgentStep(5);
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
 
-      const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
-      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
+      const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket?.sfdcCaseId;
+      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket?.sfdcUrl;
       const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
-      if (targetUrl) {
+      if (targetUrl && (res.status === 'resolved' || res.status === 'success')) {
         apiService.openInChrome(targetUrl);
       }
     } catch (err) {
