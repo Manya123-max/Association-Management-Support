@@ -88,20 +88,7 @@ export function AgentOperationsPage() {
     try {
       const data = await apiService.getAgentRuns();
       if (data && Array.isArray(data.runs)) {
-        const seen = new Set();
-        const cleanRuns = [];
-        for (const r of data.runs) {
-          const tid = (r.ticket_id || '').trim().toUpperCase();
-          if (!tid || tid === 'KAN-99' || tid.startsWith('TEST-') || tid.startsWith('MOCK-') || tid.startsWith('DEMO-')) {
-            continue;
-          }
-          if (seen.has(tid)) {
-            continue;
-          }
-          seen.add(tid);
-          cleanRuns.push(r);
-        }
-
+        const cleanRuns = data.runs;
         const completed = cleanRuns.filter(r => r.status === 'completed').length;
         const running = cleanRuns.filter(r => r.status === 'running').length;
         const failed = cleanRuns.filter(r => r.status === 'error' || r.status === 'failed').length;

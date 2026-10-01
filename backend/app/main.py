@@ -11,7 +11,7 @@ if backend_dir not in sys.path:
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events
 from app.services.autonomous_scheduler import autonomous_scheduler
 
 # Configure logging
@@ -56,6 +56,8 @@ app.include_router(tickets.router, prefix="/api/v1")
 app.include_router(agents.router, prefix="/api/v1")
 app.include_router(salesforce.router, prefix="/api/v1")
 app.include_router(notifications.router, prefix="/api/v1")
+app.include_router(mcp.router, prefix="/api/v1")
+app.include_router(events.router, prefix="/api/v1")
 
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():

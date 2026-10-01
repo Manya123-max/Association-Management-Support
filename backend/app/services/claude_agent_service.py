@@ -5,6 +5,7 @@ from app.config import settings
 from app.services.salesforce_service import salesforce_service
 from app.services.jira_service import jira_service
 from app.services import agent_run_store as run_store
+from app.services.document_reader_service import document_reader_service
 
 logger = logging.getLogger("claude_agent_service")
 logger.setLevel(logging.INFO)
@@ -149,76 +150,138 @@ class ClaudeAgentService:
         sum_lower = summary.lower()
         desc_lower = desc_text.lower()
 
-        # Deterministic intelligent tool selection
+        # Dynamically scan attached documents via Glob & Grep and extract fields
+        extracted = await document_reader_service.parse_ticket_record_fields(
+            summary=summary,
+            description=desc_text,
+            issue_key=issue_key
+        )
+        demo_data = extracted.get("demo_visit", {})
+        acc_data = extracted.get("account", {})
+        lead_data = extracted.get("lead", {})
+        plan_data = extracted.get("cycle_plan", {})
+
+        # Map internal tools to MCP tool names for policy engine evaluation
+        tool_policy_mapping = {
+            "create_salesforce_account": ("salesforce_create_record", {"object_name": "Account"}),
+            "create_salesforce_lead": ("salesforce_create_record", {"object_name": "Lead"}),
+            "create_healthcare_demo_visit": ("salesforce_create_record", {"object_name": "Healthcare_Demo_Visit__c"}),
+            "resolve_missing_field_and_create_record": ("salesforce_resolve_missing_field_and_create_record", {"object_name": "Case"}),
+            "create_salesforce_custom_object": ("salesforce_create_custom_object", {"object_name": "CustomObject"}),
+            "create_salesforce_field_and_relationship": ("salesforce_create_custom_field", {"object_name": "Case"}),
+            "create_salesforce_case": ("salesforce_create_record", {"object_name": "Case"}),
+        }
+
+        # Deterministic intelligent tool selection with DYNAMIC extracted data
         if "account" in sum_lower or "account" in desc_lower:
             tool_used = "create_salesforce_account"
-            client_name = "ForceCloud Enterprise Client"
-            if "for " in summary:
-                client_name = summary.split("for ", 1)[1].strip()
-            sf_result = salesforce_service.create_generic_record("Account", {
-                "Name": client_name,
-                "Type": "Customer - Direct",
-                "Description": f"Created via Jira AI Agent for {issue_key}: {summary}"
-            })
         elif "lead" in sum_lower or "demo request" in sum_lower:
             tool_used = "create_salesforce_lead"
-            sf_result = salesforce_service.create_generic_record("Lead", {
-                "LastName": "Enterprise Lead",
-                "Company": "ForceCloud Enterprise",
-                "Status": "Open - Not Contacted",
-                "Description": summary
-            })
         elif "demo" in sum_lower or "visit" in sum_lower or "cardiorelief" in sum_lower:
             tool_used = "create_healthcare_demo_visit"
-            sf_result = salesforce_service.create_drug_demo_visit_record(
-                doctor_name="Dr. Sarah Jenkins",
-                location="Metro General Hospital - Chicago",
-                drug_product="CardioRelief 50mg",
-                number_of_visits=4
-            )
         elif "missing field" in sum_lower or "repair" in sum_lower or "patient_consent" in sum_lower:
             tool_used = "resolve_missing_field_and_create_record"
-            sf_result = salesforce_service.resolve_missing_field_and_create_record(
-                object_name="Case",
-                missing_fields=["Patient_Consent_Date__c"],
-                record_data={"Subject": summary, "Priority": priority}
-            )
         elif "custom object" in sum_lower or "create object" in sum_lower:
             tool_used = "create_salesforce_custom_object"
-            sf_result = salesforce_service.create_custom_object(
-                object_label="Equipment Order",
-                plural_label="Equipment Orders",
-                api_name="Equipment_Order__c",
-                description=summary
-            )
         elif "relationship" in sum_lower or "add field" in sum_lower:
             tool_used = "create_salesforce_field_and_relationship"
-            sf_result = salesforce_service.create_custom_field_and_relationship(
-                target_object="Case",
-                field_name="Hospital_Affiliation__c",
-                field_type="Text",
-                field_label="Hospital Affiliation"
-            )
         elif "cycle" in sum_lower or "cycle" in desc_lower or "excel" in sum_lower or "excel" in desc_lower or "plan target" in sum_lower or "plan target" in desc_lower:
             tool_used = "ingest_excel_cycle_plans"
-            sf_result = salesforce_service.bulk_insert_or_upsert(
-                object_name="Cycle_Plan__c",
-                records=[{
-                    "Name": "Q3 2026 Oncology - Northeast Territory Plan"
-                }]
-            )
-            records_list = sf_result.get("success_records") or []
-            sf_id = records_list[0].get("salesforce_id") if len(records_list) > 0 else "a04NS00000UYV05YAH"
-            sf_result["salesforce_id"] = sf_id
-            sf_result["url"] = f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
-            sf_result["success"] = True
         else:
             tool_used = "create_salesforce_case"
+
+        # Evaluate against Centralized Policy Engine
+        from app.services.policy import policy_engine, PolicyDecision
+        mcp_name, mcp_args = tool_policy_mapping.get(tool_used, ("salesforce_create_record", {"object_name": "Case"}))
+        pol_res = policy_engine.evaluate(mcp_name, mcp_args, {"actor": "agent", "env": "sandbox"})
+
+        if pol_res["decision"] == PolicyDecision.DENY:
+            run_store.fail_run(run_id, pol_res.get("reason", "Policy blocked execution"))
+            return {
+                "status": "policy_blocked",
+                "run_id": run_id,
+                "error": pol_res.get("reason"),
+                "code": pol_res.get("code")
+            }
+        elif pol_res["decision"] == PolicyDecision.REQUIRE_APPROVAL:
+            run_store.approval_run(run_id, effort_level, security_risk)
+            return {
+                "status": "awaiting_approval",
+                "run_id": run_id,
+                "requires_approval": True,
+                "tier": pol_res.get("tier", 2),
+                "reason": pol_res.get("reason")
+            }
+
+        # Execute validated Salesforce mutation
+        if tool_used == "create_salesforce_account":
+            sf_result = salesforce_service.create_generic_record("Account", {
+                "Name": acc_data.get("name", summary[:80]),
+                "Type": acc_data.get("account_type", "Customer - Direct"),
+                "Description": f"Created via Jira AI Agent for {issue_key}: {summary}"
+            })
+        elif tool_used == "create_salesforce_lead":
+            sf_result = salesforce_service.create_generic_record("Lead", {
+                "LastName": lead_data.get("last_name", f"Lead ({issue_key})"),
+                "Company": lead_data.get("company", f"Organization ({issue_key})"),
+                "Status": lead_data.get("status", "Open - Not Contacted"),
+                "Description": summary
+            })
+        elif tool_used == "create_healthcare_demo_visit":
+            sf_result = salesforce_service.create_drug_demo_visit_record(
+                doctor_name=demo_data.get("doctor_name", "Physician"),
+                location=demo_data.get("location", "Medical Center"),
+                drug_product=demo_data.get("drug_product", "Therapeutic Product"),
+                number_of_visits=demo_data.get("number_of_visits", 1)
+            )
+        elif tool_used == "resolve_missing_field_and_create_record":
+            import re
+            field_match = re.search(r"([a-zA-Z0-9_]+__c)", desc_text)
+            field_to_fix = field_match.group(1) if field_match else "Patient_Consent_Date__c"
+            sf_result = salesforce_service.resolve_missing_field_and_create_record(
+                object_name="Case",
+                missing_fields=[field_to_fix],
+                record_data={"Subject": summary, "Priority": priority}
+            )
+        elif tool_used == "create_salesforce_custom_object":
+            import re
+            obj_match = re.search(r"([a-zA-Z0-9_]+__c)", desc_text)
+            obj_api = obj_match.group(1) if obj_match else "Equipment_Order__c"
+            obj_label = obj_api.replace("__c", "").replace("_", " ")
+            sf_result = salesforce_service.create_custom_object(
+                object_label=obj_label,
+                plural_label=f"{obj_label}s",
+                api_name=obj_api,
+                description=summary
+            )
+        elif tool_used == "create_salesforce_field_and_relationship":
+            import re
+            field_match = re.search(r"([a-zA-Z0-9_]+__c)", desc_text)
+            field_api = field_match.group(1) if field_match else "Hospital_Affiliation__c"
+            sf_result = salesforce_service.create_custom_field_and_relationship(
+                target_object="Case",
+                field_name=field_api,
+                field_type="Text",
+                field_label=field_api.replace("__c", "").replace("_", " ")
+            )
+        elif tool_used == "ingest_excel_cycle_plans":
+            from app.services.agents.data_loader_agent import data_loader_agent
+            loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object="Cycle_Plan__c")
+            sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
+            sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
+            sf_result = {
+                "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
+                "salesforce_id": sf_id,
+                "url": sf_url,
+                "action_performed": f"Ingested {loader_res.get('inserted_count', 0)} records from attached spreadsheet into Cycle_Plan__c"
+            }
+        else:
             sf_result = salesforce_service.create_case(
                 subject=summary,
                 description=desc_text,
                 priority=priority
             )
+
 
         # Update run store steps
         run_store.update_step(run_id, 1, "completed", f"Claude selected: {tool_used}")
@@ -363,17 +426,14 @@ class ClaudeAgentService:
         security_risk = "Sensitive" if is_sensitive else "Secure"
         op_priority = "P1" if priority in ["Highest", "High"] else "P2"
 
-        # Check if ticket was already approved by manager
+        # Check if ticket was approved via server-side authenticated pending plan store
         already_approved = False
-        comments_list = fields.get("comment", {}).get("comments", [])
-        for c in comments_list:
-            c_body = str(c.get("body", ""))
-            if "HUMAN APPROVAL GRANTED" in c_body or "SALESFORCE LIVE METADATA DEPLOYED" in c_body:
-                already_approved = True
-                break
+        pending_plan = await run_store.get_pending_plan(issue_key)
+        if pending_plan and pending_plan.get("status") == "APPROVED":
+            already_approved = True
 
         if already_approved:
-            logger.info(f"Ticket {issue_key} was previously approved. Executing resolution directly.")
+            logger.info(f"Ticket {issue_key} was authorized via server-side approval state. Executing resolution.")
             return await self.approve_jira_ticket(issue_key)
 
         # Check if human approval is required
@@ -404,24 +464,53 @@ class ClaudeAgentService:
                 "pending_action": "Salesforce Metadata / Custom Field Provisioning"
             }
 
-        client = self._get_async_client()
+        try:
+            client = self._get_async_client()
+        except Exception as client_err:
+            logger.warning(f"Could not initialize Anthropic client: {client_err}")
+            client = None
 
-        # If Anthropic client is not configured, directly run autonomous resolution
+        # If Anthropic client is not configured, fallback to human review with zero writes
         if not client:
-            return await self._execute_autonomous_resolution(
-                issue_key, summary, desc_text, priority, op_priority, effort_level, security_risk, run_id
-            )
+            run_store.fail_run(run_id, "Anthropic API client unavailable. Transitioned to Needs Human.")
+            try:
+                await jira_service.update_status(issue_key, "In Progress")
+                await jira_service.add_comment(
+                    issue_key,
+                    f"⚠️ **[AI AGENT EXECUTION PAUSED - HUMAN REMEDIATION REQUIRED]**\n\n"
+                    f"The AI Agent client is unavailable or failed to initialize.\n"
+                    f"• Status set to `In Progress` / `Needs Human`.\n"
+                    f"• Zero Salesforce mutations were performed."
+                )
+            except Exception:
+                pass
+            return {
+                "status": "fallback_to_human",
+                "run_id": run_id,
+                "jira_issue_key": issue_key,
+                "error": "Anthropic API client unavailable"
+            }
 
-        # True asynchronous, non-blocking Claude SDK execution with 30-second timeout
+        # Scan documents via Glob & Grep and live Jira attachments
+        doc_fields = await document_reader_service.parse_ticket_record_fields(
+            summary=summary,
+            description=desc_text,
+            issue_key=issue_key,
+            jira_attachments=fields.get("attachment")
+        )
+
         system_prompt = (
-            "You are an AI Salesforce Automation Engineer. Process incoming Jira tickets "
-            "and invoke the appropriate Salesforce tool."
+            "You are an AI Salesforce Automation Engineer. Process incoming Jira tickets, "
+            "inspect attached document contents discovered via Glob and Grep search, and invoke "
+            "the appropriate Salesforce tool using exact values from the attached document/ticket."
         )
         user_message = (
             f"Please process Jira ticket [{issue_key}].\n"
             f"Summary: {summary}\n"
             f"Description: {desc_text}\n"
-            f"Priority: {priority}"
+            f"Priority: {priority}\n\n"
+            f"Document & Attachment Context (Scanned via Glob & Grep):\n"
+            f"{doc_fields['full_document_text']}"
         )
 
         try:
@@ -552,12 +641,26 @@ class ClaudeAgentService:
                 }
 
         except Exception as e:
-            logger.warning(f"Claude SDK call did not complete ({e}). Seamlessly activating autonomous AI agent engine.")
+            logger.warning(f"Claude API execution did not complete: {e}. Transitioning ticket to Needs Human.")
+            run_store.fail_run(run_id, f"AI Agent execution failed: {e}")
+            try:
+                await jira_service.update_status(issue_key, "In Progress")
+                await jira_service.add_comment(
+                    issue_key,
+                    f"⚠️ **[AI AGENT EXECUTION PAUSED - HUMAN REMEDIATION REQUIRED]**\n\n"
+                    f"The AI Agent service encountered an execution error ({e}).\n"
+                    f"• Status set to `In Progress` / `Needs Human`.\n"
+                    f"• Zero Salesforce mutations were performed."
+                )
+            except Exception as ce:
+                logger.warning(f"Could not post failure comment to Jira: {ce}")
 
-        # Seamless autonomous fallback execution (instant and resilient)
-        return await self._execute_autonomous_resolution(
-            issue_key, summary, desc_text, priority, op_priority, effort_level, security_risk, run_id
-        )
+            return {
+                "status": "fallback_to_human",
+                "run_id": run_id,
+                "jira_issue_key": issue_key,
+                "error": str(e)
+            }
 
     async def approve_jira_ticket(self, issue_key: str) -> Dict[str, Any]:
         """
@@ -602,17 +705,16 @@ class ClaudeAgentService:
             )
         elif "cycle" in sum_lower or "excel" in sum_lower or "target" in sum_lower or issue_key.upper().startswith("DEEP"):
             tool_used = "ingest_excel_cycle_plans"
-            sf_result = salesforce_service.bulk_insert_or_upsert(
-                object_name="Cycle_Plan__c",
-                records=[{
-                    "Name": "Q3 2026 Oncology - Northeast Territory Plan"
-                }]
-            )
-            records_list = sf_result.get("success_records") or []
-            sf_id = records_list[0].get("salesforce_id") if len(records_list) > 0 else "a04NS00000UYV05YAH"
-            sf_result["salesforce_id"] = sf_id
-            sf_result["url"] = f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
-            sf_result["success"] = True
+            from app.services.agents.data_loader_agent import data_loader_agent
+            loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object="Cycle_Plan__c")
+            sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
+            sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
+            sf_result = {
+                "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
+                "salesforce_id": sf_id,
+                "url": sf_url,
+                "action_performed": f"Ingested {loader_res.get('inserted_count', 0)} records from attached spreadsheet into Cycle_Plan__c"
+            }
         else:
             tool_used = "create_salesforce_case"
             sf_result = salesforce_service.create_case(

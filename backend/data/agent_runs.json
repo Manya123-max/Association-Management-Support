@@ -1,1275 +1,1530 @@
 [
   {
-    "run_id": "ALPHA-40",
-    "plan_id": "plan_ALPHA-404",
-    "ticket_id": "ALPHA-404",
-    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-404)",
-    "priority": "High",
-    "status": "awaiting_approval",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "project_id": "Project_Alpha"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      }
-    ],
-    "classification": {
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "is_complex": true,
-      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-      "confidence_score": 0.96,
-      "target_objects": [
-        "CustomField"
-      ],
-      "project_id": "Project_Alpha",
-      "security_eval": {
-        "security_risk_score": 7,
-        "is_privilege_escalation": false,
-        "is_ddl_mutation": true,
-        "prohibited_actions_detected": [],
-        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
-      },
-      "agent_effort_eval": {
-        "agent_effort_score": 5,
-        "step_count": 2,
-        "requires_sandbox_dry_run": true,
-        "requires_log_diagnostics": false
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Alpha"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "ALPHA-404",
-      "plan_id": "plan_ALPHA-404",
-      "status": "PENDING_APPROVAL",
-      "project_id": "Project_Alpha",
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "classification": {
-        "tier": "L2",
-        "execution_mode": "WARNING_POPUP_L2",
-        "is_complex": true,
-        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "confidence_score": 0.96,
-        "target_objects": [
-          "CustomField"
-        ],
-        "project_id": "Project_Alpha",
-        "security_eval": {
-          "security_risk_score": 7,
-          "is_privilege_escalation": false,
-          "is_ddl_mutation": true,
-          "prohibited_actions_detected": [],
-          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
-        },
-        "agent_effort_eval": {
-          "agent_effort_score": 5,
-          "step_count": 2,
-          "requires_sandbox_dry_run": true,
-          "requires_log_diagnostics": false
-        },
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "project_id": "Project_Alpha"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          }
-        ]
-      },
-      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'.",
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Alpha"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ],
-      "raw_ticket": {
-        "id": "ALPHA-404",
-        "key": "ALPHA-404",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-404)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (ALPHA-404).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    },
-    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-    "steps": [
-      {
-        "step": "Ticket Ingestion Agent",
-        "status": "completed",
-        "detail": "Ingested ALPHA-404",
-        "timestamp": 1790324754.2693017
-      },
-      {
-        "step": "Two-Tier Classifier",
-        "status": "completed",
-        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "timestamp": 1790324757.2693017
-      },
-      {
-        "step": "Human Gatekeeper",
-        "status": "paused",
-        "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1790324759.2693017
-      },
-      {
-        "step": "Salesforce Execution",
-        "status": "blocked",
-        "detail": "Waiting for authorization",
-        "timestamp": null
-      }
-    ],
-    "salesforce_id": null,
-    "salesforce_url": null,
-    "error": null,
-    "started_at": 1790324754.2693017,
-    "finished_at": null,
-    "duration_ms": null
-  },
-  {
-    "run_id": "BETA-505",
-    "plan_id": "plan_BETA-505",
-    "ticket_id": "BETA-505",
-    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-505)",
-    "priority": "High",
-    "status": "awaiting_approval",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "project_id": "Project_Beta"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      }
-    ],
-    "classification": {
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "is_complex": true,
-      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-      "confidence_score": 0.96,
-      "target_objects": [
-        "CustomField"
-      ],
-      "project_id": "Project_Beta",
-      "security_eval": {
-        "security_risk_score": 7,
-        "is_privilege_escalation": false,
-        "is_ddl_mutation": true,
-        "prohibited_actions_detected": [],
-        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
-      },
-      "agent_effort_eval": {
-        "agent_effort_score": 5,
-        "step_count": 2,
-        "requires_sandbox_dry_run": true,
-        "requires_log_diagnostics": false
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Beta"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "BETA-505",
-      "plan_id": "plan_BETA-505",
-      "status": "PENDING_APPROVAL",
-      "project_id": "Project_Beta",
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "classification": {
-        "tier": "L2",
-        "execution_mode": "WARNING_POPUP_L2",
-        "is_complex": true,
-        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "confidence_score": 0.96,
-        "target_objects": [
-          "CustomField"
-        ],
-        "project_id": "Project_Beta",
-        "security_eval": {
-          "security_risk_score": 7,
-          "is_privilege_escalation": false,
-          "is_ddl_mutation": true,
-          "prohibited_actions_detected": [],
-          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
-        },
-        "agent_effort_eval": {
-          "agent_effort_score": 5,
-          "step_count": 2,
-          "requires_sandbox_dry_run": true,
-          "requires_log_diagnostics": false
-        },
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "project_id": "Project_Beta"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          }
-        ]
-      },
-      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'.",
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Beta"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ],
-      "raw_ticket": {
-        "id": "BETA-505",
-        "key": "BETA-505",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-505)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (BETA-505).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    },
-    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-    "steps": [
-      {
-        "step": "Ticket Ingestion Agent",
-        "status": "completed",
-        "detail": "Ingested BETA-505",
-        "timestamp": 1790324391.9418602
-      },
-      {
-        "step": "Two-Tier Classifier",
-        "status": "completed",
-        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "timestamp": 1790324394.9418602
-      },
-      {
-        "step": "Human Gatekeeper",
-        "status": "paused",
-        "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1790324396.9418602
-      },
-      {
-        "step": "Salesforce Execution",
-        "status": "blocked",
-        "detail": "Waiting for authorization",
-        "timestamp": null
-      }
-    ],
-    "salesforce_id": null,
-    "salesforce_url": null,
-    "error": null,
-    "started_at": 1790324350.1029317,
-    "finished_at": null,
-    "duration_ms": null
-  },
-  {
-    "run_id": "GAMMA-30",
-    "plan_id": "plan_GAMMA-303",
-    "ticket_id": "GAMMA-303",
-    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (GAMMA-303)",
-    "priority": "High",
-    "status": "awaiting_approval",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "project_id": "Project_Gamma"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      }
-    ],
-    "classification": {
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "is_complex": true,
-      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-      "confidence_score": 0.96,
-      "target_objects": [
-        "CustomField"
-      ],
-      "project_id": "Project_Gamma",
-      "security_eval": {
-        "security_risk_score": 7,
-        "is_privilege_escalation": false,
-        "is_ddl_mutation": true,
-        "prohibited_actions_detected": [],
-        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Gamma'."
-      },
-      "agent_effort_eval": {
-        "agent_effort_score": 5,
-        "step_count": 2,
-        "requires_sandbox_dry_run": true,
-        "requires_log_diagnostics": false
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Gamma"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "GAMMA-303",
-      "plan_id": "plan_GAMMA-303",
-      "status": "PENDING_APPROVAL",
-      "project_id": "Project_Gamma",
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "classification": {
-        "tier": "L2",
-        "execution_mode": "WARNING_POPUP_L2",
-        "is_complex": true,
-        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "confidence_score": 0.96,
-        "target_objects": [
-          "CustomField"
-        ],
-        "project_id": "Project_Gamma",
-        "security_eval": {
-          "security_risk_score": 7,
-          "is_privilege_escalation": false,
-          "is_ddl_mutation": true,
-          "prohibited_actions_detected": [],
-          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Gamma'."
-        },
-        "agent_effort_eval": {
-          "agent_effort_score": 5,
-          "step_count": 2,
-          "requires_sandbox_dry_run": true,
-          "requires_log_diagnostics": false
-        },
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "project_id": "Project_Gamma"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          }
-        ]
-      },
-      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Gamma'.",
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Gamma"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ],
-      "raw_ticket": {
-        "id": "GAMMA-303",
-        "key": "GAMMA-303",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (GAMMA-303)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (GAMMA-303).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    },
-    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-    "steps": [
-      {
-        "step": "Ticket Ingestion Agent",
-        "status": "completed",
-        "detail": "Ingested GAMMA-303",
-        "timestamp": 1790324752.2659574
-      },
-      {
-        "step": "Two-Tier Classifier",
-        "status": "completed",
-        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "timestamp": 1790324755.2659574
-      },
-      {
-        "step": "Human Gatekeeper",
-        "status": "paused",
-        "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1790324757.2659574
-      },
-      {
-        "step": "Salesforce Execution",
-        "status": "blocked",
-        "detail": "Waiting for authorization",
-        "timestamp": null
-      }
-    ],
-    "salesforce_id": null,
-    "salesforce_url": null,
-    "error": null,
-    "started_at": 1790323878.3992684,
-    "finished_at": null,
-    "duration_ms": null
-  },
-  {
-    "run_id": "BETA-202",
-    "plan_id": "plan_BETA-202",
-    "ticket_id": "BETA-202",
-    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-202)",
-    "priority": "High",
-    "status": "awaiting_approval",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "project_id": "Project_Beta"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      }
-    ],
-    "classification": {
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "is_complex": true,
-      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-      "confidence_score": 0.96,
-      "target_objects": [
-        "CustomField"
-      ],
-      "project_id": "Project_Beta",
-      "security_eval": {
-        "security_risk_score": 7,
-        "is_privilege_escalation": false,
-        "is_ddl_mutation": true,
-        "prohibited_actions_detected": [],
-        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
-      },
-      "agent_effort_eval": {
-        "agent_effort_score": 5,
-        "step_count": 2,
-        "requires_sandbox_dry_run": true,
-        "requires_log_diagnostics": false
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Beta"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "BETA-202",
-      "plan_id": "plan_BETA-202",
-      "status": "PENDING_APPROVAL",
-      "project_id": "Project_Beta",
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "classification": {
-        "tier": "L2",
-        "execution_mode": "WARNING_POPUP_L2",
-        "is_complex": true,
-        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "confidence_score": 0.96,
-        "target_objects": [
-          "CustomField"
-        ],
-        "project_id": "Project_Beta",
-        "security_eval": {
-          "security_risk_score": 7,
-          "is_privilege_escalation": false,
-          "is_ddl_mutation": true,
-          "prohibited_actions_detected": [],
-          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'."
-        },
-        "agent_effort_eval": {
-          "agent_effort_score": 5,
-          "step_count": 2,
-          "requires_sandbox_dry_run": true,
-          "requires_log_diagnostics": false
-        },
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "project_id": "Project_Beta"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          }
-        ]
-      },
-      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Beta'.",
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Beta"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ],
-      "raw_ticket": {
-        "id": "BETA-202",
-        "key": "BETA-202",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (BETA-202)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (BETA-202).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    },
-    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-    "steps": [
-      {
-        "step": "Ticket Ingestion Agent",
-        "status": "completed",
-        "detail": "Ingested BETA-202",
-        "timestamp": 1790324750.081375
-      },
-      {
-        "step": "Two-Tier Classifier",
-        "status": "completed",
-        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "timestamp": 1790324753.081375
-      },
-      {
-        "step": "Human Gatekeeper",
-        "status": "paused",
-        "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1790324755.081375
-      },
-      {
-        "step": "Salesforce Execution",
-        "status": "blocked",
-        "detail": "Waiting for authorization",
-        "timestamp": null
-      }
-    ],
-    "salesforce_id": null,
-    "salesforce_url": null,
-    "error": null,
-    "started_at": 1790323873.0923014,
-    "finished_at": null,
-    "duration_ms": null
-  },
-  {
-    "run_id": "ALPHA-10",
-    "plan_id": "plan_ALPHA-101",
-    "ticket_id": "ALPHA-101",
-    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-101)",
-    "priority": "High",
-    "status": "awaiting_approval",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "project_id": "Project_Alpha"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "CustomField",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      }
-    ],
-    "classification": {
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "is_complex": true,
-      "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-      "confidence_score": 0.96,
-      "target_objects": [
-        "CustomField"
-      ],
-      "project_id": "Project_Alpha",
-      "security_eval": {
-        "security_risk_score": 7,
-        "is_privilege_escalation": false,
-        "is_ddl_mutation": true,
-        "prohibited_actions_detected": [],
-        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
-      },
-      "agent_effort_eval": {
-        "agent_effort_score": 5,
-        "step_count": 2,
-        "requires_sandbox_dry_run": true,
-        "requires_log_diagnostics": false
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Alpha"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "ALPHA-101",
-      "plan_id": "plan_ALPHA-101",
-      "status": "PENDING_APPROVAL",
-      "project_id": "Project_Alpha",
-      "tier": "L2",
-      "execution_mode": "WARNING_POPUP_L2",
-      "classification": {
-        "tier": "L2",
-        "execution_mode": "WARNING_POPUP_L2",
-        "is_complex": true,
-        "complexity_reason": "Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "confidence_score": 0.96,
-        "target_objects": [
-          "CustomField"
-        ],
-        "project_id": "Project_Alpha",
-        "security_eval": {
-          "security_risk_score": 7,
-          "is_privilege_escalation": false,
-          "is_ddl_mutation": true,
-          "prohibited_actions_detected": [],
-          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'."
-        },
-        "agent_effort_eval": {
-          "agent_effort_score": 5,
-          "step_count": 2,
-          "requires_sandbox_dry_run": true,
-          "requires_log_diagnostics": false
-        },
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "project_id": "Project_Alpha"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "CustomField",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          }
-        ]
-      },
-      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'Project_Alpha'.",
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "project_id": "Project_Alpha"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "CustomField",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        }
-      ],
-      "raw_ticket": {
-        "id": "ALPHA-101",
-        "key": "ALPHA-101",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (ALPHA-101)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (ALPHA-101).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    },
-    "tool_used": "PAUSED \u2014 Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-    "steps": [
-      {
-        "step": "Ticket Ingestion Agent",
-        "status": "completed",
-        "detail": "Ingested ALPHA-101",
-        "timestamp": 1790324748.0533307
-      },
-      {
-        "step": "Two-Tier Classifier",
-        "status": "completed",
-        "detail": "Classified as COMPLEX: Tier 2 Operation (DDL Schema). Requires Human Approval Pop-Up Gate.",
-        "timestamp": 1790324751.0533307
-      },
-      {
-        "step": "Human Gatekeeper",
-        "status": "paused",
-        "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1790324753.0533307
-      },
-      {
-        "step": "Salesforce Execution",
-        "status": "blocked",
-        "detail": "Waiting for authorization",
-        "timestamp": null
-      }
-    ],
-    "salesforce_id": null,
-    "salesforce_url": null,
-    "error": null,
-    "started_at": 1790323870.9220104,
-    "finished_at": null,
-    "duration_ms": null
-  },
-  {
-    "run_id": "097C14F0",
-    "ticket_id": "KAN-18",
-    "summary": "Data Load: Ingest spreadsheet into Salesforce (KAN-18)",
-    "priority": "High",
-    "status": "awaiting_approval",
-    "steps": [
-      {
-        "step": "Ticket Ingestion Agent",
-        "status": "completed",
-        "detail": "Ingested KAN-18",
-        "timestamp": 1789464076.0244958
-      },
-      {
-        "step": "Two-Tier Classifier",
-        "status": "completed",
-        "detail": "Classified as COMPLEX: High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-        "timestamp": 1789464079.0244958
-      },
-      {
-        "step": "Human Gatekeeper",
-        "status": "paused",
-        "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1789464081.0244958
-      },
-      {
-        "step": "Salesforce Execution",
-        "status": "blocked",
-        "detail": "Waiting for authorization",
-        "timestamp": null
-      }
-    ],
-    "tool_used": "PAUSED \u2014 High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-    "salesforce_id": "500NS00003vtUeIYAU",
-    "salesforce_url": "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/r/Case/500NS00003vtUeIYAU/view",
-    "error": null,
-    "started_at": 1789112383.9526913,
-    "finished_at": 1789113688.6785185,
-    "duration_ms": 1304725,
-    "plan_id": "plan_KAN-18",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "Equipment_Order__c",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "type": "Text/Lookup"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "Equipment_Order__c",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      },
-      {
-        "step_number": 3,
-        "target_system": "Jira",
-        "action": "POST_AUDIT_LOG",
-        "object_name": "JiraIssue",
-        "payload": {
-          "issue_key": "KAN-18"
-        },
-        "risk_level": "LOW"
-      }
-    ],
-    "classification": {
-      "is_complex": true,
-      "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-      "confidence_score": 0.98,
-      "target_objects": [
-        "Equipment_Order__c",
-        "CustomField"
-      ],
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "type": "Text/Lookup"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        },
-        {
-          "step_number": 3,
-          "target_system": "Jira",
-          "action": "POST_AUDIT_LOG",
-          "object_name": "JiraIssue",
-          "payload": {
-            "issue_key": "KAN-18"
-          },
-          "risk_level": "LOW"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "KAN-18",
-      "status": "PENDING_APPROVAL",
-      "classification": {
-        "is_complex": true,
-        "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-        "confidence_score": 0.98,
-        "target_objects": [
-          "Equipment_Order__c",
-          "CustomField"
-        ],
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "Equipment_Order__c",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "type": "Text/Lookup"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "Equipment_Order__c",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          },
-          {
-            "step_number": 3,
-            "target_system": "Jira",
-            "action": "POST_AUDIT_LOG",
-            "object_name": "JiraIssue",
-            "payload": {
-              "issue_key": "KAN-18"
-            },
-            "risk_level": "LOW"
-          }
-        ]
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "type": "Text/Lookup"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        },
-        {
-          "step_number": 3,
-          "target_system": "Jira",
-          "action": "POST_AUDIT_LOG",
-          "object_name": "JiraIssue",
-          "payload": {
-            "issue_key": "KAN-18"
-          },
-          "risk_level": "LOW"
-        }
-      ],
-      "raw_ticket": {
-        "id": "KAN-18",
-        "key": "KAN-18",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (KAN-18)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (KAN-18).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    }
-  },
-  {
-    "run_id": "3C0CB201",
-    "ticket_id": "KAN-7",
-    "summary": "Create Lead record in Salesforce from inbound demo request",
+    "run_id": "NRUC-2",
+    "plan_id": "plan_NRUC-2",
+    "ticket_id": "NRUC-2",
+    "summary": "Add permission set \"Sales Console User\" \u2013 Alex Johnson \u2013 Developer edition",
     "priority": "Medium",
     "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "target_system": "Salesforce",
+        "action": "ASSIGN_PERM_SET",
+        "object_name": "PermissionSetAssignment",
+        "payload": {
+          "permission_set": "Sales_Manager",
+          "project_id": "NRUC"
+        },
+        "risk_level": "MEDIUM"
+      },
+      {
+        "step_number": 2,
+        "target_system": "Jira",
+        "action": "POST_AUDIT_LOG",
+        "object_name": "JiraIssue",
+        "payload": {
+          "issue_key": "NRUC-2"
+        },
+        "risk_level": "LOW"
+      }
+    ],
+    "classification": {
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "is_complex": true,
+      "complexity_reason": "Tier 2 Operation (Permission Assignment). Requires Human Approval Pop-Up Gate.",
+      "confidence_score": 0.96,
+      "target_objects": [
+        "PermissionSet"
+      ],
+      "project_id": "NRUC",
+      "security_eval": {
+        "security_risk_score": 6,
+        "is_privilege_escalation": true,
+        "is_ddl_mutation": false,
+        "prohibited_actions_detected": [],
+        "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'NRUC'."
+      },
+      "agent_effort_eval": {
+        "agent_effort_score": 5,
+        "step_count": 2,
+        "requires_sandbox_dry_run": true,
+        "requires_log_diagnostics": false
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "ASSIGN_PERM_SET",
+          "object_name": "PermissionSetAssignment",
+          "payload": {
+            "permission_set": "Sales_Manager",
+            "project_id": "NRUC"
+          },
+          "risk_level": "MEDIUM"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Jira",
+          "action": "POST_AUDIT_LOG",
+          "object_name": "JiraIssue",
+          "payload": {
+            "issue_key": "NRUC-2"
+          },
+          "risk_level": "LOW"
+        }
+      ]
+    },
+    "pending_plan": {
+      "issue_key": "NRUC-2",
+      "plan_id": "plan_NRUC-2",
+      "status": "PENDING_APPROVAL",
+      "project_id": "NRUC",
+      "tier": "L2",
+      "execution_mode": "WARNING_POPUP_L2",
+      "classification": {
+        "tier": "L2",
+        "execution_mode": "WARNING_POPUP_L2",
+        "is_complex": true,
+        "complexity_reason": "Tier 2 Operation (Permission Assignment). Requires Human Approval Pop-Up Gate.",
+        "confidence_score": 0.96,
+        "target_objects": [
+          "PermissionSet"
+        ],
+        "project_id": "NRUC",
+        "security_eval": {
+          "security_risk_score": 6,
+          "is_privilege_escalation": true,
+          "is_ddl_mutation": false,
+          "prohibited_actions_detected": [],
+          "security_warning_notes": "[SECURITY WARNING] Modifying schema/permission set on project 'NRUC'."
+        },
+        "agent_effort_eval": {
+          "agent_effort_score": 5,
+          "step_count": 2,
+          "requires_sandbox_dry_run": true,
+          "requires_log_diagnostics": false
+        },
+        "proposed_plan": [
+          {
+            "step_number": 1,
+            "target_system": "Salesforce",
+            "action": "ASSIGN_PERM_SET",
+            "object_name": "PermissionSetAssignment",
+            "payload": {
+              "permission_set": "Sales_Manager",
+              "project_id": "NRUC"
+            },
+            "risk_level": "MEDIUM"
+          },
+          {
+            "step_number": 2,
+            "target_system": "Jira",
+            "action": "POST_AUDIT_LOG",
+            "object_name": "JiraIssue",
+            "payload": {
+              "issue_key": "NRUC-2"
+            },
+            "risk_level": "LOW"
+          }
+        ]
+      },
+      "security_warning": "[SECURITY WARNING] Modifying schema/permission set on project 'NRUC'.",
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "ASSIGN_PERM_SET",
+          "object_name": "PermissionSetAssignment",
+          "payload": {
+            "permission_set": "Sales_Manager",
+            "project_id": "NRUC"
+          },
+          "risk_level": "MEDIUM"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Jira",
+          "action": "POST_AUDIT_LOG",
+          "object_name": "JiraIssue",
+          "payload": {
+            "issue_key": "NRUC-2"
+          },
+          "risk_level": "LOW"
+        }
+      ],
+      "raw_ticket": {
+        "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations,customfield_10010.requestTypePractice",
+        "id": "10260",
+        "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260",
+        "key": "NRUC-2",
+        "fields": {
+          "statuscategorychangedate": "2026-09-30T22:01:17.015+0530",
+          "issuetype": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issuetype/10046",
+            "id": "10046",
+            "description": "",
+            "iconUrl": "https://forcecloudlabs-team.atlassian.net/rest/api/2/universal_avatar/view/type/issuetype/avatar/10318?size=medium",
+            "name": "Task",
+            "subtask": false,
+            "avatarId": 10318,
+            "hierarchyLevel": 0
+          },
+          "timespent": null,
+          "customfield_10030": null,
+          "customfield_10074": null,
+          "project": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/project/10067",
+            "id": "10067",
+            "key": "NRUC",
+            "name": "NRUCFC",
+            "projectTypeKey": "software",
+            "simplified": false,
+            "avatarUrls": {
+              "48x48": "https://forcecloudlabs-team.atlassian.net/rest/api/3/universal_avatar/view/type/project/avatar/10400",
+              "24x24": "https://forcecloudlabs-team.atlassian.net/rest/api/3/universal_avatar/view/type/project/avatar/10400?size=small",
+              "16x16": "https://forcecloudlabs-team.atlassian.net/rest/api/3/universal_avatar/view/type/project/avatar/10400?size=xsmall",
+              "32x32": "https://forcecloudlabs-team.atlassian.net/rest/api/3/universal_avatar/view/type/project/avatar/10400?size=medium"
+            }
+          },
+          "customfield_10031": null,
+          "customfield_10032": null,
+          "fixVersions": [],
+          "customfield_10033": null,
+          "aggregatetimespent": null,
+          "customfield_10034": null,
+          "statusCategory": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/statuscategory/4",
+            "id": 4,
+            "key": "indeterminate",
+            "colorName": "yellow",
+            "name": "In Progress"
+          },
+          "resolution": null,
+          "customfield_10036": null,
+          "customfield_10037": null,
+          "customfield_10027": null,
+          "customfield_10028": null,
+          "customfield_10029": null,
+          "resolutiondate": null,
+          "workratio": -1,
+          "watches": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/NRUC-2/watchers",
+            "watchCount": 1,
+            "isWatching": true
+          },
+          "lastViewed": null,
+          "created": "2026-09-30T15:08:19.399+0530",
+          "customfield_10020": null,
+          "customfield_10021": null,
+          "customfield_10022": null,
+          "customfield_10023": null,
+          "priority": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/priority/3",
+            "iconUrl": "https://forcecloudlabs-team.atlassian.net/images/icons/priorities/medium_new.svg",
+            "name": "Medium",
+            "id": "3"
+          },
+          "customfield_10024": null,
+          "customfield_10025": null,
+          "labels": [
+            "access-change",
+            "permission-set",
+            "salesforce"
+          ],
+          "customfield_10026": null,
+          "customfield_10016": null,
+          "customfield_10017": null,
+          "customfield_10019": "0|i0007r:",
+          "timeestimate": null,
+          "aggregatetimeoriginalestimate": null,
+          "versions": [],
+          "issuelinks": [],
+          "assignee": null,
+          "updated": "2026-10-01T01:06:54.775+0530",
+          "status": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/status/3",
+            "description": "This issue is being actively worked on at the moment by the assignee.",
+            "iconUrl": "https://forcecloudlabs-team.atlassian.net/images/icons/statuses/inprogress.png",
+            "name": "In Progress",
+            "id": "3",
+            "statusCategory": {
+              "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/statuscategory/4",
+              "id": 4,
+              "key": "indeterminate",
+              "colorName": "yellow",
+              "name": "In Progress"
+            }
+          },
+          "components": [],
+          "timeoriginalestimate": null,
+          "description": {
+            "type": "doc",
+            "version": 1,
+            "content": [
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Request type"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Modify existing user (do "
+                  },
+                  {
+                    "type": "text",
+                    "text": "not",
+                    "marks": [
+                      {
+                        "type": "strong"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "text",
+                    "text": " create a new user)"
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "User"
+                  }
+                ]
+              },
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Full name: Alex Johnson"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Alias: ajohnso"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Email: "
+                          },
+                          {
+                            "type": "text",
+                            "text": "alex.johnson.salesrep@example.com",
+                            "marks": [
+                              {
+                                "type": "link",
+                                "attrs": {
+                                  "href": "mailto:alex.johnson.salesrep@example.com"
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Username (exact, from Setup > Users): "
+                          },
+                          {
+                            "type": "text",
+                            "text": "[copy from Setup]",
+                            "marks": [
+                              {
+                                "type": "strong"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Profile: Standard User"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Current state (before change)"
+                  }
+                ]
+              },
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Permission Set Assignments:"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "bulletList",
+                        "content": [
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "Sales Cloud User (assigned 10/09/2026, no expiry)"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Permission Set Assignments requiring activation: none"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Permission Set Group Assignments: none"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Permission Set License Assignments: Sales User"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Requested change"
+                  }
+                ]
+              },
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Action: Add permission set"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Add: Sales Console User"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Remove: none"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Keep unchanged:"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "bulletList",
+                        "content": [
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "Sales Cloud User permission set"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "Sales User permission set license"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "Profile (Standard User)"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Effective date: on approval"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "End date: permanent"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Reason for change"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Alex is moving to the inside-sales team and needs the Sales Console app."
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Environment"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Sandbox (Developer org)"
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Affected Service"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Salesforce \u2013 User Access Management"
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Business Impact"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Alex cannot open the Sales Console app, which blocks daily pipeline work."
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Error Message"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\"Insufficient privileges\" when opening the Sales Console app"
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Recent Changes"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Team transfer last week"
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Approver"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[Manager name + email]",
+                    "marks": [
+                      {
+                        "type": "strong"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Acceptance criteria"
+                  }
+                ]
+              },
+              {
+                "type": "orderedList",
+                "attrs": {
+                  "order": 1
+                },
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Alex's Permission Set Assignments list "
+                          },
+                          {
+                            "type": "text",
+                            "text": "Sales Cloud User",
+                            "marks": [
+                              {
+                                "type": "strong"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": " and "
+                          },
+                          {
+                            "type": "text",
+                            "text": "Sales Console User",
+                            "marks": [
+                              {
+                                "type": "strong"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "."
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "No other permission sets, groups, licenses, or profile settings change."
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Agent comments on this ticket with the "
+                          },
+                          {
+                            "type": "text",
+                            "text": "before and after",
+                            "marks": [
+                              {
+                                "type": "strong"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": " list, and the "
+                          },
+                          {
+                            "type": "text",
+                            "text": "approver's name",
+                            "marks": [
+                              {
+                                "type": "strong"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Do not"
+                  }
+                ]
+              },
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Do not create a new user"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Do not reset password"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Do not freeze the user"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Do not change anything not listed above"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "heading",
+                "attrs": {
+                  "level": 2
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Attachments"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Optional: manager approval email"
+                  }
+                ]
+              }
+            ]
+          },
+          "customfield_10010": null,
+          "customfield_10014": null,
+          "customfield_10015": null,
+          "timetracking": {},
+          "customfield_10005": null,
+          "customfield_10006": null,
+          "customfield_10007": null,
+          "security": null,
+          "customfield_10008": null,
+          "attachment": [],
+          "aggregatetimeestimate": null,
+          "customfield_10009": null,
+          "summary": "Add permission set \"Sales Console User\" \u2013 Alex Johnson \u2013 Developer edition",
+          "creator": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+            "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+            "emailAddress": "manya.m@forcecloudlabs.com",
+            "avatarUrls": {
+              "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+              "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+              "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+              "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+            },
+            "displayName": "Manya Vishwakarma",
+            "active": true,
+            "timeZone": "Indian/Christmas",
+            "accountType": "atlassian"
+          },
+          "subtasks": [],
+          "customfield_10040": null,
+          "customfield_10041": null,
+          "reporter": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+            "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+            "emailAddress": "manya.m@forcecloudlabs.com",
+            "avatarUrls": {
+              "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+              "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+              "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+              "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+            },
+            "displayName": "Manya Vishwakarma",
+            "active": true,
+            "timeZone": "Indian/Christmas",
+            "accountType": "atlassian"
+          },
+          "aggregateprogress": {
+            "progress": 0,
+            "total": 0
+          },
+          "customfield_10001": null,
+          "customfield_10002": [],
+          "customfield_10003": null,
+          "customfield_10004": null,
+          "customfield_10038": null,
+          "environment": null,
+          "duedate": null,
+          "progress": {
+            "progress": 0,
+            "total": 0
+          },
+          "votes": {
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/NRUC-2/votes",
+            "votes": 0,
+            "hasVoted": false
+          },
+          "comment": {
+            "comments": [
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11009",
+                "id": "11009",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- Required fields missing or unrecognized ticket family.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-09-30T22:00:28.414+0530",
+                "updated": "2026-09-30T22:00:28.414+0530",
+                "jsdPublic": true
+              },
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11010",
+                "id": "11010",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- Required fields missing or unrecognized ticket family.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-09-30T22:01:15.751+0530",
+                "updated": "2026-09-30T22:01:15.751+0530",
+                "jsdPublic": true
+              },
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11011",
+                "id": "11011",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- inactive_user: Target user 'alex.johnson.salesrep@example.com' is inactive.\n- unknown_profile: Profile 'Standard User Current state' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales Console User' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales User permission set license' not found in Salesforce.\n- unknown_permission_set: Permission set 'Assignments list' not found in Salesforce.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-09-30T22:02:37.909+0530",
+                "updated": "2026-09-30T22:02:37.909+0530",
+                "jsdPublic": true
+              },
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11012",
+                "id": "11012",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- inactive_user: Target user 'alex.johnson.salesrep@example.com' is inactive.\n- unknown_profile: Profile 'Standard User Current state' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales Console User' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales User permission set license' not found in Salesforce.\n- unknown_permission_set: Permission set 'Assignments list' not found in Salesforce.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-09-30T22:03:09.009+0530",
+                "updated": "2026-09-30T22:03:09.009+0530",
+                "jsdPublic": true
+              },
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11013",
+                "id": "11013",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- inactive_user: Target user 'alex.johnson.salesrep@example.com' is inactive.\n- unknown_profile: Profile 'Standard User Current state' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales Console User' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales User permission set license' not found in Salesforce.\n- unknown_permission_set: Permission set 'Assignments list' not found in Salesforce.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-09-30T22:04:30.954+0530",
+                "updated": "2026-09-30T22:04:30.954+0530",
+                "jsdPublic": true
+              },
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11014",
+                "id": "11014",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- inactive_user: Target user 'alex.johnson.salesrep@example.com' is inactive.\n- unknown_profile: Profile 'Standard User Current state' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales Console User' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales User permission set license' not found in Salesforce.\n- unknown_permission_set: Permission set 'Assignments list' not found in Salesforce.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-09-30T22:08:20.281+0530",
+                "updated": "2026-09-30T22:08:20.281+0530",
+                "jsdPublic": true
+              },
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11015",
+                "id": "11015",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- inactive_user: Target user 'alex.johnson.salesrep@example.com' is inactive.\n- unknown_profile: Profile 'Standard User Current state' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales Console User' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales User permission set license' not found in Salesforce.\n- unknown_permission_set: Permission set 'Assignments list' not found in Salesforce.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-01T01:01:35.104+0530",
+                "updated": "2026-10-01T01:01:35.104+0530",
+                "jsdPublic": true
+              },
+              {
+                "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment/11016",
+                "id": "11016",
+                "author": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "body": {
+                  "type": "doc",
+                  "version": 1,
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "\u26a0\ufe0f **NexusOps AI Agent \u2014 Action Required (Needs Info)**\n\nThe AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n**Details / Ambiguities**:\n- inactive_user: Target user 'alex.johnson.salesrep@example.com' is inactive.\n- unknown_profile: Profile 'Standard User Current state' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales Console User' not found in Salesforce.\n- unknown_permission_set: Permission set 'Sales User permission set license' not found in Salesforce.\n- unknown_permission_set: Permission set 'Assignments list' not found in Salesforce.\n\nPlease update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "updateAuthor": {
+                  "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/user?accountId=712020%3A4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "accountId": "712020:4e805376-6ca3-443b-9a5d-863b02d4bede",
+                  "emailAddress": "manya.m@forcecloudlabs.com",
+                  "avatarUrls": {
+                    "48x48": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "24x24": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "16x16": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png",
+                    "32x32": "https://secure.gravatar.com/avatar/33217379113a15d36016a34efa558f4c?d=https%3A%2F%2Favatar-management--avatars.us-west-2.prod.public.atl-paas.net%2Finitials%2FMV-4.png"
+                  },
+                  "displayName": "Manya Vishwakarma",
+                  "active": true,
+                  "timeZone": "Indian/Christmas",
+                  "accountType": "atlassian"
+                },
+                "created": "2026-10-01T01:06:53.286+0530",
+                "updated": "2026-10-01T01:06:53.286+0530",
+                "jsdPublic": true
+              }
+            ],
+            "self": "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10260/comment",
+            "maxResults": 8,
+            "total": 8,
+            "startAt": 0
+          },
+          "worklog": {
+            "startAt": 0,
+            "maxResults": 20,
+            "total": 0,
+            "worklogs": []
+          }
+        }
+      }
+    },
+    "tool_used": "PAUSED \u2014 Tier 2 Operation (Permission Assignment). Requires Human Approval Pop-Up Gate.",
     "steps": [
       {
         "step": "Ticket Ingestion Agent",
         "status": "completed",
-        "detail": "Ingested KAN-7",
-        "timestamp": 1789464080.180011
+        "detail": "Ingested NRUC-2",
+        "timestamp": 1790819599.943616
       },
       {
         "step": "Two-Tier Classifier",
         "status": "completed",
-        "detail": "Classified as COMPLEX: High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-        "timestamp": 1789464083.180011
+        "detail": "Classified as COMPLEX: Tier 2 Operation (Permission Assignment). Requires Human Approval Pop-Up Gate.",
+        "timestamp": 1790819602.943616
       },
       {
         "step": "Human Gatekeeper",
         "status": "paused",
         "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1789464085.180011
+        "timestamp": 1790819604.943616
       },
       {
         "step": "Salesforce Execution",
@@ -1278,396 +1533,11 @@
         "timestamp": null
       }
     ],
-    "tool_used": "PAUSED \u2014 High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-    "salesforce_id": "500NS0000354900YAA",
-    "salesforce_url": "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/r/Case/500NS0000354900YAA/view",
+    "salesforce_id": null,
+    "salesforce_url": null,
     "error": null,
-    "started_at": 1789110441.7043223,
-    "finished_at": 1789110443.81703,
-    "duration_ms": 2112,
-    "plan_id": "plan_KAN-7",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "Equipment_Order__c",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "type": "Text/Lookup"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "Equipment_Order__c",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      },
-      {
-        "step_number": 3,
-        "target_system": "Jira",
-        "action": "POST_AUDIT_LOG",
-        "object_name": "JiraIssue",
-        "payload": {
-          "issue_key": "KAN-7"
-        },
-        "risk_level": "LOW"
-      }
-    ],
-    "classification": {
-      "is_complex": true,
-      "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-      "confidence_score": 0.98,
-      "target_objects": [
-        "Equipment_Order__c",
-        "CustomField"
-      ],
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "type": "Text/Lookup"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        },
-        {
-          "step_number": 3,
-          "target_system": "Jira",
-          "action": "POST_AUDIT_LOG",
-          "object_name": "JiraIssue",
-          "payload": {
-            "issue_key": "KAN-7"
-          },
-          "risk_level": "LOW"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "KAN-7",
-      "status": "PENDING_APPROVAL",
-      "classification": {
-        "is_complex": true,
-        "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-        "confidence_score": 0.98,
-        "target_objects": [
-          "Equipment_Order__c",
-          "CustomField"
-        ],
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "Equipment_Order__c",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "type": "Text/Lookup"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "Equipment_Order__c",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          },
-          {
-            "step_number": 3,
-            "target_system": "Jira",
-            "action": "POST_AUDIT_LOG",
-            "object_name": "JiraIssue",
-            "payload": {
-              "issue_key": "KAN-7"
-            },
-            "risk_level": "LOW"
-          }
-        ]
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "type": "Text/Lookup"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        },
-        {
-          "step_number": 3,
-          "target_system": "Jira",
-          "action": "POST_AUDIT_LOG",
-          "object_name": "JiraIssue",
-          "payload": {
-            "issue_key": "KAN-7"
-          },
-          "risk_level": "LOW"
-        }
-      ],
-      "raw_ticket": {
-        "id": "KAN-7",
-        "key": "KAN-7",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (KAN-7)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (KAN-7).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    }
-  },
-  {
-    "run_id": "77B31854",
-    "ticket_id": "KAN-17",
-    "summary": "Full Salesforce record creation pipeline: Account \u2192 Contact \u2192 Case in single agent run",
-    "priority": "Highest",
-    "status": "awaiting_approval",
-    "steps": [
-      {
-        "step": "Ticket Ingestion Agent",
-        "status": "completed",
-        "detail": "Ingested KAN-17",
-        "timestamp": 1789464084.142619
-      },
-      {
-        "step": "Two-Tier Classifier",
-        "status": "completed",
-        "detail": "Classified as COMPLEX: High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-        "timestamp": 1789464087.142619
-      },
-      {
-        "step": "Human Gatekeeper",
-        "status": "paused",
-        "detail": "Execution paused awaiting L1/L2 approval",
-        "timestamp": 1789464089.142619
-      },
-      {
-        "step": "Salesforce Execution",
-        "status": "blocked",
-        "detail": "Waiting for authorization",
-        "timestamp": null
-      }
-    ],
-    "tool_used": "PAUSED \u2014 High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-    "salesforce_id": "001NS000039XIioYAG",
-    "salesforce_url": "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/r/Account/001NS000039XIioYAG/view\\n\\u2022",
-    "error": null,
-    "started_at": 1789106392.488795,
-    "finished_at": 1789106415.488795,
-    "duration_ms": 23000,
-    "plan_id": "plan_KAN-17",
-    "proposed_plan": [
-      {
-        "step_number": 1,
-        "target_system": "Salesforce",
-        "action": "TOOLING_DDL_FIELD",
-        "object_name": "Equipment_Order__c",
-        "payload": {
-          "field_name": "Equipment_Order__c",
-          "type": "Text/Lookup"
-        },
-        "risk_level": "HIGH"
-      },
-      {
-        "step_number": 2,
-        "target_system": "Salesforce",
-        "action": "VALIDATE_SCHEMA",
-        "object_name": "Equipment_Order__c",
-        "payload": {
-          "field_name": "Equipment_Order__c"
-        },
-        "risk_level": "MEDIUM"
-      },
-      {
-        "step_number": 3,
-        "target_system": "Jira",
-        "action": "POST_AUDIT_LOG",
-        "object_name": "JiraIssue",
-        "payload": {
-          "issue_key": "KAN-17"
-        },
-        "risk_level": "LOW"
-      }
-    ],
-    "classification": {
-      "is_complex": true,
-      "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-      "confidence_score": 0.98,
-      "target_objects": [
-        "Equipment_Order__c",
-        "CustomField"
-      ],
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "type": "Text/Lookup"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        },
-        {
-          "step_number": 3,
-          "target_system": "Jira",
-          "action": "POST_AUDIT_LOG",
-          "object_name": "JiraIssue",
-          "payload": {
-            "issue_key": "KAN-17"
-          },
-          "risk_level": "LOW"
-        }
-      ]
-    },
-    "pending_plan": {
-      "issue_key": "KAN-17",
-      "status": "PENDING_APPROVAL",
-      "classification": {
-        "is_complex": true,
-        "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
-        "confidence_score": 0.98,
-        "target_objects": [
-          "Equipment_Order__c",
-          "CustomField"
-        ],
-        "proposed_plan": [
-          {
-            "step_number": 1,
-            "target_system": "Salesforce",
-            "action": "TOOLING_DDL_FIELD",
-            "object_name": "Equipment_Order__c",
-            "payload": {
-              "field_name": "Equipment_Order__c",
-              "type": "Text/Lookup"
-            },
-            "risk_level": "HIGH"
-          },
-          {
-            "step_number": 2,
-            "target_system": "Salesforce",
-            "action": "VALIDATE_SCHEMA",
-            "object_name": "Equipment_Order__c",
-            "payload": {
-              "field_name": "Equipment_Order__c"
-            },
-            "risk_level": "MEDIUM"
-          },
-          {
-            "step_number": 3,
-            "target_system": "Jira",
-            "action": "POST_AUDIT_LOG",
-            "object_name": "JiraIssue",
-            "payload": {
-              "issue_key": "KAN-17"
-            },
-            "risk_level": "LOW"
-          }
-        ]
-      },
-      "proposed_plan": [
-        {
-          "step_number": 1,
-          "target_system": "Salesforce",
-          "action": "TOOLING_DDL_FIELD",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c",
-            "type": "Text/Lookup"
-          },
-          "risk_level": "HIGH"
-        },
-        {
-          "step_number": 2,
-          "target_system": "Salesforce",
-          "action": "VALIDATE_SCHEMA",
-          "object_name": "Equipment_Order__c",
-          "payload": {
-            "field_name": "Equipment_Order__c"
-          },
-          "risk_level": "MEDIUM"
-        },
-        {
-          "step_number": 3,
-          "target_system": "Jira",
-          "action": "POST_AUDIT_LOG",
-          "object_name": "JiraIssue",
-          "payload": {
-            "issue_key": "KAN-17"
-          },
-          "risk_level": "LOW"
-        }
-      ],
-      "raw_ticket": {
-        "id": "KAN-17",
-        "key": "KAN-17",
-        "fields": {
-          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (KAN-17)",
-          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (KAN-17).",
-          "status": {
-            "name": "Awaiting Approval"
-          },
-          "priority": {
-            "name": "High"
-          },
-          "issuetype": {
-            "name": "Task"
-          }
-        }
-      }
-    }
+    "started_at": 1790819599.943616,
+    "finished_at": null,
+    "duration_ms": null
   }
 ]

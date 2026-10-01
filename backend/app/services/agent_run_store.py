@@ -73,7 +73,7 @@ def _load_from_disk():
                     # Reconstruct pending plans from persisted runs
                     for r in _runs:
                         if r.get("status") in ["awaiting_approval", "PENDING_APPROVAL"] and r.get("ticket_id"):
-                            _pending_plans[r["ticket_id"].upper()] = {
+                            _pending_plans[r["ticket_id"].upper()] = r.get("pending_plan") or {
                                 "issue_key": r["ticket_id"].upper(),
                                 "plan_id": r.get("plan_id") or r.get("run_id"),
                                 "status": "PENDING_APPROVAL",
@@ -519,6 +519,8 @@ async def get_pending_plan(issue_key: str) -> Optional[Dict[str, Any]]:
     # Look up in persisted runs
     for r in _runs:
         if r.get("ticket_id", "").upper() == clean_key:
+            if r.get("pending_plan"):
+                return r["pending_plan"]
             if r.get("status") in ["PENDING_APPROVAL", "awaiting_approval"] or "proposed_plan" in r:
                 return {
                     "issue_key": clean_key,

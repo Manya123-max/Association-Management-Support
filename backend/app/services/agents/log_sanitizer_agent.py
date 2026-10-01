@@ -73,7 +73,8 @@ class LogSanitizerAgent:
                 "before submitting them to secondary reasoning systems."
             )
 
-            user_prompt = f"Please sanitize the following raw log output:\n\n{raw_logs}"
+            # Primary Path: Deterministic Regex Pattern Scrubbing FIRST before any text reaches LLM
+            user_prompt = f"Please perform a second-pass review on the following pre-redacted log text:\n\n{sanitized_fallback}"
 
             response = await client.messages.create(
                 model=self.model,

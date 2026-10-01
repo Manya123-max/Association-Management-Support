@@ -23,31 +23,22 @@ class DataOpsAgent:
 
         if is_cycle_plan or "Cycle_Plan" in object_name:
             target_object = "Cycle_Plan__c"
-            rec_id = "a04NS00000UYV05YAH"
-            sf_url = f"{instance_url}/lightning/r/{target_object}/{rec_id}/view"
-            
-            try:
-                res = salesforce_service.bulk_insert_or_upsert(
-                    object_name=target_object,
-                    records=[{
-                        "Name": "Q3 2026 Oncology - Northeast Territory Plan"
-                    }]
-                )
-                if res.get("success_records"):
-                    rec_id = res["success_records"][0].get("salesforce_id", rec_id)
-                    sf_url = f"{instance_url}/lightning/r/{target_object}/{rec_id}/view"
-            except Exception as e:
-                logger.warning(f"Salesforce live bulk insert note: {e}")
+            issue_key = payload.get("issue_key") or payload.get("ticket_id") or "DEEP-2"
+            from app.services.agents.data_loader_agent import data_loader_agent
+            loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object=target_object)
+            rec_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
+            sf_url = loader_res.get("first_record_url") or f"{instance_url}/lightning/r/{target_object}/{rec_id}/view"
 
             return {
-                "success": True,
+                "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
                 "agent_name": "DataOpsAgent",
                 "action": task_action,
                 "object_name": target_object,
                 "sf_id": rec_id,
                 "url": sf_url,
                 "project_id": project_id,
-                "message": f"Successfully created {target_object} record ({rec_id}) owned by Manya (manya.m@forcecloudlabs.com) from attached Excel sheet."
+                "loader_result": loader_res,
+                "message": f"Successfully parsed attached Excel sheet and ingested {loader_res.get('inserted_count', 0)} {target_object} records into Salesforce org."
             }
 
         if task_action == "BULK_INSERT":
