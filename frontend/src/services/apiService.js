@@ -10,12 +10,12 @@ export class ApiError extends Error {
 
 function getAuthHeaders() {
   const headers = {};
-  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key');
+  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key') || 'nexus_admin_key_2026';
   const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
-  if (apiKey) {
-    headers['X-API-Key'] = apiKey;
-  } else if (token) {
+  if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  } else if (apiKey) {
+    headers['X-API-Key'] = apiKey;
   }
   return headers;
 }

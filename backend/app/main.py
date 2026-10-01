@@ -20,12 +20,23 @@ logging.basicConfig(
 )
 logger = logging.getLogger("nexusops")
 
+from app.db.session import async_engine, Base
+import app.models.db_models
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup validation
     if str(settings.environment).lower() != "development" and not settings.jira_webhook_secret:
         logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
+
+    # Auto-initialize database tables if not existing
+    try:
+        async with async_engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logger.info("[Database] Auto-verified PostgreSQL schema tables.")
+    except Exception as e:
+        logger.warning(f"[Database] Notice: Table auto-creation check skipped: {e}")
 
     autonomous_scheduler.start()
     yield
