@@ -10,11 +10,11 @@ export function NotificationCenterPage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('ALL');
   const [approvingId, setApprovingId] = useState(null);
+  const [approvalError, setApprovalError] = useState(null);
 
   const fetchNotifications = useCallback(async () => {
     try {
       const data = await apiService.getNotifications();
-      // Strict sorting: Primary: Unread first, Secondary: Newest timestamp first
       const sorted = (data || []).sort((a, b) => {
         if (Boolean(a.unread) !== Boolean(b.unread)) return a.unread ? -1 : 1;
         return (b.timestamp || 0) - (a.timestamp || 0);
@@ -51,8 +51,12 @@ export function NotificationCenterPage() {
 
   const handleApprove = async (ticketId, notifId) => {
     setApprovingId(ticketId);
+    setApprovalError(null);
     try {
       const res = await approveAction(ticketId);
+      if (!res || res.success === false) {
+        throw new Error(res?.error || "Backend approval failed");
+      }
       if (notifId) {
         await apiService.markNotificationRead(notifId);
       }
@@ -63,6 +67,7 @@ export function NotificationCenterPage() {
       }
     } catch (err) {
       console.error("Approval failed:", err);
+      setApprovalError(err.message || "Failed to approve ticket");
     } finally {
       setApprovingId(null);
     }

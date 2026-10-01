@@ -23,6 +23,21 @@ services:
       - cms-network
 
 
+  cms-db:
+    image: postgres:16-alpine
+    container_name: cms_postgres
+    restart: unless-stopped
+    ports:
+      - "5434:5432"
+    environment:
+      - POSTGRES_USER=cms_user
+      - POSTGRES_PASSWORD=cms_password
+      - POSTGRES_DB=cms_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - cms-network
+
   cms-backend:
     build:
       context: ./backend
@@ -34,6 +49,7 @@ services:
     depends_on:
       - qdrant
       - redis
+      - cms-db
     env_file:
       - ./backend/.env
     environment:
@@ -44,6 +60,7 @@ services:
       - QDRANT_PORT=6333
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - DATABASE_URL=postgresql+asyncpg://cms_user:cms_password@cms-db:5432/cms_db
     volumes:
       - cms-data:/app/data
     extra_hosts:
@@ -71,8 +88,11 @@ volumes:
     driver: local
   redis_data:
     driver: local
+  postgres_data:
+    driver: local
 
 networks:
   cms-network:
     driver: bridge
+
 

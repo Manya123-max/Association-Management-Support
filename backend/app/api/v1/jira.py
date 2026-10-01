@@ -10,10 +10,31 @@ from app.models.ticket import (
 
 router = APIRouter(prefix="/jira", tags=["Jira REST & MCP Integration"])
 
+from fastapi import Request
+from app.db.session import AsyncSessionLocal
+from app.services.jira_webhook_service import jira_webhook_service
+
 @router.get("/health", response_model=Dict[str, Any])
 async def check_jira_health():
     """Check connection health to Jira Cloud REST API."""
     return await jira_service.test_connection()
+
+@router.post("/webhook", response_model=Dict[str, Any])
+async def receive_jira_webhook(request: Request, payload: Dict[str, Any] = Body(...)):
+    """
+    Idempotent incoming Jira Cloud webhook endpoint.
+    Deduplicates events by delivery ID and enforces project-level read-only isolation.
+    """
+    headers = dict(request.headers)
+    async with AsyncSessionLocal() as session:
+        return await jira_webhook_service.process_webhook(session, headers, payload)
+
+@router.post("/reconciliation-poll", response_model=Dict[str, Any])
+async def trigger_reconciliation_poll():
+    """Triggers background reconciliation poll across all enabled projects to catch missed webhooks."""
+    async with AsyncSessionLocal() as session:
+        return await jira_webhook_service.reconciliation_poll(session)
+
 
 @router.get("/mcp/tools", response_model=Dict[str, Any])
 async def list_mcp_tools():

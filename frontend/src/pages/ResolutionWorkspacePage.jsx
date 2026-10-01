@@ -12,18 +12,25 @@ export function ResolutionWorkspacePage() {
   const { tickets, loading: ticketsLoading, refreshTickets } = useTickets();
 
   const [fetchedTicket, setFetchedTicket] = useState(null);
+  const [fetchError, setFetchError] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [activeAgentStep, setActiveAgentStep] = useState(0);
   const [liveRun, setLiveRun] = useState(null);
   const [planData, setPlanData] = useState(null);
   const [isRejecting, setIsRejecting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [executionError, setExecutionError] = useState(null);
+  const [isResetting, setIsResetting] = useState(false);
 
   const fetchLiveRun = async () => {
     if (!targetId) return;
     try {
       const run = await apiService.getAgentRunForTicket(targetId);
-      if (run) setLiveRun(run);
+      if (run && run.found) {
+        setLiveRun(run);
+      } else {
+        setLiveRun(null);
+      }
     } catch (e) {
       console.error(e);
     }
@@ -52,26 +59,33 @@ export function ResolutionWorkspacePage() {
   }, [targetId, navigate]);
 
   useEffect(() => {
+    setFetchError(false);
+  }, [targetId]);
+
+  useEffect(() => {
     if (!targetId) return;
     let isMounted = true;
 
     async function loadTicket() {
-      // Wait for useTickets to finish loading before searching cache
-      if (ticketsLoading) return;
-
-      // First try the already-loaded tickets list
       if (tickets && tickets.length > 0) {
         const found = tickets.find(t => t.id.toUpperCase() === targetId);
         if (found) {
-          if (isMounted) setFetchedTicket(found);
+          if (isMounted) {
+            setFetchedTicket(found);
+            setFetchError(false);
+          }
           return;
         }
       }
 
-      // Fallback: fetch directly from API (handles deep-link to ticket not in current filter)
       const direct = await apiService.getTicketById(targetId);
-      if (isMounted && direct) {
-        setFetchedTicket(direct);
+      if (isMounted) {
+        if (direct) {
+          setFetchedTicket(direct);
+          setFetchError(false);
+        } else if (!ticketsLoading) {
+          setFetchError(true);
+        }
       }
     }
 
@@ -83,6 +97,26 @@ export function ResolutionWorkspacePage() {
 
   // Show loading state while fetching the ticket
   if (!ticket) {
+    if (fetchError) {
+      return (
+        <div className="flex flex-col items-center justify-center min-h-[50vh] w-full p-8 text-center space-y-4">
+          <div className="w-16 h-16 rounded-full bg-error/10 text-error flex items-center justify-center">
+            <span className="material-symbols-outlined text-3xl">sentiment_dissatisfied</span>
+          </div>
+          <div className="flex flex-col gap-1">
+            <h2 className="text-xl font-bold text-on-surface">Ticket {targetId} Not Found</h2>
+            <p className="text-sm text-on-surface-variant">The requested ticket key does not exist on the Jira Cloud workspace or could not be loaded.</p>
+          </div>
+          <button
+            onClick={() => navigate('/tickets')}
+            className="px-4 py-2 rounded-lg bg-primary text-on-primary text-xs font-bold shadow-xs hover:bg-primary/90 transition-colors cursor-pointer"
+          >
+            Back to Tickets Queue
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div className="flex items-center justify-center min-h-[50vh] w-full">
         <div className="flex flex-col items-center gap-4 text-on-surface-variant">
@@ -99,98 +133,29 @@ export function ResolutionWorkspacePage() {
   const summaryLower = (ticket.summary || "").toLowerCase();
   const idUpper = (ticket.id || "").toUpperCase();
 
-  let specialistName = "Record Creation Specialist";
-  let step3Action = "Processes CRM Support Case creation";
-  let step4Action = "Creates Case & posts Jira resolution";
-  let workBriefTitle = "Record Creation Specialist Work Brief";
-  let briefBadge = "Case Formulated";
+  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned || "AI Resolution Agent";
+  let step3Action = planData?.plan_summary || "Executes plan actions";
+  let step4Action = "Syncs resolution with Salesforce & Jira";
+  let workBriefTitle = `${specialistName} Work Brief`;
+  let briefBadge = "Plan Ready";
   let briefParams = [
-    { label: "Target Object", value: "Case" },
-    { label: "Subject", value: ticket.title },
+    { label: "Target System", value: "Salesforce & Jira Cloud" },
     { label: "Operational Priority", value: ticket.operationalPriority || "P2" },
-    { label: "Salesforce Integration", value: "Salesforce REST API Connected" }
+    { label: "Governance Evaluation", value: planData?.requires_approval ? "Awaiting Review" : "Policy Evaluated" }
   ];
 
-  if (summaryLower.includes("cycle") || titleLower.includes("cycle") || summaryLower.includes("excel") || titleLower.includes("excel") || summaryLower.includes("target") || idUpper.startsWith("DEEP") || idUpper === "DEEP-1") {
-    specialistName = "Cycle Plan Data Ingestion Specialist";
-    step3Action = "Ingests Excel sheet & prepares Cycle Plan records";
-    step4Action = "Creates Cycle_Plan__c & Target records in Salesforce";
-    workBriefTitle = "Cycle Plan Data Ingestion Work Brief";
-    briefBadge = "Records Formulated";
-    briefParams = [
-      { label: "Target Objects", value: "Cycle_Plan__c, Cycle_Plan_Target__c" },
-      { label: "Record Owner", value: "Manya (manya.m@forcecloudlabs.com)" },
-      { label: "Ingestion Source", value: "Attached Excel Sheet Data Import" },
-      { label: "Salesforce Integration", value: "Salesforce REST API Connected" }
-    ];
-  } else if (summaryLower.includes("doctor") || titleLower.includes("cardiorelief") || idUpper === "KAN-5" || (titleLower.includes("demo") && !titleLower.includes("lead"))) {
-    specialistName = "Healthcare Visit Specialist";
-    step3Action = "Prepares doctor demo visit parameters";
-    step4Action = "Schedules Visit record & posts Jira resolution";
-    workBriefTitle = "Healthcare Visit Specialist Work Brief";
-    briefBadge = "Visit Scheduled";
-    briefParams = [
-      { label: "Doctor Name", value: "Dr. Sarah Jenkins" },
-      { label: "Hospital / Location", value: "Metro General Hospital - Chicago" },
-      { label: "Product Requested", value: "CardioRelief 50mg" },
-      { label: "Visit Schedule", value: "4 Visits (Starting 2026-09-15)" }
-    ];
-  } else if (titleLower.includes("lead") || idUpper === "KAN-7") {
-    specialistName = "Lead Generation Specialist";
-    step3Action = "Creates verified Lead record in Salesforce";
-    step4Action = "Creates Lead record & posts Jira resolution";
-    workBriefTitle = "Lead Generation Specialist Work Brief";
-    briefBadge = "Lead Formulated";
-    briefParams = [
-      { label: "Target Object", value: "Lead" },
-      { label: "Lead Name", value: "James Thornton" },
-      { label: "Company", value: "NovaTech Solutions" },
-      { label: "Email", value: "james.thornton@novatech.io" },
-      { label: "Salesforce Integration", value: "Salesforce Lead REST API Connected" }
-    ];
-  } else if (titleLower.includes("custom object") || summaryLower.includes("equipment_order") || idUpper === "KAN-3") {
-    specialistName = "Custom Object Architect";
-    step3Action = "Provisions Equipment_Order__c schema entity";
-    step4Action = "Deploys Custom Object & posts Jira resolution";
-    workBriefTitle = "Custom Object Architect Work Brief";
-    briefBadge = "Schema Defined";
-    briefParams = [
-      { label: "Object API Name", value: "Equipment_Order__c" },
-      { label: "Singular / Plural Label", value: "Equipment Order / Equipment Orders" },
-      { label: "Target System", value: "Salesforce Metadata API" },
-      { label: "Purpose", value: "Hospital hardware and medical device order tracking" }
-    ];
-  } else if (titleLower.includes("relationship") || titleLower.includes("field") || idUpper === "KAN-4") {
-    specialistName = "Field & Relationship Agent";
-    step3Action = "Creates Lookup field Hospital_Affiliation__c";
-    step4Action = "Creates Custom Field & posts Jira resolution";
-    workBriefTitle = "Field & Relationship Agent Work Brief";
-    briefBadge = "Relationship Mapped";
-    briefParams = [
-      { label: "Target Object", value: "Case" },
-      { label: "Field API Name", value: "Hospital_Affiliation__c" },
-      { label: "Field Data Type", value: "Lookup (Account)" },
-      { label: "Security Clearance", value: "Sensitive (Awaiting Manager Review)" }
-    ];
-  } else if (titleLower.includes("repair") || titleLower.includes("missing field") || idUpper === "KAN-2") {
-    specialistName = "Missing Field Auto-Repair Agent";
-    step3Action = "Auto-heals missing schema fields";
-    step4Action = "Heals schema, creates record & posts Jira resolution";
-    workBriefTitle = "Missing Field Auto-Repair Work Brief";
-    briefBadge = "Schema Healed";
-    briefParams = [
-      { label: "Target Object", value: "Case" },
-      { label: "Missing Field API Name", value: "Patient_Consent_Date__c" },
-      { label: "Auto-Provision Status", value: "Field Created & Data Ingested" },
-      { label: "Record Action", value: "Created Salesforce Case 500NS00003vAeeyYAC" }
-    ];
+  if (planData && planData.proposed_steps) {
+    briefParams = planData.proposed_steps.map((s, idx) => ({
+      label: `Step ${idx + 1}: ${s.tool || s.action || 'Operation'}`,
+      value: JSON.stringify(s.args || s.parameters || s.details || s)
+    }));
   }
 
   const isResolved = 
-    ticket?.status === 'Resolved' || 
-    ticket?.status === 'Closed' || 
-    ticket?.isResolvedByClaude || 
-    liveRun?.status === 'completed';
+    activeAgentStep >= 5 || 
+    ['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase()) ||
+    liveRun?.status === 'completed' ||
+    planData?.status === 'RESOLVED';
 
   const isPendingApproval = 
     !isResolved && (
@@ -202,29 +167,27 @@ export function ResolutionWorkspacePage() {
 
   const handleApprovePlan = async () => {
     setIsExecuting(true);
-    setActiveAgentStep(1); // Ingestion
-    setTimeout(() => setActiveAgentStep(2), 500); // Reasoner
-    setTimeout(() => setActiveAgentStep(3), 1200); // Executing Steps
-    setTimeout(() => setActiveAgentStep(4), 2000); // Salesforce Sync
+    setExecutionError(null);
+    setActiveAgentStep(3);
 
     try {
-      const res = await apiService.approvePlan(targetId, "L2_Engineer");
+      const res = await apiService.approvePlan(targetId);
+      setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
       await fetchLiveRun();
       await fetchPlan();
       setActiveAgentStep(5);
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
 
-      const kan8Url = 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/setup/ObjectManager/Equipment_Order__c/Details/view';
-      const isKan8 = targetId === 'KAN-8';
       const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
-      const rawTargetUrl = isKan8 ? kan8Url : (res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl);
-      const targetUrl = isKan8 ? kan8Url : formatSalesforceUrl(recordId, rawTargetUrl);
+      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
+      const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
       if (targetUrl) {
         apiService.openInChrome(targetUrl);
       }
     } catch (e) {
       console.error("Failed to approve plan:", e);
+      setExecutionError(e.message || "Failed to approve plan on backend");
       setIsExecuting(false);
     }
   };
@@ -233,7 +196,7 @@ export function ResolutionWorkspacePage() {
     const reason = window.prompt("Enter reason for rejecting this resolution plan:", "High-risk DDL mutation or multi-object chain rejected by engineer") || "Rejected by L2 Engineer";
     setIsRejecting(true);
     try {
-      await apiService.rejectPlan(targetId, reason, "L2_Engineer");
+      await apiService.rejectPlan(targetId, reason);
       await fetchLiveRun();
       await fetchPlan();
       if (refreshTickets) refreshTickets();
@@ -244,54 +207,120 @@ export function ResolutionWorkspacePage() {
     }
   };
 
-  const handleExecuteAgent = async () => {
-    setIsExecuting(true);
-    setActiveAgentStep(1); // Step 1: Ingestion
-
-    setTimeout(() => setActiveAgentStep(2), 600);  // Step 2: AI Reasoner
-    setTimeout(() => setActiveAgentStep(3), 1400); // Step 3: Specialist Agent
-    setTimeout(() => setActiveAgentStep(4), 2200); // Step 4: Salesforce Sync Agent
-
-    let res;
+  const handleResetTicket = async () => {
+    setIsResetting(true);
+    setExecutionError(null);
     try {
-      // Trigger Two-Tier processing entry point
-      const triggerRes = await fetch(`/api/v1/tickets/${targetId}/process`, { method: 'POST' });
-      if (triggerRes.ok) {
-        res = await triggerRes.json();
-      } else {
-        const isKan8 = (ticket.id || '').toUpperCase() === 'KAN-8';
-        if (isKan8 || ticket.requiresApproval || ticket.status === 'Awaiting Approval') {
-          res = await apiService.approveAgentAction(ticket.id);
-        } else {
-          res = await apiService.resolveTicketViaAgent(ticket.id);
-        }
-      }
-    } catch (err) {
-      res = await apiService.resolveTicketViaAgent(ticket.id);
-    }
-
-    await fetchLiveRun();
-    await fetchPlan();
-
-    setActiveAgentStep(5); // Step 5: Completed
-    setIsExecuting(false);
-    if (refreshTickets) refreshTickets();
-
-    if (res?.flow === 'complex' || res?.status === 'pending_approval') {
-      // Safely halted at human approval gate
-      return;
-    }
-
-    const kan8Url = 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/setup/ObjectManager/Equipment_Order__c/Details/view';
-    const isKan8 = (ticket.id || '').toUpperCase() === 'KAN-8';
-    const rawTargetUrl = isKan8 
-      ? kan8Url 
-      : (res?.result?.url || res?.sfdcUrl || liveRun?.salesforce_url || ticket.sfdcUrl);
-    const targetUrl = isKan8 ? kan8Url : formatSalesforceUrl(res?.result?.sf_id || res?.salesforceId || liveRun?.salesforce_id || ticket.sfdcCaseId, rawTargetUrl);
-    if (targetUrl) {
-      apiService.openInChrome(targetUrl);
+      await apiService.resetTicket(targetId);
+      setActiveAgentStep(0);
+      setLiveRun(null);
+      setIsExecuting(false);
+      setFetchedTicket(prev => prev ? { ...prev, status: 'In Progress' } : null);
+      await fetchLiveRun();
+      await fetchPlan();
+      if (refreshTickets) refreshTickets();
+    } catch (e) {
+      console.error("Failed to reset ticket:", e);
+      setExecutionError(e.message || "Failed to reset ticket");
+    } finally {
+      setIsResetting(false);
     }
   };
+
+  const handleExecuteAgent = async () => {
+    setIsExecuting(true);
+    setExecutionError(null);
+    setActiveAgentStep(3);
+
+    try {
+      const triggerRes = await fetch(`/api/v1/tickets/${targetId}/process`, { method: 'POST' });
+      if (!triggerRes.ok) {
+        const errBody = await triggerRes.text().catch(() => '');
+        throw new Error(`Process failed (${triggerRes.status}): ${errBody || triggerRes.statusText}`);
+      }
+      const res = await triggerRes.json();
+      if (res.status === 'resolved' || res.status === 'success') {
+        setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
+      }
+      await fetchLiveRun();
+      await fetchPlan();
+      setActiveAgentStep(5);
+      setIsExecuting(false);
+      if (refreshTickets) refreshTickets();
+
+      const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
+      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
+      const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
+      if (targetUrl) {
+        apiService.openInChrome(targetUrl);
+      }
+    } catch (err) {
+      console.error("Agent execution failed:", err);
+      setExecutionError(err.message || "Failed to execute agent resolution");
+      setIsExecuting(false);
+    }
+  };
+
+  // Determine completion state for each workflow step matching real-time agent processing
+  const getStepStatus = (stepNumber) => {
+    if (isResolved) {
+      return 'completed';
+    }
+
+    if (isExecuting) {
+      if (stepNumber < activeAgentStep) return 'completed';
+      if (stepNumber === activeAgentStep) return 'active';
+      return 'pending';
+    }
+
+    if (liveRun && liveRun.status === 'completed') {
+      return 'completed';
+    }
+
+    if (liveRun && liveRun.current_step !== undefined) {
+      const liveStep = liveRun.current_step + 1;
+      if (stepNumber < liveStep) return 'completed';
+      if (stepNumber === liveStep && liveRun.status === 'running') return 'active';
+      return 'pending';
+    }
+
+    if (isPendingApproval) {
+      if (stepNumber === 1) return 'completed';
+      if (stepNumber === 2) return 'completed';
+      if (stepNumber === 3) return 'active';
+      return 'pending';
+    }
+
+    if (stepNumber === 1) return 'completed';
+    return 'pending';
+  };
+
+  const workflowSteps = [
+    {
+      num: 1,
+      title: '1. INGESTION AGENT',
+      desc: 'Captures & parses Jira support ticket',
+      status: getStepStatus(1)
+    },
+    {
+      num: 2,
+      title: '2. AI REASONER',
+      desc: 'Plans resolution & evaluates security risk',
+      status: getStepStatus(2)
+    },
+    {
+      num: 3,
+      title: `3. ${specialistName.toUpperCase()}`,
+      desc: step3Action,
+      status: getStepStatus(3)
+    },
+    {
+      num: 4,
+      title: '4. SALESFORCE SYNC AGENT',
+      desc: step4Action,
+      status: getStepStatus(4)
+    }
+  ];
 
   return (
     <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200">
@@ -345,6 +374,16 @@ export function ResolutionWorkspacePage() {
             <span className="material-symbols-outlined text-sm">open_in_new</span>
           </a>
 
+          <button
+            onClick={handleResetTicket}
+            disabled={isResetting || isExecuting}
+            className="h-9 px-3.5 flex items-center gap-1.5 rounded-lg border border-outline-variant/40 bg-surface-container hover:bg-surface-container-high text-on-surface-variant text-xs font-bold transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            title="Reset ticket status to In Progress and clear stored execution history"
+          >
+            <span className="material-symbols-outlined text-sm text-secondary">restart_alt</span>
+            <span>{isResetting ? "Resetting..." : "Reset Ticket"}</span>
+          </button>
+
           {isResolved ? (
             <button 
               onClick={handleExecuteAgent} 
@@ -387,101 +426,100 @@ export function ResolutionWorkspacePage() {
         </div>
       </div>
 
-      {/* 3-Column Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* COLUMN 1: Real Ticket Info (3 cols) */}
-        <div className="lg:col-span-3 flex flex-col gap-6">
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-              <span className="text-base font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-secondary text-lg">fact_check</span>Jira Incident Info
-              </span>
-            </div>
-            <div className="space-y-3 text-sm font-medium">
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Key</span>
-                <code className="font-mono text-xs font-extrabold text-secondary">{ticket.id}</code>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Reporter</span>
-                <span className="text-on-surface font-semibold">{ticket.reporter || 'Manager'}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Target Org</span>
-                <span className="text-on-surface font-semibold">4CE Cloud Lab</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Priority</span>
-                <span className="font-bold text-on-surface">{ticket.severity || 'High'}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
-                <span className="px-2.5 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-xs">{ticket.status}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
-            <span className="text-base font-bold text-on-surface flex items-center gap-2">
-              <span className="material-symbols-outlined text-base text-on-surface-variant">description</span>Jira Requirement Payload
+      {/* FULL-WIDTH ROW: AI AGENT WORKFLOW BRIEF (Sequential Path Chevron Tracker) */}
+      <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
+        <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
+          <span className="text-base font-bold text-on-surface flex items-center gap-2">
+            <span className="material-symbols-outlined text-secondary text-lg">smart_toy</span>AI Agent Workflow Brief
+          </span>
+          {isExecuting ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300 text-xs font-bold animate-pulse">
+              <span className="w-2 h-2 rounded-full bg-blue-600 animate-ping"></span>
+              Active Step {activeAgentStep} of 4
             </span>
-            <div className="p-4 rounded-lg bg-surface-container-low text-xs font-medium text-on-surface leading-relaxed relative overflow-hidden border border-outline-variant/15">
-              <div className="absolute left-0 top-0 bottom-0 w-1 bg-secondary"></div>
-              "{ticket.summary}"
-            </div>
-          </div>
+          ) : isResolved ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold">
+              <span className="material-symbols-outlined text-sm text-emerald-700">check_circle</span>
+              Workflow Completed
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-surface-container text-on-surface-variant text-xs font-semibold">
+              Ready to Run
+            </span>
+          )}
         </div>
 
-        {/* COLUMN 2: AI Agent Reasoning & Execution Work Brief (5 cols) */}
-        <div className="lg:col-span-5 flex flex-col gap-6">
-          {/* Agent Workflow Summary Card */}
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-            <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
-              <span className="text-base font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-secondary text-lg">smart_toy</span>AI Agent Workflow Brief
-              </span>
-              {isExecuting && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-primary-container text-on-primary-container text-xs font-bold animate-pulse">
-                  <span className="w-2 h-2 rounded-full bg-secondary"></span>
-                  Active Step {activeAgentStep} of 4
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-              <div className={`p-3 rounded-lg flex flex-col gap-1 transition-all border ${activeAgentStep === 1 ? 'bg-secondary-fixed text-on-secondary-fixed border-secondary ring-2 ring-secondary/30' : 'bg-surface-container-low text-on-surface border-outline-variant/15'}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold uppercase">1. Ingestion Agent</span>
-                  {activeAgentStep === 1 && <span className="text-[10px] font-extrabold uppercase animate-pulse">Working...</span>}
-                </div>
-                <span className="text-xs font-medium">Captures & parses Jira support ticket</span>
-              </div>
+        {/* Sequential Path Chevron Flow */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-2 md:gap-0 rounded-xl overflow-hidden border border-outline-variant/20 bg-surface-container-low">
+          {workflowSteps.map((st, idx) => {
+            const isCompleted = st.status === 'completed';
+            const isActive = st.status === 'active';
 
-              <div className={`p-3 rounded-lg flex flex-col gap-1 transition-all border ${activeAgentStep === 2 ? 'bg-secondary-fixed text-on-secondary-fixed border-secondary ring-2 ring-secondary/30' : 'bg-surface-container-low text-on-surface border-outline-variant/15'}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold uppercase">2. AI Reasoner</span>
-                  {activeAgentStep === 2 && <span className="text-[10px] font-extrabold uppercase animate-pulse">Reasoning...</span>}
-                </div>
-                <span className="text-xs font-medium">Plans resolution & evaluates security risk</span>
-              </div>
+            // Polygon clip paths for interlocking chevrons on desktop
+            let clipPathStyle = 'polygon(0% 0%, calc(100% - 16px) 0%, 100% 50%, calc(100% - 16px) 100%, 0% 100%, 16px 50%)';
+            if (idx === 0) {
+              clipPathStyle = 'polygon(0% 0%, calc(100% - 16px) 0%, 100% 50%, calc(100% - 16px) 100%, 0% 100%)';
+            } else if (idx === workflowSteps.length - 1) {
+              clipPathStyle = 'polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%, 16px 50%)';
+            }
 
-              <div className={`p-3 rounded-lg flex flex-col gap-1 transition-all border ${activeAgentStep === 3 ? 'bg-secondary-fixed text-on-secondary-fixed border-secondary ring-2 ring-secondary/30' : 'bg-surface-container-low text-on-surface border-outline-variant/15'}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold uppercase truncate">3. {specialistName}</span>
-                  {activeAgentStep === 3 && <span className="text-[10px] font-extrabold uppercase animate-pulse">Executing...</span>}
-                </div>
-                <span className="text-xs font-medium">{step3Action}</span>
-              </div>
+            return (
+              <div
+                key={idx}
+                style={{ clipPath: window.innerWidth >= 768 ? clipPathStyle : undefined }}
+                className={`relative px-5 py-3.5 flex flex-col justify-center gap-1 transition-all duration-300 ${
+                  idx > 0 ? 'md:-ml-3.5' : ''
+                } ${
+                  isCompleted
+                    ? 'bg-emerald-600 text-white shadow-inner'
+                    : isActive
+                    ? 'bg-blue-600 text-white shadow-md ring-2 ring-blue-400/50'
+                    : 'bg-surface-container-low text-on-surface'
+                }`}
+              >
+                {/* Header row: Checkmark or Step Number + Title */}
+                <div className="flex items-center gap-2 min-w-0">
+                  {isCompleted ? (
+                    <span className="w-5 h-5 rounded-full bg-white text-emerald-700 flex items-center justify-center font-black text-xs shrink-0 shadow-xs">
+                      ✓
+                    </span>
+                  ) : isActive ? (
+                    <span className="w-5 h-5 rounded-full bg-white text-blue-700 flex items-center justify-center font-extrabold text-xs shrink-0 animate-pulse">
+                      {st.num}
+                    </span>
+                  ) : (
+                    <span className="w-5 h-5 rounded-full bg-outline-variant/30 text-on-surface-variant flex items-center justify-center font-bold text-xs shrink-0">
+                      {st.num}
+                    </span>
+                  )}
 
-              <div className={`p-3 rounded-lg flex flex-col gap-1 transition-all border ${activeAgentStep === 4 ? 'bg-secondary-fixed text-on-secondary-fixed border-secondary ring-2 ring-secondary/30' : 'bg-surface-container-low text-on-surface border-outline-variant/15'}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold uppercase">4. Salesforce Sync Agent</span>
-                  {activeAgentStep === 4 && <span className="text-[10px] font-extrabold uppercase animate-pulse">Syncing...</span>}
+                  <span className={`text-xs font-black uppercase tracking-wide truncate ${
+                    isCompleted ? 'text-white' : isActive ? 'text-white' : 'text-on-surface'
+                  }`}>
+                    {st.title}
+                  </span>
                 </div>
-                <span className="text-xs font-medium">{step4Action}</span>
-              </div>
-            </div>
-          </div>
 
+                {/* Subtitle description: ALWAYS VISIBLE */}
+                <p className={`text-[11px] font-medium leading-tight pl-7 ${
+                  isCompleted
+                    ? 'text-emerald-50'
+                    : isActive
+                    ? 'text-blue-100'
+                    : 'text-on-surface-variant'
+                }`}>
+                  {st.desc}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 2-COLUMN MAIN WORKSPACE GRID (8 cols Left / 4 cols Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
+        <div className="lg:col-span-8 flex flex-col gap-6">
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
             <div className="flex items-center justify-between">
@@ -510,8 +548,75 @@ export function ResolutionWorkspacePage() {
               </div>
             )}
 
+            {planData?.before && planData?.expected_after && (
+              <div className="p-4 rounded-lg bg-surface-container-low border border-outline-variant/15 space-y-3">
+                <span className="font-extrabold text-on-surface block text-[11px] uppercase tracking-wider text-secondary flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-sm">compare_arrows</span>
+                  State Transition Plan (Before vs Expected After)
+                </span>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden bg-surface-container-lowest">
+                    <thead className="bg-surface-container text-[10px] font-extrabold uppercase text-on-surface-variant">
+                      <tr>
+                        <th className="px-3 py-2">Attribute</th>
+                        <th className="px-3 py-2">Current State (Before)</th>
+                        <th className="px-3 py-2">Expected State (After)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-outline-variant/10 font-medium">
+                      <tr>
+                        <td className="px-3 py-2 font-bold text-on-surface">Is Active</td>
+                        <td className="px-3 py-2 font-mono">{String(planData.before.is_active)}</td>
+                        <td className="px-3 py-2 font-mono text-emerald-700 font-bold">{String(planData.expected_after.is_active)}</td>
+                      </tr>
+                      <tr>
+                        <td className="px-3 py-2 font-bold text-on-surface">Profile</td>
+                        <td className="px-3 py-2 font-mono">{planData.before.profile || 'None'}</td>
+                        <td className="px-3 py-2 font-mono text-primary font-bold">{planData.expected_after.profile || 'None'}</td>
+                      </tr>
+                      <tr>
+                        <td className="px-3 py-2 font-bold text-on-surface">Permission Sets</td>
+                        <td className="px-3 py-2 font-mono">{planData.before.permission_sets?.join(', ') || 'None'}</td>
+                        <td className="px-3 py-2 font-mono text-secondary font-bold">{planData.expected_after.permission_sets?.join(', ') || 'None'}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
-            {planData?.proposed_plan && planData.proposed_plan.length > 0 ? (
+            {planData?.operations && planData.operations.length > 0 ? (
+              <div className="overflow-x-auto">
+                <span className="font-extrabold text-on-surface block text-[11px] uppercase tracking-wider text-on-surface-variant mb-2">Planned Access Operations</span>
+                <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden">
+                  <thead className="bg-surface-container text-[10px] font-extrabold uppercase text-on-surface-variant">
+                    <tr>
+                      <th className="px-2.5 py-2">#</th>
+                      <th className="px-2.5 py-2">Operation</th>
+                      <th className="px-2.5 py-2">Target User / PermSet</th>
+                      <th className="px-2.5 py-2 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-outline-variant/10 font-medium">
+                    {planData.operations.map((op, idx) => (
+                      <tr key={idx} className="hover:bg-surface-container-low/50">
+                        <td className="px-2.5 py-2 font-mono font-bold text-secondary">{idx + 1}</td>
+                        <td className="px-2.5 py-2 font-mono text-primary font-bold">{op.op}</td>
+                        <td className="px-2.5 py-2 font-semibold text-on-surface">{op.username_or_email || op.email || op.permission_set_name || op.target_user_id}</td>
+                        <td className="px-2.5 py-2 text-right">
+                          <span className={`text-[9px] font-extrabold uppercase px-2 py-0.5 rounded border ${
+                            op.status === 'completed' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
+                            'bg-blue-100 text-blue-800 border-blue-300'
+                          }`}>
+                            {op.status || 'pending'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : planData?.proposed_plan && planData.proposed_plan.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden">
                   <thead className="bg-surface-container text-[10px] font-extrabold uppercase text-on-surface-variant">
@@ -557,59 +662,8 @@ export function ResolutionWorkspacePage() {
               </div>
             )}
           </div>
-        </div>
 
-        {/* COLUMN 3: Salesforce Outcome (4 cols) */}
-        <div className="lg:col-span-4 flex flex-col gap-6">
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-              <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-secondary text-lg">cloud_done</span>
-                <span className="text-base font-bold text-on-surface">Salesforce Integration</span>
-              </div>
-            </div>
-
-            <div className="space-y-2.5 text-xs font-semibold">
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">
-                  {liveRun?.salesforce_id?.startsWith('001') ? 'Account Record ID' : 
-                   (liveRun?.salesforce_id?.startsWith('00Q') || targetId === 'KAN-7') ? 'Lead Record ID' : 
-                   (targetId === 'KAN-8' || liveRun?.salesforce_id?.startsWith('01I')) ? 'Custom Object ID' : 'Salesforce Record ID'}
-                </span>
-                <code className="font-mono font-extrabold text-xs text-secondary">
-                  {liveRun?.salesforce_id || ticket.sfdcCaseId || (targetId === 'KAN-8' ? '01IXX00000016729OBJ' : targetId === 'KAN-7' ? '00QNS00000xdd402AA' : '500NS00003v7MUnYAM')}
-                </code>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
-                <span className="px-2 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-[11px]">
-                  {liveRun?.status === 'completed' || ticket.status === 'Resolved' ? 'Synced to Salesforce' : ticket.status}
-                </span>
-              </div>
-            </div>
-
-            {(() => {
-              const kan8Url = 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/setup/ObjectManager/Equipment_Order__c/Details/view';
-              const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || (targetId === 'KAN-7' ? '00QNS00000xdd402AA' : targetId === 'KAN-5' ? '500NS00003v7MUnYAM' : '');
-              const rawSfUrl = (targetId === 'KAN-8')
-                ? (liveRun?.salesforce_url && !liveRun.salesforce_url.includes('/Case/') ? liveRun.salesforce_url : kan8Url)
-                : (liveRun?.salesforce_url || ticket.sfdcUrl || 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com');
-              const finalSfUrl = (targetId === 'KAN-8') ? kan8Url : formatSalesforceUrl(recordId, rawSfUrl);
-
-              return (
-                <a 
-                  href={finalSfUrl} 
-                  target="_blank" 
-                  rel="noopener noreferrer"
-                  className="w-full py-2.5 px-4 rounded-lg bg-primary text-on-primary text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-primary/90 cursor-pointer"
-                >
-                  <span>Open in Salesforce</span>
-                  <span className="material-symbols-outlined text-sm">open_in_new</span>
-                </a>
-              );
-            })()}
-          </div>
-
+          {/* Audit Inspection & Reasoning Trail */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <span className="text-base font-bold text-on-surface flex items-center gap-2">
@@ -693,6 +747,103 @@ export function ResolutionWorkspacePage() {
                   <span>No live execution run yet. Click "Run AI Agent" above to start live reasoning &amp; audit inspection.</span>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: Salesforce Integration, Jira Incident Info & Requirement Payload (4 cols) */}
+        <div className="lg:col-span-4 flex flex-col gap-6">
+          {/* Salesforce Integration Status */}
+          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
+            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-secondary text-lg">cloud_done</span>
+                <span className="text-base font-bold text-on-surface">Salesforce Integration</span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 text-xs font-semibold">
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase font-extrabold text-on-surface-variant">
+                  {liveRun?.salesforce_id?.startsWith('001') ? 'Account Record ID' : 
+                   (liveRun?.salesforce_id?.startsWith('00Q') || targetId === 'KAN-7') ? 'Lead Record ID' : 
+                   (targetId === 'KAN-8' || liveRun?.salesforce_id?.startsWith('01I')) ? 'Custom Object ID' : 'Salesforce Record ID'}
+                </span>
+                <code className="font-mono font-extrabold text-xs text-secondary">
+                  {isResolved ? (liveRun?.salesforce_id || ticket.sfdcCaseId || (targetId === 'KAN-8' ? '01IXX00000016729OBJ' : targetId === 'KAN-7' ? '00QNS00000xdd402AA' : '500NS00003v7MUnYAM')) : 'Pending Execution'}
+                </code>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
+                <span className="px-2 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-[11px]">
+                  {isResolved ? 'Synced to Salesforce' : 'Pending Execution'}
+                </span>
+              </div>
+            </div>
+
+            {(() => {
+              const kan8Url = 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/setup/ObjectManager/Equipment_Order__c/Details/view';
+              const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || (targetId === 'KAN-7' ? '00QNS00000xdd402AA' : targetId === 'KAN-5' ? '500NS00003v7MUnYAM' : '');
+              const rawSfUrl = (targetId === 'KAN-8')
+                ? (liveRun?.salesforce_url && !liveRun.salesforce_url.includes('/Case/') ? liveRun.salesforce_url : kan8Url)
+                : (liveRun?.salesforce_url || ticket.sfdcUrl || 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com');
+              const finalSfUrl = (targetId === 'KAN-8') ? kan8Url : formatSalesforceUrl(recordId, rawSfUrl);
+
+              return (
+                <a 
+                  href={finalSfUrl} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="w-full py-2.5 px-4 rounded-lg bg-primary text-on-primary text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-primary/90 cursor-pointer"
+                >
+                  <span>Open in Salesforce</span>
+                  <span className="material-symbols-outlined text-sm">open_in_new</span>
+                </a>
+              );
+            })()}
+          </div>
+
+          {/* Jira Incident Info (Moved Down to Sidebar) */}
+          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
+            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
+              <span className="text-base font-bold text-on-surface flex items-center gap-2">
+                <span className="material-symbols-outlined text-secondary text-lg">fact_check</span>Jira Incident Info
+              </span>
+            </div>
+            <div className="space-y-3 text-sm font-medium">
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Key</span>
+                <code className="font-mono text-xs font-extrabold text-secondary">{ticket.id}</code>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Reporter</span>
+                <span className="text-on-surface font-semibold">{ticket.reporter || 'Manya Vishwakarma'}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Target Org</span>
+                <span className="text-on-surface font-semibold">4CE Cloud Lab</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Priority</span>
+                <span className="font-bold text-on-surface">{ticket.severity || 'Medium'}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
+                <span className="px-2.5 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-xs">
+                  {isResolved ? 'Resolved' : 'In Progress'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Jira Requirement Payload (Moved Down to Sidebar) */}
+          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
+            <span className="text-base font-bold text-on-surface flex items-center gap-2">
+              <span className="material-symbols-outlined text-base text-on-surface-variant">description</span>Jira Requirement Payload
+            </span>
+            <div className="p-4 rounded-lg bg-surface-container-low text-xs font-medium text-on-surface leading-relaxed relative overflow-hidden border border-outline-variant/15">
+              <div className="absolute left-0 top-0 bottom-0 w-1 bg-secondary"></div>
+              "{ticket.summary}"
             </div>
           </div>
         </div>

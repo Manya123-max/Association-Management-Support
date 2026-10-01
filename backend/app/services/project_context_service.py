@@ -55,47 +55,105 @@ class ProjectContextService:
 
     def resolve_project_id(self, key_or_id: str) -> str:
         """
-        Resolves a Jira issue key (e.g. 'ALPHA-1042' -> 'Project_Alpha') 
-        or project key to a valid project_id.
+        Resolves a Jira issue key (e.g. 'KAN-104' -> 'KAN') 
+        or project key to a valid project_id/jira_project_key.
         """
         if not key_or_id:
-            return "Project_Alpha"
+            return "KAN"
 
         clean_str = key_or_id.strip().upper()
-        # If passed an issue key like 'ALPHA-123', extract project prefix
         if "-" in clean_str:
             clean_str = clean_str.split("-")[0]
 
-        # Check direct match in project_id
-        for pid in self._projects_cache.keys():
-            if pid.upper() == clean_str:
-                return pid
-
-        # Check Jira key mapping
         if clean_str in self._jira_key_mapping:
             return self._jira_key_mapping[clean_str]
 
-        # Fallback to first available project or default
-        if self._projects_cache:
-            return list(self._projects_cache.keys())[0]
-        return "Project_Alpha"
+        for pid, cfg in self._projects_cache.items():
+            if pid.upper() == clean_str or cfg.get("jira_project_key", "").upper() == clean_str:
+                return pid
+
+        return clean_str
 
     def get_project_config(self, project_id_or_key: str) -> Dict[str, Any]:
-        """Returns the isolated configuration dict for the specified project."""
+        """
+        Returns the configuration dict for the specified project.
+        Reads DB project_config overlay first, merging disk folder fallback if present.
+        """
         project_id = self.resolve_project_id(project_id_or_key)
-        if project_id in self._projects_cache:
-            return self._projects_cache[project_id]
+        clean_key = (project_id.split("_")[-1] if "_" in project_id else project_id).upper()
 
-        logger.warning(f"Project config for '{project_id_or_key}' not found. Returning default fallback.")
-        return {
-            "project_id": "Project_Alpha",
-            "jira_project_key": "ALPHA",
-            "project_name": "Default Core Project",
-            "salesforce_org": {"instance_url": "", "api_version": "59.0", "sandbox_mode": True},
-            "security_policies": {"password_min_length": 8, "require_approval_for_ddl": True},
-            "licenses": {"total_user_licenses": 50, "allocated_user_licenses": 35},
-            "vector_namespace": "project_alpha_kb"
-        }
+        # 1. Check PostgreSQL DB project_config overlay
+        try:
+            from app.db.session import SyncSessionLocal
+            from app.models.db_models import ProjectConfig
+            from sqlalchemy import select
+            
+            with SyncSessionLocal() as session:
+                stmt = select(ProjectConfig).where(
+                    (ProjectConfig.jira_project_key == clean_key) | (ProjectConfig.jira_project_key == project_id)
+                )
+                db_cfg = session.execute(stmt).scalar_one_or_none()
+                if db_cfg:
+                    folder_cfg = self._projects_cache.get(project_id, {})
+                    merged_sec = dict(folder_cfg.get("security_policies", {}))
+                    merged_sec.update(db_cfg.security_policies or {})
+
+                    config = {
+                        "project_id": project_id,
+                        "jira_project_key": clean_key,
+                        "project_name": folder_cfg.get("project_name", f"Project {clean_key}"),
+                        "salesforce_org": {
+                            "org_id": db_cfg.salesforce_org_id or "00D8b0000019Alpha",
+                            "instance_url": db_cfg.salesforce_instance_url or "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com",
+                            "api_version": db_cfg.salesforce_api_version or "59.0",
+                            "sandbox_mode": db_cfg.sandbox_mode
+                        },
+                        "security_policies": merged_sec or {"password_min_length": 10, "require_approval_for_ddl": True},
+                        "licenses": folder_cfg.get("licenses", {"total_user_licenses": 100, "allocated_user_licenses": 50}),
+                        "vector_namespace": db_cfg.vector_namespace or f"project_{clean_key.lower()}_kb",
+                        "sops": db_cfg.sops or []
+                    }
+                    
+                    try:
+                        from app.services.salesforce_service import salesforce_service
+                        live_url = salesforce_service.base_lightning_url
+                        if live_url:
+                            config["salesforce_org"]["instance_url"] = live_url
+                    except Exception:
+                        pass
+                        
+                    return config
+        except Exception as e:
+            logger.debug(f"DB config overlay lookup note: {e}")
+
+        # 2. Disk folder fallback
+        config = dict(self._projects_cache.get(project_id, {}))
+        if not config:
+            config = {
+                "project_id": project_id,
+                "jira_project_key": clean_key,
+                "project_name": f"Project {clean_key}",
+                "salesforce_org": {
+                    "org_id": "00D8b0000019Alpha",
+                    "instance_url": "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com",
+                    "api_version": "59.0",
+                    "sandbox_mode": True
+                },
+                "security_policies": {"password_min_length": 8, "require_approval_for_ddl": True},
+                "licenses": {"total_user_licenses": 50, "allocated_user_licenses": 35},
+                "vector_namespace": f"project_{clean_key.lower()}_kb"
+            }
+        
+        try:
+            from app.services.salesforce_service import salesforce_service
+            live_url = salesforce_service.base_lightning_url
+            if live_url:
+                config.setdefault("salesforce_org", {})["instance_url"] = live_url
+        except Exception as e:
+            logger.warning(f"Live URL resolution note: {e}")
+
+        return config
+
 
     def get_project_sops(self, project_id_or_key: str) -> List[Dict[str, Any]]:
         """Loads project-specific Standard Operating Procedures (SOPs)."""

@@ -6,6 +6,7 @@ from app.services.agent_run_store import agent_run_store
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
 from app.services.notification_service import notification_service
+from app.services.document_reader_service import document_reader_service
 from app.services.agents.nexus_ai_engine import nexus_ai_engine
 from app.services.agents.sfdc_sync_agent import sfdc_sync_agent
 from app.services.agents.log_sanitizer_agent import log_sanitizer_agent
@@ -157,17 +158,16 @@ class AgentOrchestrator:
                 res = salesforce_service.create_generic_record("Account", acc_data)
             elif "cycle" in target_obj.lower() or "target" in target_obj.lower() or "cycle" in summary.lower() or "excel" in summary.lower():
                 target_obj = "Cycle_Plan__c"
-                res = salesforce_service.bulk_insert_or_upsert(
-                    object_name="Cycle_Plan__c",
-                    records=[{
-                        "Name": "Q3 2026 Oncology - Northeast Territory Plan"
-                    }]
-                )
-                if res.get("success_records"):
-                    res["id"] = res["success_records"][0].get("salesforce_id", "a04NS00000UYV05YAH")
-                    res["salesforce_id"] = res["id"]
-                    res["url"] = f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{res['id']}/view"
-                    res["success"] = True
+                from app.services.agents.data_loader_agent import data_loader_agent
+                loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object="Cycle_Plan__c")
+                sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
+                sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
+                res = {
+                    "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
+                    "id": sf_id,
+                    "salesforce_id": sf_id,
+                    "url": sf_url
+                }
             else:
                 case_data = {
                     "Subject": summary,
@@ -223,7 +223,52 @@ class AgentOrchestrator:
         Executes an approved resolution plan across target systems (Salesforce / Veeva / Jira).
         Called when a human reviewer approves the plan in the Resolution Workspace.
         """
-        issue_key = plan.get("issue_key", "").upper()
+        issue_key = (plan.get("issue_key") or plan.get("ticket_key") or "").upper()
+
+        # --- Handle Access Control Ticket Plans (Slices 1-7) ---
+        if plan.get("operations") or plan.get("family"):
+            logger.info(f"[Orchestrator] Executing approved Access Control Plan for {issue_key}")
+            from app.services.access_executor_service import access_executor_service
+            from app.services.access_verifier_service import access_verifier_service
+            from app.services.access_comment_service import access_comment_service
+            from app.services.policy import set_execution_context
+
+            approver = plan.get("approver_email") or "L2_Engineer"
+            env = plan.get("env", "sandbox")
+            set_execution_context(actor="coordinator", env=env, approver=approver)
+
+            exec_res = await access_executor_service.execute_plan(plan, actor="coordinator")
+
+            if not exec_res.get("success"):
+                error_msg = exec_res.get("error", "Execution failed")
+                comment = f"🚨 **NexusOps AI Agent — Execution Error**\n\nFailed to execute approved operation: `{error_msg}`.\n\nTicket transition: **Needs Human**."
+                await jira_service.add_comment(issue_key, comment)
+                await jira_service.transition_issue(issue_key, "Needs Human")
+                return {"status": "error", "error": error_msg, "issue_key": issue_key}
+
+            # Verification SOQL readback (HARD RULE 7)
+            verification = access_verifier_service.verify_execution(plan)
+            result_comment = access_comment_service.format_result_comment(plan, verification, actor=approver)
+            await jira_service.add_comment(issue_key, result_comment)
+
+            if verification.get("verified"):
+                await jira_service.transition_issue(issue_key, "Resolved")
+                return {
+                    "status": "success",
+                    "issue_key": issue_key,
+                    "verified": True,
+                    "results": exec_res,
+                    "sf_id": exec_res.get("results", [{}])[0].get("assignment_id") or exec_res.get("user_id") or "PSA_VERIFIED"
+                }
+            else:
+                await jira_service.transition_issue(issue_key, "Needs Human")
+                return {
+                    "status": "readback_mismatch",
+                    "issue_key": issue_key,
+                    "verified": False,
+                    "mismatches": verification.get("mismatches")
+                }
+
         proposed_steps = plan.get("proposed_plan", [])
         raw_ticket = plan.get("raw_ticket", {})
         summary = (

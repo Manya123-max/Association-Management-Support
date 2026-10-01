@@ -7,6 +7,7 @@ from app.config import settings
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
 from app.services.sheet_parser_service import sheet_parser_service
+from app.services.document_reader_service import document_reader_service
 from app.services import agent_run_store as run_store
 
 logger = logging.getLogger("data_loader_agent")
@@ -79,18 +80,25 @@ class DataLoaderAgent:
         """Parse target Salesforce object from ticket description, summary, or labels."""
         combined = f"{text} {' '.join(labels or [])}".lower()
         
-        # Explicit pattern: "Target Object: Lead" or "Target-Object: Account"
-        match = re.search(r"target[\s_-]*object\s*[:=]\s*([a-zA-Z0-9_]+)", text, re.IGNORECASE)
+        # Explicit pattern: "Target Object: Lead" or "Target-Object: Account" or "Target Objects: Cycle_Plan__c"
+        match = re.search(r"target[\s_-]*objects?\s*[:=]?\s*([a-zA-Z0-9_]+__c|[a-zA-Z0-9_]+)", text, re.IGNORECASE)
         if match:
             obj = match.group(1).strip()
-            # Standardize case
-            for std in ["Account", "Lead", "Contact", "Case", "Opportunity"]:
+            for std in ["Account", "Lead", "Contact", "Case", "Opportunity", "Cycle_Plan__c", "Cycle_Plan_Target__c", "Equipment_Order__c"]:
                 if obj.lower() == std.lower():
                     return std
-            return obj
+            if obj.endswith("__c"):
+                return obj
+
+        # Direct custom object match in text
+        custom_obj_matches = re.findall(r"\b([a-zA-Z0-9_]+__c)\b", text, re.IGNORECASE)
+        if custom_obj_matches:
+            return custom_obj_matches[0]
 
         # Keyword inspection
-        if "lead" in combined:
+        if "cycle" in combined or "plan" in combined or "target" in combined:
+            return "Cycle_Plan__c"
+        elif "lead" in combined:
             return "Lead"
         elif "contact" in combined:
             return "Contact"
@@ -98,7 +106,7 @@ class DataLoaderAgent:
             return "Case"
         elif "opportunity" in combined:
             return "Opportunity"
-        elif "equipment_order" in combined:
+        elif "equipment" in combined:
             return "Equipment_Order__c"
         
         return "Account"
@@ -162,30 +170,34 @@ class DataLoaderAgent:
                         raw_bytes = res.content
                     else:
                         raise ValueError(f"Failed to download attachment '{filename}' from Jira (HTTP {res.status_code})")
-            else:
-                # Simulated / Mock dataset if running locally without uploaded attachment
-                logger.info(f"No spreadsheet attached to {clean_key}. Generating test demo dataset for {target_object}.")
-                filename = f"demo_{target_object.lower()}_records.csv"
-                if target_object == "Contact":
-                    raw_bytes = (
-                        "First Name,Last Name,Business Email,Phone Number,Job Title\n"
-                        "Sarah,Connor,sconnor@cyberdyne.io,555-0101,VP of Operations\n"
-                        "John,Doe,jdoe@acmecorp.com,555-0102,Director of Procurement\n"
-                        "Elena,Rostova,erostova@novasolutions.net,555-0103,Chief Technology Officer"
-                    ).encode("utf-8")
-                elif target_object == "Lead":
-                    raw_bytes = (
-                        "Full Name,Company Name,Contact Email,Work Phone,Lead Status\n"
-                        "Michael Vance,Apex Health Systems,mvance@apexhealth.org,555-0201,Open - Not Contacted\n"
-                        "Claire Redfield,Umbrella BioResearch,credfield@umbrellabio.com,555-0202,Working - Contacted"
-                    ).encode("utf-8")
-                else:
-                    raw_bytes = (
-                        "Company Name,Account Type,Office Phone,Website,Billing City,Annual Revenue\n"
-                        "NovaTech Global,Customer - Direct,555-0301,https://novatech.io,Chicago,15000000\n"
-                        "Quantum Dynamics,Prospect,555-0302,https://quantumdyn.com,San Francisco,8500000\n"
-                        "Aegis BioHealth,Customer - Direct,555-0303,https://aegisbio.com,Boston,22000000"
-                    ).encode("utf-8")
+            # Glob & Grep local workspace search for matching document files
+            if not raw_bytes:
+                local_docs = document_reader_service.find_attached_documents(clean_key, f"{summary} {desc_text}")
+                table_doc = next((d for d in local_docs if d["filename"].lower().endswith((".csv", ".xlsx", ".xls", ".tsv"))), None)
+                if table_doc and os.path.exists(table_doc["filepath"]):
+                    filename = table_doc["filename"]
+                    with open(table_doc["filepath"], "rb") as f:
+                        raw_bytes = f.read()
+                    logger.info(f"Glob/Grep discovered document file '{filename}' for {clean_key}")
+
+            if not raw_bytes:
+                logger.info(f"No spreadsheet attached to {clean_key}. Stopping data loader execution.")
+                run_store.fail_run(run_id, "No spreadsheet attachment found. Data loader requires attached .csv or .xlsx file.")
+                try:
+                    await jira_service.add_comment(
+                        clean_key,
+                        f"⚠️ **[DATA LOADER ERROR - MISSING ATTACHMENT]**\n\n"
+                        f"Data loader execution aborted: No `.csv` or `.xlsx` spreadsheet attachment found on ticket `{clean_key}`.\n"
+                        f"Please attach a valid spreadsheet and re-trigger."
+                    )
+                except Exception:
+                    pass
+                return {
+                    "status": "needs_info",
+                    "inserted_count": 0,
+                    "error": "No spreadsheet attachment found",
+                    "jira_issue_key": clean_key
+                }
 
             run_store.update_step(run_id, 0, "completed", f"Ingested '{filename}' ({len(raw_bytes)} bytes) for {target_object}")
 
@@ -200,7 +212,7 @@ class DataLoaderAgent:
             preview_rows = parsed.get("sample_preview", [])
             full_records = parsed.get("records", [])
 
-            # Fetch destination Salesforce schema to guide Claude
+            # Fetch destination Salesforce schema to guide Claude & validate headers
             schema_info = salesforce_service.get_object_schema(target_object)
             sf_fields = schema_info.get("fields", [])
             sf_field_names = [f["name"] for f in sf_fields if f.get("createable", True)]
@@ -263,6 +275,8 @@ class DataLoaderAgent:
                 field_map = {
                     "company name": "Name" if target_object == "Account" else "Company",
                     "account name": "Name",
+                    "cycle plan name": "Name",
+                    "cycle plan": "Name",
                     "full name": "LastName" if target_object in ["Lead", "Contact"] else "Name",
                     "first name": "FirstName",
                     "last name": "LastName",
@@ -282,7 +296,11 @@ class DataLoaderAgent:
                     "annual revenue": "AnnualRevenue",
                     "employees": "NumberOfEmployees",
                     "lead status": "Status",
-                    "account type": "Type"
+                    "account type": "Type",
+                    "status": "Status__c" if target_object.endswith("__c") else "Status",
+                    "cycle completed %": "Cycle_Completed__c",
+                    "start date": "Start_Date__c",
+                    "end date": "End_Date__c"
                 }
                 for rec in full_records:
                     mapped_row = {}
@@ -295,9 +313,42 @@ class DataLoaderAgent:
             if not mapped_records:
                 mapped_records = full_records
 
+            # Validate mapped field names against schema createable field list to prevent hallucinated fields
+            if sf_field_names:
+                validated_records = []
+                for r in mapped_records:
+                    v_row = {k: v for k, v in r.items() if k in sf_field_names or k in ["Id", "Name", "External_Id__c"] or k.endswith("__c")}
+                    if v_row:
+                        validated_records.append(v_row)
+                if validated_records:
+                    mapped_records = validated_records
+
             run_store.update_step(run_id, 2, "completed", f"Mapped {len(mapped_records)} records for {target_object}")
 
-            # ── STEP 4: Salesforce Bulk Insert & Jira Audit ───────────────────────
+            # ── STEP 4: Centralized Policy Engine & Salesforce Bulk Insert ─────────────────
+            from app.services.policy import policy_engine, PolicyDecision
+            pol_res = policy_engine.evaluate(
+                "salesforce_bulk_upsert_records",
+                {"object_name": target_object, "records": mapped_records},
+                {"actor": "agent", "env": "sandbox"}
+            )
+            if pol_res["decision"] == PolicyDecision.DENY:
+                run_store.fail_run(run_id, pol_res.get("reason", "Policy blocked bulk insert"))
+                return {
+                    "status": "policy_blocked",
+                    "inserted_count": 0,
+                    "error": pol_res.get("reason"),
+                    "code": pol_res.get("code")
+                }
+            elif pol_res["decision"] == PolicyDecision.REQUIRE_APPROVAL:
+                run_store.approval_run(run_id, "High", "High")
+                return {
+                    "status": "awaiting_approval",
+                    "inserted_count": 0,
+                    "requires_approval": True,
+                    "reason": pol_res.get("reason")
+                }
+
             run_store.update_step(run_id, 3, "running", f"Writing {len(mapped_records)} records to Salesforce {target_object}...")
 
             insert_result = salesforce_service.bulk_insert_or_upsert(
@@ -312,10 +363,101 @@ class DataLoaderAgent:
             first_id = success_records[0]["salesforce_id"] if success_records else None
             first_url = success_records[0]["url"] if success_records else f"{salesforce_service.base_lightning_url}/lightning/o/{target_object}/list"
 
+            # If creating a Cycle_Plan__c parent, automatically create child Cycle_Plan_Target__c records linked to it
+            child_target_links = []
+            if target_object == "Cycle_Plan__c" and first_id:
+                try:
+                    logger.info(f"Ingesting complete multi-sheet Cycle Plan structure for parent {first_id}...")
+                    sheet_dict = parsed.get("sheet_data", {})
+
+                    # 1. Ingest Cycle__c parent object
+                    cycle_id = None
+                    try:
+                        plan_row = mapped_records[0] if mapped_records else {}
+                        cycle_name = plan_row.get("Cycle") or plan_row.get("Cycle__c") or "Q3 2026 Call Cycle"
+                        c_res = salesforce_service.bulk_insert_or_upsert("Cycle__c", [{"Name": str(cycle_name)}])
+                        if c_res.get("success_records"):
+                            cycle_id = c_res["success_records"][0]["salesforce_id"]
+                    except Exception as c_err:
+                        logger.warning(f"Cycle__c note: {c_err}")
+
+                    # 2. Ingest Cycle Channel sheet
+                    chan_sheet_key = next((k for k in sheet_dict.keys() if "channel" in k.lower()), None)
+                    chan_rows = sheet_dict.get(chan_sheet_key, {}).get("records", []) if chan_sheet_key else []
+                    if chan_rows:
+                        chan_records = []
+                        for r in chan_rows:
+                            c_name = r.get("Channel Name") or r.get("Channel Label") or r.get("Name") or "Channel"
+                            c_rec = {
+                                "Name": str(c_name).strip(),
+                                "Channel_Label__c": str(r.get("Channel Label") or c_name).strip(),
+                                "Channel_Criteria__c": str(r.get("Channel Criteria") or "").strip()
+                            }
+                            if cycle_id:
+                                c_rec["Cycle__c"] = cycle_id
+                            chan_records.append(c_rec)
+                        chan_res = salesforce_service.bulk_insert_or_upsert("Cycle_Channel__c", chan_records)
+                        for c_rec in chan_res.get("success_records", []):
+                            child_target_links.append(f"- Channel `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
+                        inserted_count += chan_res.get("inserted_count", 0)
+
+                    # 3. Ingest Cycle Plan Target sheet
+                    target_sheet_key = next((k for k in sheet_dict.keys() if "target" in k.lower()), None)
+                    target_rows = sheet_dict.get(target_sheet_key, {}).get("records", []) if target_sheet_key else []
+                    if target_rows:
+                        target_records = []
+                        for r in target_rows:
+                            t_name = r.get("Target Name") or r.get("Target (HCP Account)") or r.get("Name") or "Target Doctor"
+                            t_rec = {
+                                "Name": str(t_name).strip(),
+                                "Cycle_Plan__c": first_id
+                            }
+                            if r.get("Overall Goal") is not None and str(r.get("Overall Goal")).strip() != "":
+                                try: t_rec["Overall_Goal__c"] = float(r.get("Overall Goal"))
+                                except: pass
+                            if r.get("Total Actual Activity Value") is not None and str(r.get("Total Actual Activity Value")).strip() != "":
+                                try: t_rec["Total_Actual_Activity_Value__c"] = float(r.get("Total Actual Activity Value"))
+                                except: pass
+                            target_records.append(t_rec)
+                        target_res = salesforce_service.bulk_insert_or_upsert("Cycle_Plan_Target__c", target_records)
+                        for c_rec in target_res.get("success_records", []):
+                            child_target_links.append(f"- Target `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
+                        inserted_count += target_res.get("inserted_count", 0)
+
+                    # 4. Ingest Cycle Product sheet
+                    prod_sheet_key = next((k for k in sheet_dict.keys() if "cycle product" in k.lower() or (k.lower() == "cycle product")), None)
+                    prod_rows = sheet_dict.get(prod_sheet_key, {}).get("records", []) if prod_sheet_key else []
+                    if prod_rows:
+                        prod_records = []
+                        for r in prod_rows:
+                            p_name = r.get("Cycle Product Name") or r.get("Product Name") or r.get("Name") or "Product"
+                            prod_records.append({"Name": str(p_name).strip()})
+                        prod_res = salesforce_service.bulk_insert_or_upsert("Cycle_Product__c", prod_records)
+                        for c_rec in prod_res.get("success_records", []):
+                            child_target_links.append(f"- Product `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
+                        inserted_count += prod_res.get("inserted_count", 0)
+
+                    # 5. Ingest Cycle Plan Product sheet
+                    pp_sheet_key = next((k for k in sheet_dict.keys() if "cycle plan product" in k.lower() or "plan product" in k.lower()), None)
+                    pp_rows = sheet_dict.get(pp_sheet_key, {}).get("records", []) if pp_sheet_key else []
+                    if pp_rows:
+                        pp_records = []
+                        for r in pp_rows:
+                            pp_name = r.get("Cycle Plan Product Name") or r.get("Name") or "Cycle Plan Product"
+                            pp_records.append({"Name": str(pp_name).strip()})
+                        pp_res = salesforce_service.bulk_insert_or_upsert("Cycle_Plan_Product__c", pp_records)
+                        inserted_count += pp_res.get("inserted_count", 0)
+                        for c_rec in pp_res.get("success_records", [])[:5]:
+                            child_target_links.append(f"- Plan Product `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
+
+                except Exception as child_err:
+                    logger.warning(f"Multi-sheet ingestion note: {child_err}")
+
             # Post Markdown Audit Table to Jira
             record_links = []
             for rec in success_records[:5]:
-                record_links.append(f"- Record `{rec.get('salesforce_id')}`: {rec.get('url')}")
+                record_links.append(f"- Parent `{target_object}` `{rec.get('salesforce_id')}`: {rec.get('url')}")
+            record_links.extend(child_target_links)
             links_formatted = "\n".join(record_links)
 
             jira_comment = (

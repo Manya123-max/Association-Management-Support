@@ -1,1 +1,40 @@
-[]
+[
+  {
+    "id": "notif-approved-DEEP-2-1790578661",
+    "ticketId": "DEEP-2",
+    "ticket_id": "DEEP-2",
+    "type": "approved",
+    "notif_type": "approved",
+    "title": "[APPROVED & EXECUTED] Data Load: Ingest spreadsheet into Salesforce (DEEP-2)",
+    "message": "Plan executed successfully in Salesforce (07L8b00000ProjLOG). Jira ticket resolved.",
+    "time": "Just now",
+    "timestamp": 1790578661.9895465,
+    "severity": "success",
+    "unread": true,
+    "operationalPriority": "P1",
+    "effortLevel": "High",
+    "securityRisk": "Approved",
+    "sfdcCaseId": "07L8b00000ProjLOG",
+    "sfdcUrl": "https://alpha-sales-dev-ed.my.salesforce.com/07L8b00000ProjLOG",
+    "summary": "Data Load: Ingest spreadsheet into Salesforce (DEEP-2)"
+  },
+  {
+    "id": "notif-approval_required-DEEP-2-1790578644",
+    "ticketId": "DEEP-2",
+    "ticket_id": "DEEP-2",
+    "type": "approval_required",
+    "notif_type": "approval_required",
+    "title": "[L2 APPROVAL POP-UP] Using the attached Excel sheet, create the Cycle_Plan__c and Cycle_Plan_Target__c records in Salesforce for Manya (manya.m@forcecloudlabs.com)",
+    "message": "Human permission required for Project_DeepHealth: [BULK DATA INGESTION] Ingesting Cycle Plan Excel records into project 'Project_DeepHealth'.",
+    "time": "Just now",
+    "timestamp": 1790578644.9942884,
+    "severity": "warning",
+    "unread": true,
+    "operationalPriority": "P1",
+    "effortLevel": "Medium",
+    "securityRisk": "Warning Gate",
+    "sfdcCaseId": null,
+    "sfdcUrl": null,
+    "summary": "Using the attached Excel sheet, create the Cycle_Plan__c and Cycle_Plan_Target__c records in Salesforce for Manya (manya.m@forcecloudlabs.com)"
+  }
+]

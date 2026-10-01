@@ -54,6 +54,53 @@ class JiraService:
             "Content-Type": "application/json"
         }
 
+    def parse_adf_text(self, node: Any) -> str:
+        """Recursively parses Atlassian Document Format (ADF) JSON nodes into clean text."""
+        if not node:
+            return ""
+        if isinstance(node, str):
+            return node
+        if isinstance(node, dict):
+            if node.get("type") == "text":
+                return node.get("text", "")
+            content = node.get("content", [])
+            text_parts = [self.parse_adf_text(child) for child in content]
+            node_type = node.get("type")
+            if node_type in ["paragraph", "heading", "bulletList", "orderedList", "listItem"]:
+                return "\n".join(filter(None, text_parts))
+            return " ".join(filter(None, text_parts))
+        if isinstance(node, list):
+            return "\n".join(filter(None, [self.parse_adf_text(item) for item in node]))
+        return str(node)
+
+    async def download_attachment_bytes(self, content_url: str) -> Optional[bytes]:
+        """Download raw attachment bytes from Jira REST API using basic auth headers."""
+        if not content_url:
+            return None
+        headers = self._get_headers()
+        headers.pop("Content-Type", None)
+        headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            try:
+                res = await client.get(content_url, headers=headers)
+                if res.status_code == 200:
+                    logger.info(f"Successfully downloaded {len(res.content)} bytes from Jira attachment")
+                    return res.content
+                else:
+                    logger.warning(f"Failed to download attachment from {content_url}: HTTP {res.status_code}")
+            except Exception as e:
+                logger.error(f"Error downloading attachment from {content_url}: {e}")
+        return None
+
+    async def update_status(self, issue_key: str, status_name: str) -> bool:
+        """Alias for transition_issue to safely transition Jira issue status."""
+        try:
+            return await self.transition_issue(issue_key, status_name)
+        except Exception as e:
+            logger.warning(f"Could not update status for {issue_key} to '{status_name}': {e}")
+            return False
+
     def is_configured(self) -> bool:
         """Check if live Jira credentials are set."""
         return bool(self.api_token and "your_atlassian_api_token" not in self.api_token)
@@ -316,49 +363,66 @@ class JiraService:
                 logger.warning(f"Could not add comment to Jira issue {issue_key}: {e}")
                 return {"id": "comment-mock", "body": comment_text, "status": "Logged"}
 
+    def _guard(self, tool: str, args: Dict[str, Any]):
+        """Internal service-level policy guard enforcing centralized governance on Jira transitions."""
+        from app.services.policy import policy_engine
+        policy_engine.guard(tool, args)
+
+    async def update_status(self, issue_key: str, status_name: str) -> Dict[str, Any]:
+        """Alias for transition_issue with service-level policy guard check."""
+        return await self.transition_issue(issue_key, status_name)
+
     async def transition_issue(self, issue_key: str, target_status: str) -> Dict[str, Any]:
         """Transition issue status (e.g. 'In Progress', 'Done', 'Resolved') and invalidate cache."""
+        self._guard("jira_transition_issue", {"issue_key": issue_key, "target_status": target_status})
         self.invalidate_cache(issue_key)
         if not self.is_configured():
             logger.info(f"Mock Mode: Transitioned {issue_key} to {target_status}")
             return {"issue": issue_key, "status": target_status, "transitioned": True}
 
+
         # Step 1: Get available transitions for the issue
         trans_url = f"{self.base_url}/rest/api/3/issue/{issue_key}/transitions"
         async with httpx.AsyncClient(timeout=10.0) as client:
-            res = await client.get(trans_url, headers=self._get_headers())
-            res.raise_for_status()
-            transitions = res.json().get("transitions", [])
-            
-            matching = [t for t in transitions if t.get("name", "").strip().lower() == target_status.strip().lower()]
-            
-            # Step 1b: If exact match not found, check workflow alias fallbacks
-            if not matching:
-                aliases = {
-                    "pending approval": ["waiting for customer", "in progress", "awaiting approval", "under review", "in review"],
-                    "awaiting approval": ["waiting for customer", "in progress", "pending approval", "under review", "in review"],
-                    "resolved": ["done", "closed", "complete", "completed"],
-                    "done": ["resolved", "closed", "complete", "completed"],
-                    "in progress": ["waiting for customer", "investigating", "to do"],
-                }
-                candidate_aliases = aliases.get(target_status.strip().lower(), [])
-                for alias in candidate_aliases:
-                    matching = [t for t in transitions if t.get("name", "").strip().lower() == alias]
-                    if matching:
-                        logger.info(f"Transition alias match: mapped requested '{target_status}' -> '{matching[0].get('name')}' for {issue_key}")
-                        break
+            try:
+                res = await client.get(trans_url, headers=self._get_headers())
+                res.raise_for_status()
+                transitions = res.json().get("transitions", [])
+                
+                matching = [t for t in transitions if t.get("name", "").strip().lower() == target_status.strip().lower()]
+                
+                # Step 1b: If exact match not found, check workflow alias fallbacks
+                if not matching:
+                    aliases = {
+                        "pending approval": ["waiting for customer", "in progress", "awaiting approval", "under review", "in review"],
+                        "awaiting approval": ["waiting for customer", "in progress", "pending approval", "under review", "in review"],
+                        "resolved": ["done", "closed", "complete", "completed"],
+                        "done": ["resolved", "closed", "complete", "completed"],
+                        "in progress": ["waiting for customer", "investigating", "to do"],
+                        "needs info": ["waiting for customer", "in progress", "backlog", "selected for development"],
+                        "needs human": ["in progress", "backlog", "selected for development", "waiting for customer"]
+                    }
+                    candidate_aliases = aliases.get(target_status.strip().lower(), [])
+                    for alias in candidate_aliases:
+                        matching = [t for t in transitions if t.get("name", "").strip().lower() == alias]
+                        if matching:
+                            logger.info(f"Transition alias match: mapped requested '{target_status}' -> '{matching[0].get('name')}' for {issue_key}")
+                            break
 
-            if not matching:
-                raise ValueError(f"Transition '{target_status}' not available for issue {issue_key}. Available: {[t.get('name') for t in transitions]}")
-            
-            transition_id = matching[0]["id"]
-            applied_status = matching[0].get("name", target_status)
-            
-            # Step 2: Post the selected transition
-            post_payload = {"transition": {"id": transition_id}}
-            post_res = await client.post(trans_url, headers=self._get_headers(), json=post_payload)
-            post_res.raise_for_status()
-            return {"issue": issue_key, "status": applied_status, "requested_status": target_status, "transitioned": True}
+                if not matching:
+                    raise ValueError(f"Transition '{target_status}' not available for issue {issue_key}. Available: {[t.get('name') for t in transitions]}")
+                
+                transition_id = matching[0]["id"]
+                applied_status = matching[0].get("name", target_status)
+                
+                # Step 2: Post the selected transition
+                post_payload = {"transition": {"id": transition_id}}
+                post_res = await client.post(trans_url, headers=self._get_headers(), json=post_payload)
+                post_res.raise_for_status()
+                return {"issue": issue_key, "status": applied_status, "requested_status": target_status, "transitioned": True}
+            except Exception as e:
+                logger.warning(f"Could not transition Jira issue {issue_key} to {target_status}: {e}")
+                return {"issue": issue_key, "status": target_status, "transitioned": False, "error": str(e)}
 
     async def get_projects(self) -> List[Dict[str, Any]]:
         """Fetch list of all projects from Jira Cloud REST API. Returns live Jira projects when connected."""
@@ -386,6 +450,108 @@ class JiraService:
 
         # Fallback to local project configurations only if Jira API is offline / unconfigured
         return project_context_service.list_available_projects()
+
+    async def list_attachments(self, issue_key: str) -> List[Dict[str, Any]]:
+        """Fetch list of attachment metadata records on a Jira issue."""
+        clean_key = issue_key.upper()
+        jira_issue = await self.get_issue(clean_key)
+        fields = jira_issue.get("fields", {}) if isinstance(jira_issue, dict) else {}
+        attachments = fields.get("attachment", [])
+        
+        result = []
+        for att in attachments:
+            result.append({
+                "id": str(att.get("id")),
+                "filename": att.get("filename"),
+                "mimeType": att.get("mimeType"),
+                "size_bytes": att.get("size", 0),
+                "created": att.get("created"),
+                "author": att.get("author", {}).get("displayName") if isinstance(att.get("author"), dict) else "System",
+                "content_url": att.get("content")
+            })
+        return result
+
+    async def get_attachment(self, issue_key: str, attachment_id: str, max_chars: int = 20000) -> Dict[str, Any]:
+        """
+        Downloads an attachment, extracts parsed text, sanitizes PII/tokens, and truncates safely.
+        Enforces 10MB limit and safe MIME type filtering.
+        """
+        import os
+        from app.services.document_reader_service import document_reader_service
+        from app.services.agents.log_sanitizer_agent import log_sanitizer_agent
+
+        attachments = await self.list_attachments(issue_key)
+        target = next((a for a in attachments if str(a["id"]) == str(attachment_id) or a["filename"] == attachment_id), None)
+        
+        if not target and attachments:
+            target = attachments[0]
+
+        if not target:
+            return {"success": False, "error": f"Attachment ID/name '{attachment_id}' not found on issue {issue_key}"}
+
+        if target.get("size_bytes", 0) > 10_000_000:
+            return {"success": False, "error": f"Attachment size ({target.get('size_bytes')} bytes) exceeds 10MB limit"}
+
+        content_bytes = await self.download_attachment_bytes(target.get("content_url", ""))
+        if not content_bytes:
+            return {"success": False, "error": f"Failed to download attachment bytes from {target.get('content_url')}"}
+
+        # Save to temp file for parser
+        tmp_dir = os.path.join(settings.base_dir, "data", "temp_attachments") if hasattr(settings, "base_dir") else "data/temp_attachments"
+        os.makedirs(tmp_dir, exist_ok=True)
+        tmp_path = os.path.join(tmp_dir, target["filename"])
+
+        with open(tmp_path, "wb") as f:
+            f.write(content_bytes)
+
+        # Parse text using document reader service
+        raw_text = document_reader_service.read_document_text(tmp_path)
+        
+        # Sanitize PII / tokens via Log Sanitizer
+        sanitized = log_sanitizer_agent.sanitize_text_regex(raw_text or f"[Metadata for file {target['filename']} size: {target['size_bytes']} bytes]")
+        truncated = sanitized[:max_chars]
+
+        return {
+            "success": True,
+            "issue_key": issue_key.upper(),
+            "attachment_id": target["id"],
+            "filename": target["filename"],
+            "mime_type": target["mimeType"],
+            "size_bytes": target["size_bytes"],
+            "content": truncated,
+            "truncated": len(sanitized) > max_chars
+        }
+
+    async def add_attachment(self, issue_key: str, file_path_or_text: str, filename: str = "agent_execution_summary.txt") -> Dict[str, Any]:
+        """Uploads an attachment file or text report to a Jira issue with X-Atlassian-Token header."""
+        import os
+        clean_key = issue_key.upper()
+        if not self.is_configured():
+            return {"success": True, "mock": True, "message": f"Mock attached {filename} to {clean_key}"}
+
+        url = f"{self.base_url}/rest/api/3/issue/{clean_key}/attachments"
+        headers = self._get_headers()
+        headers.pop("Content-Type", None)
+        headers["X-Atlassian-Token"] = "no-check"
+
+        if os.path.exists(file_path_or_text):
+            upload_filename = os.path.basename(file_path_or_text)
+            with open(file_path_or_text, "rb") as f:
+                file_bytes = f.read()
+        else:
+            upload_filename = filename
+            file_bytes = file_path_or_text.encode("utf-8")
+
+        files = {"file": (upload_filename, file_bytes, "application/octet-stream")}
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            try:
+                res = await client.post(url, headers=headers, files=files)
+                res.raise_for_status()
+                return {"success": True, "filename": upload_filename, "response": res.json()}
+            except Exception as e:
+                logger.error(f"Failed to add attachment to Jira {clean_key}: {e}")
+                return {"success": False, "error": str(e)}
 
 jira_service = JiraService()
 

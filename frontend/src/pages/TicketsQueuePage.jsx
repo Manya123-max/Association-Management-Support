@@ -5,7 +5,7 @@ import { apiService } from '../services/apiService';
 
 const DEFAULT_PROJECT_OPTIONS = [
   { id: 'ALL', key: 'ALL', label: 'All Projects', badgeBg: 'bg-surface-container-high text-on-surface-variant' },
-  { id: 'Project_DeepHealth', key: 'DEEP', label: 'Deep Health Care (DEEP)', badgeBg: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
+  { id: 'Project_DeepHealth', key: 'DEEP', label: 'PharmaSphere (DEEP)', badgeBg: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
   { id: 'KAN', key: 'KAN', label: 'IT Helpdesk (KAN)', badgeBg: 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30' },
   { id: 'Project_Alpha', key: 'ALPHA', label: 'Project Alpha (ALPHA)', badgeBg: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
   { id: 'Project_Beta', key: 'BETA', label: 'Project Beta (BETA)', badgeBg: 'bg-amber-500/20 text-amber-400 border-amber-500/30' },
@@ -18,55 +18,67 @@ export function TicketsQueuePage() {
   const [selectedProjectId, setSelectedProjectId] = useState('ALL');
   const [resolvingTicketId, setResolvingTicketId] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [projectList, setProjectList] = useState(DEFAULT_PROJECT_OPTIONS);
+  const [projectList, setProjectList] = useState([
+    { id: 'ALL', key: 'ALL', label: 'All Projects', badgeBg: 'bg-surface-container-high text-on-surface-variant' }
+  ]);
+  const [syncStatus, setSyncStatus] = useState({
+    status: 'connected',
+    is_connected: true,
+    last_synced_at: new Date().toLocaleTimeString()
+  });
 
   const handleForceSyncJira = async () => {
     setIsSyncing(true);
     await refreshTickets(true);
+    const updatedStatus = await apiService.getSyncStatus();
+    setSyncStatus(updatedStatus);
     setTimeout(() => setIsSyncing(false), 500);
   };
 
   useEffect(() => {
-    async function loadProjects() {
-      const liveProjects = await apiService.getProjects();
-      if (liveProjects && liveProjects.length > 0) {
-        const formatted = [
-          { id: 'ALL', key: 'ALL', label: 'All Projects', badgeBg: 'bg-surface-container-high text-on-surface-variant' },
-          ...liveProjects.map(p => ({
-            id: p.project_id || p.jira_project_key,
-            key: p.jira_project_key,
-            label: `${p.project_name} (${p.jira_project_key})`,
-            badgeBg: p.jira_project_key === 'DEEP' ? 'bg-purple-500/20 text-purple-400 border-purple-500/30' :
-                     p.jira_project_key === 'KAN' ? 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30' :
-                     p.jira_project_key === 'ALPHA' ? 'bg-blue-500/20 text-blue-400 border-blue-500/30' :
-                     p.jira_project_key === 'BETA' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' :
-                     'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
-          }))
-        ];
-        // Remove duplicate entries by id
-        const unique = formatted.filter((item, index, self) => index === self.findIndex((t) => t.id === item.id || t.key === item.key));
-        setProjectList(unique);
+    let isMounted = true;
+    async function loadInitialData() {
+      const [liveProjects, statusData] = await Promise.all([
+        apiService.getProjects(),
+        apiService.getSyncStatus()
+      ]);
+
+      if (isMounted) {
+        setSyncStatus(statusData);
+        if (liveProjects && liveProjects.length > 0) {
+          const formatted = [
+            { id: 'ALL', key: 'ALL', label: 'All Projects', badgeBg: 'bg-surface-container-high text-on-surface-variant' },
+            ...liveProjects.map(p => ({
+              id: p.jira_project_key,
+              key: p.jira_project_key,
+              label: `${p.name} (${p.jira_project_key})`,
+              enabled: p.enabled,
+              badgeBg: p.enabled ? 'bg-secondary-fixed text-on-secondary-fixed font-semibold' : 'bg-surface-container-high text-on-surface-variant font-normal'
+            }))
+          ];
+          setProjectList(formatted);
+        }
       }
     }
-    loadProjects();
+
+    loadInitialData();
+
+    // Subscribe to Real-Time SSE Events
+    const unsubscribe = apiService.subscribeToEvents((event) => {
+      if (['ticket_created', 'ticket_updated', 'project_updated', 'project_status_changed'].includes(event.type)) {
+        refreshTickets(false);
+        apiService.getSyncStatus().then(st => isMounted && setSyncStatus(st));
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, []);
 
   const getTicketProjectId = (ticket) => {
-    if (ticket.projectKey) {
-      if (ticket.projectKey === 'DEEP') return 'Project_DeepHealth';
-      if (ticket.projectKey === 'ALPHA') return 'Project_Alpha';
-      if (ticket.projectKey === 'BETA') return 'Project_Beta';
-      if (ticket.projectKey === 'GAMMA') return 'Project_Gamma';
-      return ticket.projectKey;
-    }
-    const key = (ticket.id || '').toUpperCase();
-    const prefix = key.split('-')[0];
-    if (prefix === 'DEEP') return 'Project_DeepHealth';
-    if (prefix === 'BETA') return 'Project_Beta';
-    if (prefix === 'GAMMA') return 'Project_Gamma';
-    if (prefix === 'ALPHA') return 'Project_Alpha';
-    if (prefix === 'KAN') return 'KAN';
-    return prefix || 'Project_Alpha';
+    return (ticket.projectKey || (ticket.id || '').split('-')[0] || 'KAN').toUpperCase();
   };
 
   const handleResolveWithAgent = async (e, ticketId) => {
@@ -77,32 +89,84 @@ export function TicketsQueuePage() {
     if (refreshTickets) refreshTickets();
   };
 
+  const toggleProjectAdminState = async (e, projKey, currentEnabled) => {
+    e.stopPropagation();
+    await apiService.toggleProjectEnabled(projKey, !currentEnabled);
+    const updatedProjects = await apiService.getProjects();
+    const formatted = [
+      { id: 'ALL', key: 'ALL', label: 'All Projects', badgeBg: 'bg-surface-container-high text-on-surface-variant' },
+      ...updatedProjects.map(p => ({
+        id: p.jira_project_key,
+        key: p.jira_project_key,
+        label: `${p.name} (${p.jira_project_key})`,
+        enabled: p.enabled,
+        badgeBg: p.enabled ? 'bg-secondary-fixed text-on-secondary-fixed font-semibold' : 'bg-surface-container-high text-on-surface-variant font-normal'
+      }))
+    ];
+    setProjectList(formatted);
+    refreshTickets(true);
+  };
+
   // Filter tickets by selected project
   const filteredTickets = (tickets || []).filter((t) => {
     if (selectedProjectId === 'ALL') return true;
     const ticketProj = getTicketProjectId(t);
-    const selectedObj = projectList.find(p => p.id === selectedProjectId);
-    if (selectedObj) {
-      return ticketProj === selectedObj.id || ticketProj === selectedObj.key || (t.id || '').toUpperCase().startsWith(selectedObj.key);
-    }
     return ticketProj === selectedProjectId;
   });
 
   const latestTicket = filteredTickets.length > 0 ? filteredTickets[0] : (tickets && tickets.length > 0 ? tickets[0] : null);
 
-  // Project issue counter metrics
   const countForProject = (projObj) => {
     if (!tickets) return 0;
     if (projObj.id === 'ALL') return tickets.length;
-    return tickets.filter((t) => {
-      const ticketProj = getTicketProjectId(t);
-      return ticketProj === projObj.id || ticketProj === projObj.key || (t.id || '').toUpperCase().startsWith(projObj.key);
-    }).length;
+    return tickets.filter((t) => getTicketProjectId(t) === projObj.key).length;
   };
+
 
 
   return (
     <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200">
+      {/* Connection & Sync Status Banner */}
+      <div className={`flex items-center justify-between px-5 py-3 rounded-xl border shadow-xs transition-all ${
+        !syncStatus.is_connected 
+          ? 'bg-error-container/20 border-error/30 text-error' 
+          : 'bg-surface-container-lowest border-outline-variant/20 text-on-surface'
+      }`}>
+        <div className="flex items-center gap-3">
+          <span className="relative flex h-3 w-3 shrink-0">
+            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${syncStatus.is_connected ? 'bg-secondary' : 'bg-error'}`}></span>
+            <span className={`relative inline-flex rounded-full h-3 w-3 ${syncStatus.is_connected ? 'bg-secondary' : 'bg-error'}`}></span>
+          </span>
+          <div className="flex flex-col">
+            <div className="flex items-center gap-2">
+              <span className="font-title-sm text-title-sm font-bold">
+                {syncStatus.is_connected ? 'Jira Cloud Real-Time Sync' : 'Jira Connection Unreachable'}
+              </span>
+              <span className={`px-2 py-0.5 rounded-full font-mono text-[10px] font-extrabold uppercase ${
+                syncStatus.is_connected ? 'bg-secondary-fixed text-on-secondary-fixed' : 'bg-error text-white'
+              }`}>
+                {syncStatus.is_connected ? 'LIVE SQL & SSE' : 'OFFLINE / NO FALLBACK'}
+              </span>
+            </div>
+            <span className="font-label-xs text-label-xs text-on-surface-variant">
+              {syncStatus.is_connected 
+                ? `Discovered Projects: ${syncStatus.discovered_projects_count || 0} (${syncStatus.enabled_projects_count || 0} Enabled) | Last Synced: ${syncStatus.last_synced_at || 'Just now'}`
+                : `Error: ${syncStatus.active_error || 'Jira API unauthenticated'} | Last Synced: ${syncStatus.last_synced_at || 'Never'}`
+              }
+            </span>
+          </div>
+        </div>
+
+        <button
+          onClick={handleForceSyncJira}
+          disabled={isSyncing}
+          className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container text-on-surface font-label-sm text-label-sm font-semibold transition-all disabled:opacity-50"
+        >
+          <span className={`material-symbols-outlined text-sm ${isSyncing ? 'animate-spin' : ''}`}>sync</span>
+          <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
+        </button>
+      </div>
+
       {/* Stream Ticker Bar */}
       <div className="flex items-center justify-between bg-surface-container-lowest px-5 py-3 rounded-xl border border-outline-variant/20 shadow-xs">
         <div className="flex items-center gap-3 min-w-0">
@@ -113,8 +177,9 @@ export function TicketsQueuePage() {
           <span className="text-xs uppercase font-extrabold tracking-wider text-secondary">Live Stream</span>
           <span className="text-outline-variant text-xs">/</span>
           <span className="font-mono text-xs text-on-surface font-bold truncate">
-            {latestTicket ? latestTicket.id : 'KAN-5'}
+            {latestTicket ? latestTicket.id : 'No Tickets'}
           </span>
+
           <span className="text-xs text-on-surface-variant truncate font-normal">
             {latestTicket ? `${latestTicket.title} • AI Agent Active` : 'Fetching tickets...'}
           </span>

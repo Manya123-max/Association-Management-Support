@@ -55,6 +55,16 @@ async def get_agent_run_by_ticket(ticket_id: str):
     try:
         jira_issue = await jira_service.get_issue(clean_id)
         fields = jira_issue.get("fields", {})
+        status_info = fields.get("status", {})
+        status_name = status_info.get("name", "") if isinstance(status_info, dict) else str(status_info)
+        
+        if status_name.lower() not in ["resolved", "closed", "done"]:
+            return {
+                "found": False,
+                "ticket_id": clean_id,
+                "message": f"Ticket {clean_id} is currently {status_name}"
+            }
+
         summary = fields.get("summary", f"Jira Issue {clean_id}")
         priority = fields.get("priority", {}).get("name", "High") if fields.get("priority") else "High"
         comments = fields.get("comment", {}).get("comments", [])

@@ -1,7 +1,7 @@
 {
   "project_id": "Project_DeepHealth",
   "jira_project_key": "DEEP",
-  "project_name": "Deep Health Care",
+  "project_name": "PharmaSphere",
   "salesforce_org": {
     "org_id": "00D8b0000030Deep",
     "instance_url": "https://deephealth-dev-ed.my.salesforce.com",
