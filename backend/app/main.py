@@ -3,51 +3,60 @@ import os
 import logging
 from contextlib import asynccontextmanager
 
-# Ensure backend root directory is in sys.path
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Response, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events
 from app.services.autonomous_scheduler import autonomous_scheduler
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 )
+logger = logging.getLogger("nexusops")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Start Autonomous Queue Scheduler loop
+    # Startup validation
+    if str(settings.environment).lower() != "development" and not settings.jira_webhook_secret:
+        logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
+        raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
+
     autonomous_scheduler.start()
     yield
-    # Shutdown
     autonomous_scheduler.stop()
 
 app = FastAPI(
-    title="AI Managed Services Console - Python Backend & Jira Integration",
-    description=(
-        "Production-grade Python backend providing Jira Cloud REST API, "
-        "Jira Webhook Listener, Atlassian Rovo MCP Tool Registry, and Salesforce REST API Integration."
-    ),
+    title="NexusOps Managed Services Platform",
+    description="Secure Backend API for NexusOps",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
     lifespan=lifespan
 )
 
-# Configure CORS for Frontend React integration
+# Explicit CORS Origins (No wildcard together with credentials)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.allowed_origins_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Hub-Signature", "X-Atlassian-Webhook-Signature"],
 )
+
+# Generic Exception Handler (Does NOT echo raw exception text)
+@app.exception_handler(Exception)
+async def generic_exception_handler(request: Request, exc: Exception):
+    logger.error(f"Unhandled server error on {request.url.path}: {exc}")
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"error": "An internal server error occurred. Please contact system administrator."}
+    )
 
 # Include v1 API Routers
 app.include_router(webhooks.router, prefix="/api/v1")
@@ -59,6 +68,10 @@ app.include_router(notifications.router, prefix="/api/v1")
 app.include_router(mcp.router, prefix="/api/v1")
 app.include_router(events.router, prefix="/api/v1")
 
+@app.get("/health", tags=["Health"])
+async def health_check():
+    return {"status": "healthy", "service": "NexusOps API Gateway"}
+
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
     return Response(status_code=204)
@@ -66,18 +79,11 @@ async def favicon():
 @app.get("/")
 async def root():
     return {
-        "service": "AI Managed Services Console - Backend API",
+        "service": "NexusOps Managed Services Platform",
         "status": "operational",
-        "jira_integration": {
-            "mode": "REST API & Atlassian Rovo MCP",
-            "configured": bool(settings.jira_api_token),
-            "project_key": settings.jira_project_key
-        },
-        "docs": "/docs",
-        "webhook_endpoint": "/api/v1/webhooks/jira"
+        "environment": settings.environment
     }
 
-# AI Managed Services Console - Version 1.0.1
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
@@ -85,6 +91,5 @@ if __name__ == "__main__":
         host=settings.backend_host,
         port=settings.backend_port,
         reload=True,
-        reload_dirs=["app"],
-        reload_excludes=["*.json", "*.tmp*", "data/*", "app/services/*.json"]
+        reload_dirs=["app"]
     )

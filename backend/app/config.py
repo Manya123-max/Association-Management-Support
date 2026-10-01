@@ -1,4 +1,5 @@
 import os
+from typing import List
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -25,6 +26,17 @@ class Settings(BaseSettings):
     backend_host: str = Field(default="0.0.0.0", env="BACKEND_HOST")
     backend_port: int = Field(default=8000, env="BACKEND_PORT")
     environment: str = Field(default="development", env="ENVIRONMENT")
+    jwt_secret: str = Field(default="nexusops_secure_jwt_secret_key_2026", env="JWT_SECRET")
+    allowed_origins: str = Field(default="http://localhost:3000,http://localhost:3001,http://localhost:5173", env="ALLOWED_ORIGINS")
+    allow_mocks: bool = Field(default=False, env="ALLOW_MOCKS")
+
+    @property
+    def allowed_origins_list(self) -> List[str]:
+        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def is_mock_allowed(self) -> bool:
+        return str(self.environment).lower() == "development" and self.allow_mocks
 
     class Config:
         env_file = (os.path.join(os.path.dirname(__file__), "../.env"), ".env")

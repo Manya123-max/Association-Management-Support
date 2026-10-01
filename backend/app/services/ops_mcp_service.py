@@ -1,10 +1,24 @@
+import re
 import logging
 from typing import Dict, Any, List
 from app.services.salesforce_service import salesforce_service
 from app.services.agents.data_loader_agent import data_loader_agent
+from app.services.policy import policy_engine, PolicyViolationError, PolicyApprovalRequiredError
 
 logger = logging.getLogger("ops_mcp")
 logger.setLevel(logging.INFO)
+
+EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+def validate_email(email: Any) -> bool:
+    if not email or not isinstance(email, str):
+        return False
+    return bool(EMAIL_REGEX.match(email.strip()))
+
+def validate_non_empty(val: Any) -> bool:
+    if not val or not isinstance(val, str) or not val.strip():
+        return False
+    return True
 
 class OpsMCPToolRegistry:
     """
@@ -109,55 +123,91 @@ class OpsMCPToolRegistry:
 
     @staticmethod
     async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatches execution for custom Ops MCP tools."""
+        """Dispatches execution for custom Ops MCP tools with input validation and policy enforcement."""
         logger.info(f"Executing Ops MCP Tool '{tool_name}' with args: {arguments}")
         try:
+            # 1. Enforce Policy Engine Guard Check
+            policy_engine.guard(tool_name, arguments)
+
+            # 2. Input Validation & Dispatch
             if tool_name == "ops_load_cycle_plan_excel":
-                issue_key = arguments.get("issue_key", "").upper()
+                issue_key = arguments.get("issue_key", "")
+                if not validate_non_empty(issue_key):
+                    return {"success": False, "error": "issue_key must be a non-empty string.", "code": "INVALID_INPUT"}
                 override_obj = arguments.get("target_object")
-                return await data_loader_agent.load_from_jira_ticket(issue_key=issue_key, override_object=override_obj)
+                return await data_loader_agent.load_from_jira_ticket(issue_key=issue_key.upper().strip(), override_object=override_obj)
 
             elif tool_name == "ops_provision_user":
                 email = arguments.get("email")
                 last_name = arguments.get("last_name")
                 profile = arguments.get("profile_name", "Standard User")
                 req_key = arguments.get("request_key")
-                return salesforce_service.provision_user(email=email, last_name=last_name, profile_name=profile, request_key=req_key)
+
+                if not validate_email(email):
+                    return {"success": False, "error": f"Invalid email format: '{email}'.", "code": "INVALID_EMAIL"}
+                if not validate_non_empty(last_name):
+                    return {"success": False, "error": "last_name must be a non-empty string.", "code": "INVALID_INPUT"}
+
+                return salesforce_service.provision_user(email=email.strip(), last_name=last_name.strip(), profile_name=profile, request_key=req_key)
 
             elif tool_name == "ops_deactivate_user":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 req_key = arguments.get("request_key")
-                return salesforce_service.deactivate_user(username_or_email=usr, request_key=req_key)
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
+                return salesforce_service.deactivate_user(username_or_email=usr.strip(), request_key=req_key)
 
             elif tool_name == "ops_assign_permission_set":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 ps_name = arguments.get("permission_set_name")
                 req_key = arguments.get("request_key")
-                return salesforce_service.assign_permission_set(username_or_email=usr, permission_set_name=ps_name, request_key=req_key)
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
+                if not validate_non_empty(ps_name):
+                    return {"success": False, "error": "permission_set_name must be a non-empty string.", "code": "INVALID_INPUT"}
+                return salesforce_service.assign_permission_set(username_or_email=usr.strip(), permission_set_name=ps_name.strip(), request_key=req_key)
 
             elif tool_name == "ops_remove_permission_set":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 ps_name = arguments.get("permission_set_name")
                 req_key = arguments.get("request_key")
-                return salesforce_service.remove_permission_set(username_or_email=usr, permission_set_name=ps_name, request_key=req_key)
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
+                if not validate_non_empty(ps_name):
+                    return {"success": False, "error": "permission_set_name must be a non-empty string.", "code": "INVALID_INPUT"}
+                return salesforce_service.remove_permission_set(username_or_email=usr.strip(), permission_set_name=ps_name.strip(), request_key=req_key)
 
             elif tool_name == "ops_assign_permission_set_license":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 lic_name = arguments.get("license_developer_name")
                 req_key = arguments.get("request_key")
-                return salesforce_service.assign_permission_set_license(username_or_email=usr, license_developer_name=lic_name, request_key=req_key)
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
+                if not validate_non_empty(lic_name):
+                    return {"success": False, "error": "license_developer_name must be a non-empty string.", "code": "INVALID_INPUT"}
+                return salesforce_service.assign_permission_set_license(username_or_email=usr.strip(), license_developer_name=lic_name.strip(), request_key=req_key)
 
             elif tool_name == "ops_remove_permission_set_license":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 lic_name = arguments.get("license_developer_name")
                 req_key = arguments.get("request_key")
-                return salesforce_service.remove_permission_set_license(username_or_email=usr, license_developer_name=lic_name, request_key=req_key)
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
+                if not validate_non_empty(lic_name):
+                    return {"success": False, "error": "license_developer_name must be a non-empty string.", "code": "INVALID_INPUT"}
+                return salesforce_service.remove_permission_set_license(username_or_email=usr.strip(), license_developer_name=lic_name.strip(), request_key=req_key)
 
             else:
-                return {"success": False, "error": f"Unknown Ops MCP tool '{tool_name}'"}
+                return {"success": False, "error": f"Unknown Ops MCP tool '{tool_name}'", "code": "UNKNOWN_TOOL"}
 
+        except PolicyViolationError as e:
+            logger.warning(f"Ops MCP Policy Violation ({tool_name}): {e}")
+            return {"success": False, "error": e.reason, "code": e.code}
+        except PolicyApprovalRequiredError as e:
+            logger.warning(f"Ops MCP Approval Required ({tool_name}): {e}")
+            return {"success": False, "error": e.reason, "code": e.code, "tier": e.tier}
         except Exception as e:
             logger.error(f"Ops MCP Tool execution error ({tool_name}): {e}")
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": str(e), "code": "EXECUTION_ERROR"}
 
 ops_mcp_registry = OpsMCPToolRegistry()

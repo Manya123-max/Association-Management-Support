@@ -5,11 +5,19 @@ from app.services.salesforce_service import salesforce_service
 logger = logging.getLogger("access_verifier_service")
 logger.setLevel(logging.INFO)
 
+def escape_soql_string(val: Any) -> str:
+    """Safely escapes single quotes and backslashes to prevent SOQL injection."""
+    if val is None:
+        return ""
+    clean_str = str(val)
+    return clean_str.replace("\\", "\\\\").replace("'", "\\'")
+
 class AccessVerifierService:
     """
-    Readback Verifier Engine (HARD RULE 7):
-    After execution, queries Salesforce again to fetch live user state and compares with `expected_after`.
+    Readback Verifier Engine (HARD RULE 7 & Attack J Hardening):
+    After execution, queries Salesforce live API to verify user/record state against `expected_after`.
     Returns verified=True ONLY if live state matches expected state exactly.
+    Fails closed (verified=False) if Salesforce is unavailable or credentials fail.
     """
 
     def verify_execution(self, plan: Dict[str, Any]) -> Dict[str, Any]:
@@ -24,35 +32,52 @@ class AccessVerifierService:
         is_live = salesforce_service._connected and sf is not None
 
         if not is_live:
-            logger.info("Verification operating in mock mode.")
+            logger.warning(f"Verification failed closed for {ticket_key}: Salesforce API not connected.")
             return {
-                "verified": True,
+                "verified": False,
                 "ticket_key": ticket_key,
-                "mock": True,
-                "mismatches": [],
-                "live_state": expected_after
+                "mock": False,
+                "mismatches": ["Salesforce connection unavailable or credentials invalid. Readback verification failed closed."],
+                "live_state": {}
             }
 
-        # Query live state from Salesforce
+        # Query live state from Salesforce with sanitized SOQL queries
         mismatches = []
         live_state = {}
 
         try:
-            # 1. Fetch User Record
-            u_name = plan.get("before", {}).get("username")
-            soql_u = f"SELECT Id, Username, Email, IsActive, Profile.Name FROM User WHERE Id = '{target_user_id}'" if target_user_id else f"SELECT Id, Username, Email, IsActive, Profile.Name FROM User WHERE Email = '{plan.get('target_email')}' OR Username = '{plan.get('target_email')}'"
-            u_res = salesforce_service._exec_sf(lambda: sf.query(soql_u))
-            u_recs = u_res.get("records", [])
+            target_email = plan.get("target_email") or plan.get("email") or ""
+            target_username = plan.get("target_username") or plan.get("username") or ""
+
+            safe_uid = escape_soql_string(target_user_id) if target_user_id else ""
+            safe_email = escape_soql_string(target_email)
+            safe_username = escape_soql_string(target_username)
+
+            if safe_uid:
+                soql_u = f"SELECT Id, Username, Email, IsActive, Profile.Name FROM User WHERE Id = '{safe_uid}'"
+            elif safe_email and safe_username:
+                soql_u = f"SELECT Id, Username, Email, IsActive, Profile.Name FROM User WHERE Email = '{safe_email}' OR Username = '{safe_username}'"
+            elif safe_email:
+                soql_u = f"SELECT Id, Username, Email, IsActive, Profile.Name FROM User WHERE Email = '{safe_email}'"
+            elif safe_username:
+                soql_u = f"SELECT Id, Username, Email, IsActive, Profile.Name FROM User WHERE Username = '{safe_username}'"
+            else:
+                soql_u = None
+
+            u_recs = []
+            if soql_u:
+                u_res = salesforce_service._exec_sf(lambda: sf.query(soql_u))
+                u_recs = u_res.get("records", [])
 
             if not u_recs and plan.get("family") != "create_user":
-                mismatches.append(f"Target user record '{target_user_id}' not found in Salesforce readback.")
+                mismatches.append(f"Target user record '{target_user_id or target_email or target_username}' not found in Salesforce readback.")
             elif u_recs:
                 u_obj = u_recs[0]
                 live_is_active = u_obj.get("IsActive", True)
                 live_profile = u_obj.get("Profile", {}).get("Name") if u_obj.get("Profile") else None
 
-                # 2. Fetch User PermissionSetAssignments
-                u_id = u_obj["Id"]
+                # Fetch User PermissionSetAssignments
+                u_id = escape_soql_string(u_obj["Id"])
                 ps_soql = f"SELECT PermissionSet.Name, PermissionSet.Label FROM PermissionSetAssignment WHERE AssigneeId = '{u_id}'"
                 ps_res = salesforce_service._exec_sf(lambda: sf.query(ps_soql))
                 live_ps_labels = [p["PermissionSet"]["Label"] for p in ps_res.get("records", []) if p.get("PermissionSet")]
@@ -95,3 +120,4 @@ class AccessVerifierService:
         }
 
 access_verifier_service = AccessVerifierService()
+

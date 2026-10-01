@@ -188,6 +188,8 @@ class SalesforceService:
             return True
 
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError("Salesforce credentials not configured and mock mode is disabled.")
             logger.info("Salesforce credentials not configured. Running in Mock Mode.")
             return False
 
@@ -267,6 +269,12 @@ class SalesforceService:
     def test_connection(self) -> Dict[str, Any]:
         """Test connection health to Salesforce. Returns the real OAuth error when authentication fails."""
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                return {
+                    "status": "unconfigured_error",
+                    "connected": False,
+                    "error": "Salesforce credentials missing and mock mode disabled in non-development environment."
+                }
             return {
                 "status": "mock_mode",
                 "connected": False,
@@ -383,6 +391,8 @@ class SalesforceService:
                 }
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise RuntimeError("Salesforce API connection unavailable and mock mode disabled. Case creation failed closed.")
         mock_id = f"500XX000000{abs(hash(subject)) % 100000:05d}AAA"
         return {
             "success": True,
@@ -469,6 +479,8 @@ class SalesforceService:
                 return {"success": False, "error": str(e), "mock": False}
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise RuntimeError("Salesforce API connection unavailable and mock mode disabled. Demo visit creation failed closed.")
         mock_id = f"500XX000000{abs(hash(subject)) % 100000:05d}DEMO"
         return {
             "success": True,
@@ -540,6 +552,8 @@ class SalesforceService:
                 }
 
         # Mock / Simulation Mode
+        if not settings.is_mock_allowed:
+            raise RuntimeError(f"Salesforce API connection unavailable and mock mode disabled. Create record in '{obj_api}' failed closed.")
         mock_id = f"001XX000000{abs(hash(str(record_data))) % 100000:05d}REC"
         return {
             "success": True,
@@ -1002,6 +1016,67 @@ class SalesforceService:
             "failed_count": 0,
             "success_records": success_records,
             "errors": [],
+            "mock": True
+        }
+
+    def bulk_delete_records(
+        self,
+        object_name: str,
+        records: List[str],
+        external_id_field: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Deletes records from Salesforce via gateway and enforces policy engine guard checks.
+        """
+        self._guard("salesforce_bulk_delete_records", {"object_name": object_name, "records": records})
+        obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
+
+        if not self.sf or not self._connected:
+            self.connect()
+
+        deleted_count = 0
+        failed_count = 0
+        snapshots = []
+
+        if self.sf and self._connected:
+            sf_obj = getattr(self.sf, obj_api, None)
+            ext_f = external_id_field or "External_Id__c"
+
+            for item in records:
+                try:
+                    target_str = str(item).strip()
+                    if len(target_str) in [15, 18] and not target_str.startswith("EXT"):
+                        sf_obj.delete(target_str)
+                        snapshots.append({"object": obj_api, "id": target_str})
+                        deleted_count += 1
+                    else:
+                        res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {ext_f} = '{target_str}'")
+                        for rec in res.get("records", []):
+                            sf_obj.delete(rec["Id"])
+                            snapshots.append({"object": obj_api, "id": rec["Id"], "external_id": target_str})
+                            deleted_count += 1
+                except Exception as e:
+                    logger.error(f"Bulk delete error on {obj_api} ({item}): {e}")
+                    failed_count += 1
+
+            return {
+                "success": failed_count == 0,
+                "object_name": obj_api,
+                "deleted_count": deleted_count,
+                "failed_count": failed_count,
+                "snapshots": snapshots,
+                "mock": False
+            }
+
+        if not settings.is_mock_allowed:
+            raise RuntimeError(f"Salesforce API connection unavailable and mock mode is disabled. Bulk delete on '{obj_api}' failed closed.")
+
+        return {
+            "success": True,
+            "object_name": obj_api,
+            "deleted_count": len(records),
+            "failed_count": 0,
+            "snapshots": [],
             "mock": True
         }
 

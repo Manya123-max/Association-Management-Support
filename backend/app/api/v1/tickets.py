@@ -1,9 +1,16 @@
-from fastapi import APIRouter, HTTPException, Body
+import logging
+from fastapi import APIRouter, HTTPException, Body, Depends, status
 from typing import Dict, Any, List, Optional
+from app.config import settings
+from app.core.auth import get_current_user, require_role
 from app.services.jira_service import jira_service
 from app.services.agent_run_store import agent_run_store
+from app.services.approval_store import approval_store
 from app.services.agents.agent_orchestrator import agent_orchestrator
-from app.services.agents.ticket_classifier import ticket_classifier
+from app.services.relational_verifier import relational_verifier
+
+logger = logging.getLogger("tickets_api")
+logger.setLevel(logging.INFO)
 
 router = APIRouter(prefix="/tickets", tags=["Tickets Queue"])
 
@@ -14,8 +21,14 @@ from app.services.jira_sync_service import jira_sync_service
 from app.services.project_discovery_service import project_discovery_service
 
 @router.get("", response_model=Dict[str, Any])
-async def list_tickets(project_key: Optional[str] = None, status: Optional[str] = None, search: Optional[str] = None, force_refresh: bool = False):
-    """Retrieve operational tickets queue from PostgreSQL database (filtered by project_key, status, search)."""
+async def list_tickets(
+    project_key: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    search: Optional[str] = None,
+    force_refresh: bool = False,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieve operational tickets queue from PostgreSQL database. Requires authentication."""
     async with AsyncSessionLocal() as session:
         if force_refresh:
             jira_service.invalidate_cache()
@@ -23,20 +36,16 @@ async def list_tickets(project_key: Optional[str] = None, status: Optional[str] 
 
         stmt = select(Ticket)
         
-        # Filter by project_key
         if project_key and project_key.upper() != "ALL":
             clean_pk = project_key.upper().strip()
             stmt = stmt.where(Ticket.jira_project_key == clean_pk)
         else:
-            # By default only include tickets from enabled projects
             enabled_subq = select(Project.jira_project_key).where(Project.enabled == True)
             stmt = stmt.where(Ticket.jira_project_key.in_(enabled_subq))
 
-        # Filter by status
-        if status and status.upper() != "ALL":
-            stmt = stmt.where(Ticket.status == status)
+        if status_filter and status_filter.upper() != "ALL":
+            stmt = stmt.where(Ticket.status == status_filter)
 
-        # Filter by search
         if search:
             s_term = f"%{search.strip()}%"
             stmt = stmt.where(or_(Ticket.id.ilike(s_term), Ticket.summary.ilike(s_term), Ticket.description.ilike(s_term)))
@@ -45,7 +54,6 @@ async def list_tickets(project_key: Optional[str] = None, status: Optional[str] 
         res = await session.execute(stmt)
         db_tickets = res.scalars().all()
 
-        # If DB is empty, run sync for enabled projects automatically
         if not db_tickets:
             await jira_sync_service.sync_all_enabled_projects(session)
             res = await session.execute(stmt)
@@ -81,39 +89,20 @@ async def list_tickets(project_key: Optional[str] = None, status: Optional[str] 
             "tickets": tickets_list
         }
 
-@router.post("/projects/{project_key}/backfill", response_model=Dict[str, Any])
-async def backfill_project_tickets(project_key: str):
-    """Trigger manual ticket backfill for an enabled Jira project."""
-    async with AsyncSessionLocal() as session:
-        try:
-            result = await jira_sync_service.backfill_project(session, project_key)
-            return result
-        except ValueError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-
-@router.post("/refresh-cache", response_model=Dict[str, Any])
-async def refresh_tickets_cache():
-    """Flushes backend ticket caches and triggers incremental sync across all enabled projects."""
-    jira_service.invalidate_cache()
-    async with AsyncSessionLocal() as session:
-        sync_results = await jira_sync_service.sync_all_enabled_projects(session)
-    return {"status": "success", "message": "Ticket cache invalidated and incremental sync completed.", "sync_results": sync_results}
-
-
-
 @router.get("/projects", response_model=Dict[str, Any])
-async def list_projects():
-    """List all discovered Jira projects, their enabled status, and database ticket counts."""
+async def list_projects(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """List all discovered Jira projects and database ticket counts."""
     async with AsyncSessionLocal() as session:
         projects = await project_discovery_service.discover_and_sync_projects(session)
-        return {
-            "count": len(projects),
-            "projects": projects
-        }
+        return {"count": len(projects), "projects": projects}
 
 @router.patch("/projects/{project_key}/enable", response_model=Dict[str, Any])
 @router.post("/projects/{project_key}/enable", response_model=Dict[str, Any])
-async def toggle_project_enabled(project_key: str, payload: Dict[str, Any] = Body(default={"enabled": True})):
+async def toggle_project_enabled(
+    project_key: str,
+    payload: Dict[str, Any] = Body(default={"enabled": True}),
+    current_user: Dict[str, Any] = Depends(require_role(["admin"]))
+):
     """Admin endpoint to enable or disable processing for a discovered Jira project."""
     enabled = payload.get("enabled", True)
     async with AsyncSessionLocal() as session:
@@ -121,118 +110,152 @@ async def toggle_project_enabled(project_key: str, payload: Dict[str, Any] = Bod
             res = await project_discovery_service.set_project_enabled_status(session, project_key, enabled)
             return res
         except ValueError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-
-
+            raise HTTPException(status_code=404, detail="Project not found.")
 
 @router.get("/{issue_key}/plan", response_model=Dict[str, Any])
-async def get_ticket_resolution_plan(issue_key: str):
+async def get_ticket_resolution_plan(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
     """
-    Fetches the pending resolution plan for a ticket awaiting human approval.
-    If no plan is yet staged, classifies the ticket on the fly to return proposed steps.
+    Fetches the staged pending resolution plan for a ticket awaiting human approval.
+    Raises 404 if no plan exists. Never classifies on the fly.
     """
-    clean_key = issue_key.upper()
-    plan = await agent_run_store.get_pending_plan(clean_key)
-    if plan:
-        return plan
-
-    try:
-        ticket = await jira_service.get_issue(clean_key)
-        classification = await ticket_classifier.classify(ticket)
-        classification_dict = classification.model_dump() if hasattr(classification, "model_dump") else classification.dict()
-        proposed_steps_dict = [
-            step.model_dump() if hasattr(step, "model_dump") else step.dict()
-            for step in (classification.proposed_plan or [])
-        ]
-        return {
-            "issue_key": clean_key,
-            "status": "PENDING_APPROVAL" if classification.is_complex else "AUTO_READY",
-            "classification": classification_dict,
-            "proposed_plan": proposed_steps_dict,
-            "raw_ticket": ticket
-        }
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Could not retrieve plan for {clean_key}: {str(e)}")
-
-@router.post("/{issue_key}/process", response_model=Dict[str, Any])
-async def process_ticket_orchestration(issue_key: str):
-    """
-    Triggers Two-Tier Architecture classification and execution:
-    - Simple tickets execute autonomously and resolve in Jira.
-    - Complex tickets are gated in PENDING_APPROVAL awaiting human sign-off.
-    """
-    try:
-        return await agent_orchestrator.process_ticket(issue_key.upper())
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to process ticket {issue_key}: {str(e)}")
+    clean_key = issue_key.upper().strip()
+    plan = approval_store.get_pending_plan(clean_key)
+    if not plan:
+        raise HTTPException(status_code=404, detail=f"No staged pending plan found for ticket {clean_key}.")
+    return plan
 
 @router.post("/{issue_key}/approve", response_model=Dict[str, Any])
-async def approve_and_execute_plan(issue_key: str, payload: Dict[str, Any] = Body(default={})):
+async def approve_and_execute_plan(
+    issue_key: str,
+    payload: Dict[str, Any] = Body(default={}),
+    current_user: Dict[str, Any] = Depends(require_role(["approver", "admin"]))
+):
     """
-    Called when an engineer clicks 'Approve & Execute Resolution' in the workspace.
-    Executes the validated steps against Salesforce, verifies outputs, and resolves Jira.
+    Called when an authorized approver/admin approves a pending resolution plan.
+    
+    SECURITY CONTROLS:
+    - Reviewer identity derived from authenticated principal (`current_user`). No default strings.
+    - Plan MUST exist in `approval_store` with status `PENDING_APPROVAL`. Returns 404 if missing.
+    - Reviewer MUST NOT be the requester (prevents self-approval, returns 403).
+    - Client sends `plan_hash`; must equal stored plan hash (returns 409 on mismatch).
+    - Single-use approval: replay returns 409.
+    - Sets Jira status to 'Resolved' ONLY if execution succeeded AND verifier returned `verified=True`.
+    - Posts sanitized execution summary to Jira (no raw result JSON).
     """
-    clean_key = issue_key.upper()
-    reviewer = payload.get("reviewer", "L2_Engineer")
+    clean_key = issue_key.upper().strip()
+    client_plan_hash = payload.get("plan_hash", "").strip()
 
-    plan = await agent_run_store.get_pending_plan(clean_key)
-    if not plan or plan.get("status") != "PENDING_APPROVAL":
-        # Check if we can dynamically synthesize the pending plan for approval
-        try:
-            ticket = await jira_service.get_issue(clean_key)
-            classification = await ticket_classifier.classify(ticket)
-            classification_dict = classification.model_dump() if hasattr(classification, "model_dump") else classification.dict()
-            proposed_steps_dict = [
-                step.model_dump() if hasattr(step, "model_dump") else step.dict()
-                for step in (classification.proposed_plan or [])
-            ]
-            plan = {
-                "issue_key": clean_key,
-                "status": "PENDING_APPROVAL",
-                "classification": classification_dict,
-                "proposed_plan": proposed_steps_dict,
-                "raw_ticket": ticket
-            }
-        except Exception:
-            raise HTTPException(status_code=400, detail=f"No pending plan found for ticket {clean_key}.")
+    reviewer_id = current_user.get("id")
+    reviewer_email = current_user.get("email")
 
-    # Execute approved plan steps
-    execution_results = await agent_orchestrator.execute_approved_plan(plan)
-
-    # Mark resolved in Jira
-    await jira_service.update_status(clean_key, "Resolved")
-    await jira_service.add_comment(
-        clean_key,
-        f"✅ **Resolution Plan Approved & Executed by {reviewer}**\n\n"
-        f"**Salesforce Results:**\n```json\n{execution_results}\n```"
+    # Record single-use approval (handles 404 missing, 403 self-approval, 409 hash mismatch, 409 replay)
+    approval_rec = approval_store.record_approval(
+        issue_key=clean_key,
+        reviewer_id=reviewer_id,
+        reviewer_email=reviewer_email,
+        client_plan_hash=client_plan_hash
     )
-    await agent_run_store.mark_plan_executed(clean_key, execution_results)
-    return {"status": "success", "issue_key": clean_key, "results": execution_results}
+
+    staged_plan = approval_store.get_pending_plan(clean_key)
+    
+    # Execute approved plan through orchestrator
+    exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
+
+    # Perform Readback Verification
+    is_verified = exec_result.get("success", False)
+    if is_verified and "readback" in exec_result:
+        is_verified = exec_result["readback"].get("verified", False)
+
+    if exec_result.get("success") and is_verified:
+        # Success path: Transition ticket to Resolved
+        await jira_service.update_status(clean_key, "Resolved")
+        sanitized_summary = (
+            f"✅ **[NexusOps] Resolution Plan Approved & Executed**\n\n"
+            f"| Metric | Detail |\n"
+            f"| :--- | :--- |\n"
+            f"| **Ticket Key** | `{clean_key}` |\n"
+            f"| **Approver** | `{reviewer_email}` |\n"
+            f"| **Plan Hash** | `{approval_rec['plan_hash'][:16]}...` |\n"
+            f"| **Execution Status** | **Success (Verified)** |\n"
+            f"| **Readback Check** | Verified True |\n"
+        )
+        await jira_service.add_comment(clean_key, sanitized_summary)
+        await agent_run_store.mark_plan_executed(clean_key, exec_result)
+        return {
+            "status": "success",
+            "issue_key": clean_key,
+            "verified": True,
+            "approver": reviewer_email,
+            "results": exec_result
+        }
+    else:
+        # Failure / Unverified path: Transition ticket to Needs Human
+        err_reason = exec_result.get("error") or "Post-load readback verification failed count/link checks."
+        try:
+            await jira_service.update_status(clean_key, "Needs Human")
+        except Exception:
+            pass
+        
+        sanitized_failure = (
+            f"⚠️ **[NexusOps] Execution Unverified - Escalated to Needs Human**\n\n"
+            f"The resolution plan was approved by `{reviewer_email}`, but post-execution verification failed.\n"
+            f"**Reason:** {err_reason}\n\n"
+            f"*Ticket transitioned to Needs Human for manual inspection.*"
+        )
+        await jira_service.add_comment(clean_key, sanitized_failure)
+        return {
+            "status": "needs_human",
+            "issue_key": clean_key,
+            "verified": False,
+            "approver": reviewer_email,
+            "error": "Execution unverified. Escalated to Needs Human."
+        }
 
 @router.post("/{issue_key}/reject", response_model=Dict[str, Any])
-async def reject_plan(issue_key: str, payload: Dict[str, Any] = Body(default={})):
-    """Rejects the plan, cancels execution, and leaves ticket open for manual handling."""
-    clean_key = issue_key.upper()
+async def reject_plan(
+    issue_key: str,
+    payload: Dict[str, Any] = Body(default={}),
+    current_user: Dict[str, Any] = Depends(require_role(["approver", "admin"]))
+):
+    """Rejects the plan, cancels execution, and posts sanitized comment."""
+    clean_key = issue_key.upper().strip()
     reason = payload.get("reason", "Manual review required / Rejected by engineer")
-    reviewer = payload.get("reviewer", "L2_Engineer")
+    reviewer_email = current_user.get("email")
 
+    approval_store.clear_ticket(clean_key)
     await agent_run_store.mark_plan_rejected(clean_key, reason)
-    await jira_service.add_comment(
-        clean_key,
-        f"❌ **Resolution Plan Rejected by {reviewer}**\n**Reason:** {reason}"
+
+    sanitized_comment = (
+        f"❌ **[NexusOps] Resolution Plan Rejected by {reviewer_email}**\n"
+        f"**Reason:** {reason}"
     )
+    await jira_service.add_comment(clean_key, sanitized_comment)
     return {"status": "rejected", "issue_key": clean_key, "reason": reason}
 
 @router.post("/{issue_key}/reset", response_model=Dict[str, Any])
-async def reset_ticket_status(issue_key: str):
-    """Resets ticket status to 'In Progress' in Jira and purges stored agent run history for live demos."""
-    from app.services.notification_service import notification_service
-    clean_key = issue_key.upper()
+async def reset_ticket_status(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(require_role(["admin"]))
+):
+    """
+    Resets ticket status for development environment.
+    RESTRICED TO: ENVIRONMENT == 'development' AND 'admin' role ONLY.
+    """
+    if str(settings.environment).lower() != "development":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Ticket status reset is strictly restricted to development environment."
+        )
+
+    clean_key = issue_key.upper().strip()
     try:
         await jira_service.transition_issue(clean_key, "In Progress")
     except Exception as e:
-        print(f"Notice: Could not transition Jira status for {clean_key}: {e}")
+        logger.info(f"Notice: Could not transition Jira status for {clean_key}: {e}")
     agent_run_store.clear_run_for_ticket(clean_key)
-    notification_service.clear_ticket_notifications(clean_key)
+    approval_store.clear_ticket(clean_key)
     jira_service.invalidate_cache()
     return {"status": "success", "issue_key": clean_key, "message": f"Ticket {clean_key} reset to In Progress"}

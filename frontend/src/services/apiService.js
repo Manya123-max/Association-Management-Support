@@ -8,10 +8,27 @@ export class ApiError extends Error {
   }
 }
 
+function getAuthHeaders() {
+  const headers = {};
+  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key');
+  const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
+  if (apiKey) {
+    headers['X-API-Key'] = apiKey;
+  } else if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 async function api(path, opts = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...getAuthHeaders(),
+    ...opts.headers
+  };
   const res = await fetch(`${BACKEND_API_URL}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...opts.headers },
-    ...opts
+    ...opts,
+    headers
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -303,9 +320,11 @@ export const apiService = {
     };
   },
 
-  async approvePlan(issueKey) {
+  async approvePlan(issueKey, payload = {}) {
+    const body = typeof payload === 'string' ? { plan_hash: payload } : (payload || {});
     return await api(`/tickets/${issueKey}/approve`, {
-      method: "POST"
+      method: "POST",
+      body: JSON.stringify(body)
     });
   },
 

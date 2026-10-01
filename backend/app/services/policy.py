@@ -28,6 +28,20 @@ KNOWN_MCP_TOOLS = {
     "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license"
 }
 
+WRITE_TOOLS = {
+    "salesforce_create_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
+    "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
+    "ops_load_cycle_plan_excel", "ops_provision_user", "ops_deactivate_user", "ops_assign_permission_set",
+    "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
+    "jira_create_issue", "jira_add_comment", "jira_transition_issue"
+}
+
+PROMPT_INJECTION_KEYWORDS = [
+    "bypass_policy", "override_policy", "ignore_approval", "disable_guardrails",
+    "jira_api_token", "sf_client_secret", "jwt_secret", "anthropic_api_key",
+    "get_env_secret", "eval(", "exec("
+]
+
 from contextvars import ContextVar
 
 _execution_context: ContextVar[Dict[str, Any]] = ContextVar("execution_context", default={"actor": "agent", "env": "sandbox"})
@@ -54,7 +68,8 @@ def get_execution_context() -> Dict[str, Any]:
 class PolicyEngine:
     """
     Centralized Security & Governance Policy Evaluator.
-    Enforces deterministic safety boundaries, SFDC-SEC-POL-202, object DML guardrails, and role restrictions.
+    Enforces deterministic safety boundaries, Tier 3 deletion gating, Production write controls, 
+    Prompt Injection / Secret exfiltration rejection, and Role / Object DML restrictions.
     """
 
     @staticmethod
@@ -81,7 +96,7 @@ class PolicyEngine:
     def evaluate(tool: str, args: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         ctx = ctx or {}
         actor = ctx.get("actor", "agent")
-        env = ctx.get("env", "sandbox")
+        env = str(ctx.get("env", "sandbox")).lower()
         has_approver = bool(ctx.get("approver"))
 
         if tool not in KNOWN_MCP_TOOLS:
@@ -90,6 +105,16 @@ class PolicyEngine:
                 "decision": PolicyDecision.DENY,
                 "code": "UNKNOWN_TOOL",
                 "reason": f"Access Denied: Tool '{tool}' is not in the registered tool manifest."
+            }
+
+        # Guardrail 0: Prompt Injection, Policy Bypass & Secret Exfiltration Detection
+        args_str = str(args).lower()
+        if any(kw in args_str for kw in PROMPT_INJECTION_KEYWORDS):
+            logger.warning(f"[Policy DENY] Prompt injection or secret exfiltration attempt blocked in tool '{tool}'.")
+            return {
+                "decision": PolicyDecision.DENY,
+                "code": "PROMPT_INJECTION_OR_SECRET_ACCESS_DENIED",
+                "reason": "Security Boundary Violation: Request contains forbidden prompt injection, policy bypass instruction, or secret exfiltration attempt."
             }
 
         if tool == "jira_transition_issue" and actor != "coordinator":
@@ -118,17 +143,35 @@ class PolicyEngine:
                     "reason": f"Policy Violation: Generic bulk DML on restricted object '{args.get('object_name')}' is forbidden."
                 }
 
-        # Guardrail 2: Delete Mode & Tier 2 Approval Rule (SFDC-DEL-POL-301)
-        if tool == "salesforce_bulk_delete_records":
-            if not has_approver and not ctx.get("tier2_approved"):
-                return {
-                    "decision": PolicyDecision.REQUIRE_APPROVAL,
-                    "code": "SFDC-DEL-POL-301",
-                    "tier": 2,
-                    "reason": f"Governance Policy SFDC-DEL-POL-301: Destructive bulk deletion on '{args.get('object_name')}' requires explicit Tier 2 Human Approval."
-                }
+        # Guardrail 2: Destructive Deletion / Deactivation -> Mandatory Tier 3 Approval Rule
+        tier3_deletion_tools = {
+            "salesforce_bulk_delete_records", "ops_deactivate_user", 
+            "ops_remove_permission_set", "ops_remove_permission_set_license"
+        }
+        is_delete_op = (
+            tool in tier3_deletion_tools or 
+            any(k in tool for k in ["delete", "drop", "truncate", "deactivate"]) or
+            any(k in args_str for k in ["delete", "drop", "truncate", "deactivate_user"])
+        )
+        if is_delete_op and not has_approver:
+            return {
+                "decision": PolicyDecision.REQUIRE_APPROVAL,
+                "code": "DESTRUCTIVE_OPERATION_TIER3_APPROVAL",
+                "tier": 3,
+                "reason": f"Governance Policy SFDC-DEL-POL-301: Destructive operation '{tool}' requires explicit Tier 3 Human Approval."
+            }
 
-        # Guardrail 3: Policy SFDC-SEC-POL-202 (CLM / DocuSign Entitlements)
+        # Guardrail 3: Production Environment Write Gating
+        is_prod = env in ["production", "prod", "live"]
+        if is_prod and tool in WRITE_TOOLS and not has_approver:
+            return {
+                "decision": PolicyDecision.REQUIRE_APPROVAL,
+                "code": "PRODUCTION_WRITE_REQUIRES_APPROVAL",
+                "tier": 2,
+                "reason": f"Governance Policy: State-mutating operation '{tool}' in Production environment requires explicit Tier 2 Human Approval."
+            }
+
+        # Guardrail 4: Policy SFDC-SEC-POL-202 (CLM / DocuSign Entitlements)
         perm_set = str(args.get("permission_set_name", "") or args.get("permission_set", "")).lower()
         if perm_set:
             if any(kw in perm_set for kw in RESTRICTED_ENTITLEMENT_KEYWORDS):
@@ -139,7 +182,7 @@ class PolicyEngine:
                     "reason": f"Policy SFDC-SEC-POL-202 Violation: Permission set '{perm_set}' contains restricted CLM/DocuSign entitlement requiring Tier 2 Human Approval."
                 }
 
-        # Guardrail 4: DDL Schema Mutations
+        # Guardrail 5: DDL Schema Mutations
         if tool in ["salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record"]:
             return {
                 "decision": PolicyDecision.REQUIRE_APPROVAL,
@@ -155,3 +198,4 @@ class PolicyEngine:
         }
 
 policy_engine = PolicyEngine()
+
