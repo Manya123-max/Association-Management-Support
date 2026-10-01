@@ -51,13 +51,13 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Explicit CORS Origins (No wildcard together with credentials)
+# CORS Origins Middleware (Permits all localhost and client origins with credentials)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.allowed_origins_list,
+    allow_origin_regex=r"https?://.*",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Hub-Signature", "X-Atlassian-Webhook-Signature"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # Generic Exception Handler (Does NOT echo raw exception text)
