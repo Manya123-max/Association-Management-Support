@@ -151,18 +151,18 @@ export function ResolutionWorkspacePage() {
     }));
   }
 
-  const isResolved = 
-    activeAgentStep >= 5 || 
-    ['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase()) ||
-    liveRun?.status === 'completed' ||
-    planData?.status === 'RESOLVED';
-
   const isPendingApproval = 
-    !isResolved && (
-      planData?.status === 'PENDING_APPROVAL' || 
-      liveRun?.status === 'PENDING_APPROVAL' ||
-      liveRun?.status === 'awaiting_approval' ||
-      (planData?.classification?.is_complex && (ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval' || ticket?.requiresApproval))
+    planData?.status === 'PENDING_APPROVAL' || 
+    liveRun?.status === 'PENDING_APPROVAL' ||
+    liveRun?.status === 'awaiting_approval' ||
+    (ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval' || ticket?.requiresApproval);
+
+  const isResolved = 
+    !isPendingApproval && (
+      activeAgentStep >= 5 || 
+      liveRun?.status === 'completed' ||
+      planData?.status === 'RESOLVED' ||
+      (['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase()) && liveRun?.status !== 'awaiting_approval')
     );
 
   const handleApprovePlan = async () => {

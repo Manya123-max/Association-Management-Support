@@ -223,6 +223,7 @@ async def approve_and_execute_plan(
             f"*Ticket transitioned to Needs Human for manual inspection.*"
         )
         await jira_service.add_comment(clean_key, sanitized_failure)
+        await agent_run_store.mark_plan_rejected(clean_key, f"Execution unverified: {err_reason}")
         return {
             "status": "needs_human",
             "issue_key": clean_key,
