@@ -2,6 +2,9 @@
 .env
 *.env
 backend/.env
+!.env.example
+!*.env.example
+!backend/.env.example
 
 # Dependencies & Build Outputs
 node_modules/
