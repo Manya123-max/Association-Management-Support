@@ -1,5 +1,331 @@
 [
   {
+    "run_id": "TEST_APP",
+    "plan_id": "plan_TEST_APPROVAL_001",
+    "ticket_id": "TEST-APP-01",
+    "summary": "Critical DB Schema Migration",
+    "priority": "High",
+    "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "action": "TOOLING_DDL_FIELD",
+        "target_system": "Salesforce",
+        "risk_level": "HIGH"
+      }
+    ],
+    "classification": {
+      "complexity_reason": "High risk schema change",
+      "is_complex": true
+    },
+    "pending_plan": {
+      "issue_key": "TEST-APP-01",
+      "raw_ticket": {
+        "summary": "Critical DB Schema Migration",
+        "fields": {
+          "summary": "Critical DB Schema Migration"
+        }
+      },
+      "classification": {
+        "complexity_reason": "High risk schema change",
+        "is_complex": true
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "action": "TOOLING_DDL_FIELD",
+          "target_system": "Salesforce",
+          "risk_level": "HIGH"
+        }
+      ]
+    },
+    "tool_used": "PAUSED \u2014 High risk schema change",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Ingested TEST-APP-01",
+        "timestamp": 1789972161.035433
+      },
+      {
+        "step": "Two-Tier Classifier",
+        "status": "completed",
+        "detail": "Classified as COMPLEX: High risk schema change",
+        "timestamp": 1789972164.035433
+      },
+      {
+        "step": "Human Gatekeeper",
+        "status": "paused",
+        "detail": "Execution paused awaiting L1/L2 approval",
+        "timestamp": 1789972166.035433
+      },
+      {
+        "step": "Salesforce Execution",
+        "status": "blocked",
+        "detail": "Waiting for authorization",
+        "timestamp": null
+      }
+    ],
+    "salesforce_id": null,
+    "salesforce_url": null,
+    "error": null,
+    "started_at": 1789972161.035433,
+    "finished_at": null,
+    "duration_ms": null
+  },
+  {
+    "run_id": "9FD1D567",
+    "ticket_id": "KAN-1",
+    "summary": "Task 1",
+    "priority": "Medium",
+    "status": "completed",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Fetching Jira issue data\u2026",
+        "timestamp": 1789972163.271507
+      },
+      {
+        "step": "Claude AI Reasoner",
+        "status": "completed",
+        "detail": "Manager authorization granted",
+        "timestamp": 1789972163.2782202
+      },
+      {
+        "step": "Salesforce Specialist",
+        "status": "completed",
+        "detail": "Salesforce ID: 500XX00000013255AAA",
+        "timestamp": 1789972163.2782202
+      },
+      {
+        "step": "Jira Comment & Sync Agent",
+        "status": "completed",
+        "detail": "Jira comment posted & status resolved",
+        "timestamp": 1789972163.2782202
+      }
+    ],
+    "tool_used": "Autonomous Execution: create_case_record",
+    "salesforce_id": "500XX00000013255AAA",
+    "salesforce_url": "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/r/Case/500XX00000013255AAA/view",
+    "error": null,
+    "started_at": 1789972163.271507,
+    "finished_at": 1789972163.2782202,
+    "duration_ms": 6
+  },
+  {
+    "run_id": "KAN-13",
+    "plan_id": "plan_KAN-13",
+    "ticket_id": "KAN-13",
+    "summary": "Provision Equipment_Order__c Custom Object in Salesforce (KAN-13)",
+    "priority": "High",
+    "status": "awaiting_approval",
+    "proposed_plan": [
+      {
+        "step_number": 1,
+        "target_system": "Salesforce",
+        "action": "TOOLING_DDL_FIELD",
+        "object_name": "Equipment_Order__c",
+        "payload": {
+          "field_name": "Equipment_Order__c",
+          "type": "Text/Lookup"
+        },
+        "risk_level": "HIGH"
+      },
+      {
+        "step_number": 2,
+        "target_system": "Salesforce",
+        "action": "VALIDATE_SCHEMA",
+        "object_name": "Equipment_Order__c",
+        "payload": {
+          "field_name": "Equipment_Order__c"
+        },
+        "risk_level": "MEDIUM"
+      },
+      {
+        "step_number": 3,
+        "target_system": "Jira",
+        "action": "POST_AUDIT_LOG",
+        "object_name": "JiraIssue",
+        "payload": {
+          "issue_key": "KAN-13"
+        },
+        "risk_level": "LOW"
+      }
+    ],
+    "classification": {
+      "is_complex": true,
+      "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
+      "confidence_score": 0.98,
+      "target_objects": [
+        "Equipment_Order__c",
+        "CustomField"
+      ],
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "Equipment_Order__c",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "type": "Text/Lookup"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "Equipment_Order__c",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        },
+        {
+          "step_number": 3,
+          "target_system": "Jira",
+          "action": "POST_AUDIT_LOG",
+          "object_name": "JiraIssue",
+          "payload": {
+            "issue_key": "KAN-13"
+          },
+          "risk_level": "LOW"
+        }
+      ]
+    },
+    "pending_plan": {
+      "issue_key": "KAN-13",
+      "status": "PENDING_APPROVAL",
+      "classification": {
+        "is_complex": true,
+        "complexity_reason": "High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
+        "confidence_score": 0.98,
+        "target_objects": [
+          "Equipment_Order__c",
+          "CustomField"
+        ],
+        "proposed_plan": [
+          {
+            "step_number": 1,
+            "target_system": "Salesforce",
+            "action": "TOOLING_DDL_FIELD",
+            "object_name": "Equipment_Order__c",
+            "payload": {
+              "field_name": "Equipment_Order__c",
+              "type": "Text/Lookup"
+            },
+            "risk_level": "HIGH"
+          },
+          {
+            "step_number": 2,
+            "target_system": "Salesforce",
+            "action": "VALIDATE_SCHEMA",
+            "object_name": "Equipment_Order__c",
+            "payload": {
+              "field_name": "Equipment_Order__c"
+            },
+            "risk_level": "MEDIUM"
+          },
+          {
+            "step_number": 3,
+            "target_system": "Jira",
+            "action": "POST_AUDIT_LOG",
+            "object_name": "JiraIssue",
+            "payload": {
+              "issue_key": "KAN-13"
+            },
+            "risk_level": "LOW"
+          }
+        ]
+      },
+      "proposed_plan": [
+        {
+          "step_number": 1,
+          "target_system": "Salesforce",
+          "action": "TOOLING_DDL_FIELD",
+          "object_name": "Equipment_Order__c",
+          "payload": {
+            "field_name": "Equipment_Order__c",
+            "type": "Text/Lookup"
+          },
+          "risk_level": "HIGH"
+        },
+        {
+          "step_number": 2,
+          "target_system": "Salesforce",
+          "action": "VALIDATE_SCHEMA",
+          "object_name": "Equipment_Order__c",
+          "payload": {
+            "field_name": "Equipment_Order__c"
+          },
+          "risk_level": "MEDIUM"
+        },
+        {
+          "step_number": 3,
+          "target_system": "Jira",
+          "action": "POST_AUDIT_LOG",
+          "object_name": "JiraIssue",
+          "payload": {
+            "issue_key": "KAN-13"
+          },
+          "risk_level": "LOW"
+        }
+      ],
+      "raw_ticket": {
+        "id": "KAN-13",
+        "key": "KAN-13",
+        "fields": {
+          "summary": "Provision Equipment_Order__c Custom Object in Salesforce (KAN-13)",
+          "description": "Request to provision new Custom Object Equipment_Order__c in Salesforce for hospital hardware tracking (KAN-13).",
+          "status": {
+            "name": "Awaiting Approval"
+          },
+          "priority": {
+            "name": "High"
+          },
+          "issuetype": {
+            "name": "Task"
+          }
+        }
+      }
+    },
+    "tool_used": "PAUSED \u2014 High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
+    "steps": [
+      {
+        "step": "Ticket Ingestion Agent",
+        "status": "completed",
+        "detail": "Ingested KAN-13",
+        "timestamp": 1789971867.306608
+      },
+      {
+        "step": "Two-Tier Classifier",
+        "status": "completed",
+        "detail": "Classified as COMPLEX: High-Risk DDL Schema Mutation on Equipment_Order__c (Equipment_Order__c). Requires Tooling/Metadata API authorization.",
+        "timestamp": 1789971870.306608
+      },
+      {
+        "step": "Human Gatekeeper",
+        "status": "paused",
+        "detail": "Execution paused awaiting L1/L2 approval",
+        "timestamp": 1789971872.306608
+      },
+      {
+        "step": "Salesforce Execution",
+        "status": "blocked",
+        "detail": "Waiting for authorization",
+        "timestamp": null
+      }
+    ],
+    "salesforce_id": null,
+    "salesforce_url": null,
+    "error": null,
+    "started_at": 1789971867.306608,
+    "finished_at": null,
+    "duration_ms": null
+  },
+  {
     "run_id": "097C14F0",
     "ticket_id": "KAN-18",
     "summary": "Data Load: Ingest spreadsheet into Salesforce (KAN-18)",
