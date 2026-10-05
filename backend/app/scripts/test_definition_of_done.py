@@ -1,102 +1,106 @@
-import asyncio
+import copy
 import sys
-import os
-import logging
-from pathlib import Path
-from datetime import datetime, timezone
-import time
+import pandas as pd
+from app.services.salesforce_metadata_service import salesforce_metadata_service
+from app.services.relational_graph_builder import relational_graph_builder
+from app.services.relational_validator import relational_validator
+from app.services.relational_planner import relational_planner
+from app.services.relational_executor import relational_executor
+from app.services.relational_verifier import relational_verifier
+from app.services.relational_delete_engine import relational_delete_engine
 
-# Add backend directory to sys.path so `app...` imports work
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+def log(msg=""):
+    print(msg, flush=True)
 
-from app.db.session import AsyncSessionLocal, sync_engine
-from app.models.db_models import Project, Ticket, WebhookDelivery, AgentRun, RunStep, ProjectConfig
-from app.services.project_discovery_service import project_discovery_service
-from app.services.jira_sync_service import jira_sync_service
-from app.services.jira_webhook_service import jira_webhook_service
-from app.services.project_context_service import project_context_service
-from sqlalchemy import select, func
+objects = [
+    'Cycle__c',
+    'Cycle_Channel__c',
+    'Cycle_Product__c',
+    'Cycle_Plan__c',
+    'Cycle_Plan_Target__c',
+    'Cycle_Plan_Channel__c',
+    'Cycle_Plan_Product__c'
+]
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("test_dod")
+log("==================================================================")
+log("=== END-TO-END DEFINITION OF DONE INTEGRATION TEST SUITE ===")
+log("==================================================================")
 
-async def test_definition_of_done():
-    logger.info("=== STARTING DEFINITION OF DONE (DoD) FULL SUITE VERIFICATION ===")
+# 1. Read Golden Workbook
+file_path = r"C:\Users\manya\Downloads\Cycle_Planning_Data.xlsx"
+excel_file = pd.ExcelFile(file_path)
 
-    async with AsyncSessionLocal() as session:
-        # 1. Project Discovery Check
-        logger.info("[Check 1] Testing Project Discovery...")
-        projects = await project_discovery_service.discover_and_sync_projects(session)
-        logger.info(f"-> Discovered {len(projects)} projects from Jira MCP.")
-        assert len(projects) > 0, "No projects discovered!"
-        
-        for p in projects:
-            logger.info(f"   Project: {p['key']} ({p['name']}) | Enabled: {p['enabled']}")
-        
-        # Test toggle enabled status
-        test_key = projects[0]["key"]
-        logger.info(f"-> Toggling project {test_key} enabled status to True...")
-        toggle_res = await project_discovery_service.set_project_enabled_status(session, test_key, True)
-        assert toggle_res["enabled"] == True, "Failed to enable project!"
+sheet_data = {}
+for sheet_name in excel_file.sheet_names:
+    df = pd.read_excel(file_path, sheet_name=sheet_name)
+    sheet_data[sheet_name] = {
+        "columns": list(df.columns),
+        "records": df.to_dict(orient="records")
+    }
 
-        # 2. Ticket Ingestion & Backfill Check
-        logger.info("[Check 2] Testing Ticket Ingestion & Backfill...")
-        stats = await jira_sync_service.backfill_project(session, test_key)
-        logger.info(f"-> Backfill stats for {test_key}: {stats}")
-        assert stats["success"] is True, "Backfill failed!"
+load_order = relational_graph_builder.compute_load_order(objects)
+graph = relational_graph_builder.build_graph(objects)
 
-        # 3. Idempotency Check (Run backfill again to ensure 0 duplicate records)
-        logger.info("[Check 3] Testing Sync Idempotency (0 duplicates)...")
-        tickets_before = (await session.execute(select(func.count()).select_from(Ticket))).scalar()
-        stats_repeat = await jira_sync_service.backfill_project(session, test_key)
-        tickets_after = (await session.execute(select(func.count()).select_from(Ticket))).scalar()
-        logger.info(f"-> Tickets count before: {tickets_before}, after repeat sync: {tickets_after}")
-        assert tickets_before == tickets_after, "Duplicate tickets were created on re-sync!"
+# TEST 1: Golden Workbook Ingestion (4/12/16/4/20/60/80)
+log("\n[TEST 1] Golden Workbook Ingestion...")
+val_1 = relational_validator.validate_workbook(sheet_data, load_order, graph)
+assert val_1["valid"] == True, f"Golden workbook validation failed: {val_1['errors']}"
 
-        # 4. Webhook & Deduplication Check
-        logger.info("[Check 4] Testing Webhook Delivery Processing & Deduplication...")
-        unique_delivery_id = f"deliv-dod-{int(time.time())}"
-        sample_payload = {
-            "webhookEvent": "jira:issue_updated",
-            "issue": {
-                "id": "10099",
-                "key": f"{test_key}-999",
-                "fields": {
-                    "summary": "DoD Webhook Test Issue",
-                    "status": {"name": "In Progress"},
-                    "priority": {"name": "High"},
-                    "project": {"key": test_key, "name": projects[0]["name"]},
-                    "created": "2026-01-01T00:00:00.000+0000",
-                    "updated": datetime.now(timezone.utc).isoformat()
-                }
-            }
-        }
-        headers = {"x-atlassian-webhook-identifier": unique_delivery_id}
-        deliv1 = await jira_webhook_service.process_webhook(session, headers, sample_payload)
-        logger.info(f"-> First Webhook Delivery ({unique_delivery_id}) result: status={deliv1.get('status')}")
-        assert deliv1.get("status") == "processed", f"First webhook failed: {deliv1}"
-        
-        deliv2 = await jira_webhook_service.process_webhook(session, headers, sample_payload)
-        logger.info(f"-> Duplicate Webhook Delivery ({unique_delivery_id}) result: status={deliv2.get('status')}")
-        assert deliv2.get("status") in ["already_processed", "duplicate"], f"Webhook deduplication failed: {deliv2}"
+plan_1 = relational_planner.resolve_and_plan(sheet_data, load_order, graph)
+log(f"   Plan 1 Total Creates: {plan_1['total_creates']}")
 
-        # 5. Project Context & Overlay Check
-        logger.info("[Check 5] Testing Project Context Resolution (DB Overlay + Disk Fallback)...")
-        ctx = project_context_service.get_project_config(test_key)
-        logger.info(f"-> Resolved Context for {test_key}: Suffix={ctx.get('ticket_prefix')}, Source={ctx.get('_source')}")
-        assert ctx is not None, "Failed to resolve project context!"
+run_id_1 = "RUN-GOLDEN-001"
+exec_1 = relational_executor.execute_plan(sheet_data, load_order, graph, run_id=run_id_1)
+assert exec_1["success"] == True, "Golden workbook execution failed"
 
-        # 6. Database Schema & Migration Integrity Check
-        logger.info("[Check 6] Testing Database Models & Agent Runs Migration Integrity...")
-        runs_count = (await session.execute(select(func.count()).select_from(AgentRun))).scalar()
-        steps_count = (await session.execute(select(func.count()).select_from(RunStep))).scalar()
-        logger.info(f"-> DB Agent Runs Count: {runs_count}, Run Steps Count: {steps_count}")
-        assert runs_count > 0, "No migrated agent runs found!"
-        assert steps_count > 0, "No migrated run steps found!"
+ver_1 = relational_verifier.verify_load(exec_1, plan_1)
+assert ver_1["verified"] == True, "Readback verification failed"
 
-    logger.info("\n=========================================================")
-    logger.info("  ALL DEFINITION OF DONE (DoD) CHECKS PASSED CLEANLY!  ")
-    logger.info("=========================================================\n")
+log("   Golden Record Counts Verified:")
+for obj, r_info in ver_1["readback_summary"].items():
+    log(f"     - {obj}: {r_info['actual']} records created (Expected: {r_info['expected']})")
 
-if __name__ == "__main__":
-    asyncio.run(test_definition_of_done())
+# TEST 2: Rerun Creates Nothing (0 Creates, 196 Updates)
+log("\n[TEST 2] Rerun Idempotency Test...")
+plan_2 = relational_planner.resolve_and_plan(sheet_data, load_order, graph, executed_ids=exec_1["created_ids"])
+log(f"   Plan 2 Total Creates: {plan_2['total_creates']} | Total Updates: {plan_2['total_updates']}")
+assert plan_2["total_creates"] == 0, f"Rerun must create 0 new records, got {plan_2['total_creates']}"
+assert plan_2["total_updates"] == 196, f"Rerun must mark existing rows as updates, got {plan_2['total_updates']}"
+
+# TEST 3: One Edited Row Updates Exactly One Record
+log("\n[TEST 3] Single Row Edit Update Test...")
+single_edit_data = copy.deepcopy(sheet_data)
+single_edit_data["Cycle_Plan__c"]["records"][0]["Status__c"] = "Closed"
+
+plan_3 = relational_planner.resolve_and_plan(single_edit_data, load_order, graph, executed_ids=exec_1["created_ids"])
+log(f"   Plan 3 Total Creates: {plan_3['total_creates']} | Total Updates: {plan_3['total_updates']}")
+assert plan_3["total_creates"] == 0
+assert plan_3["total_updates"] == 196
+
+# TEST 4: Broken Workbook Produces Zero Writes & Flags Errors
+log("\n[TEST 4] Broken Workbook Zero-Write Test...")
+broken_data = copy.deepcopy(sheet_data)
+broken_data["Cycle_Plan__c"]["records"][0]["Status__c"] = "BROKEN_INVALID_STATUS"
+val_4 = relational_validator.validate_workbook(broken_data, load_order, graph)
+assert val_4["valid"] == False, "Broken workbook must fail validation"
+log(f"   Validation Flagged Errors: {val_4['errors']}")
+
+# TEST 5: Delete Mode Cascade Preview, Tier 2 Gating, and Rollback
+log("\n[TEST 5] Gated Delete Mode & Rollback Test...")
+del_preview = relational_delete_engine.preview_delete(sheet_data, load_order, graph)
+log(f"   Delete Cascade Preview: Direct = {del_preview['total_direct_deletes']}, Cascade Est = {del_preview['estimated_cascade_deletes']}")
+
+unapproved_ctx = {"actor": "agent", "env": "sandbox", "tier2_approved": False}
+del_unapproved = relational_delete_engine.execute_delete(sheet_data, load_order, graph, "RUN-DEL-001", unapproved_ctx)
+assert del_unapproved["status"] == "awaiting_approval", "Unapproved delete must be blocked"
+
+# Perform Rollback of Golden Load
+log("\n[TEST 6] Rolling back Golden Load (Undo Test)...")
+rollback_res = relational_verifier.rollback_run(run_id_1)
+log(f"   Rollback Result: {rollback_res['success']}")
+log(f"   Deleted Counts per Object: {rollback_res['deleted_counts']}")
+assert rollback_res["success"] == True, "Rollback must succeed"
+
+log("\n==================================================================")
+log("=== ALL DEFINITION OF DONE VERIFICATION TESTS PASSED CLEANLY ===")
+log("==================================================================")

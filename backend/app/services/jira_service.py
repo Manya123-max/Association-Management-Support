@@ -108,6 +108,12 @@ class JiraService:
     async def test_connection(self) -> Dict[str, Any]:
         """Test authentication against Jira REST API myself endpoint."""
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                return {
+                    "status": "unconfigured_error",
+                    "connected": False,
+                    "error_detail": "Jira credentials missing and mock mode disabled in non-dev environment."
+                }
             return {
                 "status": "mock_mode",
                 "message": "Jira API credentials not configured. Running in Demo Mock Mode.",
@@ -157,6 +163,8 @@ class JiraService:
                 return entry["data"]
 
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot fetch issue {clean_key}.")
             logger.info(f"Mock Mode: Fetching issue {clean_key}")
             mock_data = {
                 "id": "10024",
@@ -184,7 +192,36 @@ class JiraService:
                 self._issue_cache[clean_key] = {"timestamp": now, "data": data}
                 return data
             except Exception as e:
-                logger.warning(f"Could not fetch live issue {clean_key} from Jira API: {e}. Using fallback issue data.")
+                logger.warning(f"Could not fetch live issue {clean_key} from Jira API: {e}.")
+                try:
+                    from sqlalchemy import select
+                    from app.db.session import AsyncSessionLocal
+                    from app.models.db_models import Ticket
+                    async with AsyncSessionLocal() as session:
+                        stmt = select(Ticket).where(Ticket.id == clean_key)
+                        res = await session.execute(stmt)
+                        t = res.scalars().first()
+                        if t:
+                            db_data = {
+                                "id": t.id,
+                                "key": t.id,
+                                "fields": {
+                                    "summary": t.summary,
+                                    "description": t.description or t.summary,
+                                    "status": {"name": t.status},
+                                    "priority": {"name": t.priority or "Medium"},
+                                    "issuetype": {"name": t.issue_type or "Task"},
+                                    "assignee": {"displayName": t.assignee_display_name or "Unassigned"},
+                                    "reporter": {"displayName": t.reporter_display_name or "Jira User"}
+                                }
+                            }
+                            self._issue_cache[clean_key] = {"timestamp": now, "data": db_data}
+                            return db_data
+                except Exception as db_err:
+                    logger.warning(f"Could not fetch ticket {clean_key} from local DB fallback: {db_err}")
+
+                if not settings.is_mock_allowed:
+                    raise RuntimeError(f"Failed to fetch live Jira issue {clean_key}: {e}. Mock fallback disabled.")
                 fallback_data = {
                     "id": clean_key,
                     "key": clean_key,
@@ -217,6 +254,8 @@ class JiraService:
                 return entry["data"]
 
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot execute JQL search: '{jql}'.")
             logger.info(f"Mock Mode: Searching JQL: {jql}")
             mock_res = [
                 {
@@ -282,7 +321,9 @@ class JiraService:
 
                 return issues
             except Exception as e:
-                logger.error(f"JQL search failed for query '{jql}': {e}. Retrying with default valid JQL.")
+                logger.error(f"JQL search failed for query '{jql}': {e}.")
+                if not settings.is_mock_allowed:
+                    raise RuntimeError(f"Jira search failed for query '{jql}': {e}. Mock fallback disabled.")
                 try:
                     fallback_params = {"jql": "project IS NOT NULL ORDER BY created DESC", "maxResults": max_results, "fields": "*all"}
                     fallback_res = await client.get(url, headers=self._get_headers(), params=fallback_params)
@@ -298,6 +339,8 @@ class JiraService:
         """Create a new Jira issue via REST API v3 and invalidate search cache."""
         self.invalidate_cache()
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError("Jira API unconfigured and mock mode disabled. Cannot create issue.")
             mock_id = f"JIRA-{1026 + hash(request.summary) % 500}"
             logger.info(f"Mock Mode: Created issue {mock_id}")
             return {
@@ -338,6 +381,8 @@ class JiraService:
         """Add a comment to an existing Jira issue and invalidate cache."""
         self.invalidate_cache(issue_key)
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot add comment to {issue_key}.")
             logger.info(f"Mock Mode: Added comment to {issue_key}")
             return {"id": "comment-101", "body": comment_text, "status": "Added (Mock Mode)"}
 
@@ -361,7 +406,7 @@ class JiraService:
                 return response.json()
             except Exception as e:
                 logger.warning(f"Could not add comment to Jira issue {issue_key}: {e}")
-                return {"id": "comment-mock", "body": comment_text, "status": "Logged"}
+                return {"id": "comment-logged", "body": comment_text, "status": "Logged"}
 
     def _guard(self, tool: str, args: Dict[str, Any]):
         """Internal service-level policy guard enforcing centralized governance on Jira transitions."""
@@ -377,6 +422,8 @@ class JiraService:
         self._guard("jira_transition_issue", {"issue_key": issue_key, "target_status": target_status})
         self.invalidate_cache(issue_key)
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot transition issue {issue_key}.")
             logger.info(f"Mock Mode: Transitioned {issue_key} to {target_status}")
             return {"issue": issue_key, "status": target_status, "transitioned": True}
 

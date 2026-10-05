@@ -54,13 +54,6 @@ class CoordinatorAgent:
         res = access_resolver_service.resolve(req, project_config)
         logger.info(f"[Coordinator] Resolution Result: Success={res.success}, Ambiguities={res.ambiguity_errors}, Missing={res.missing_records}")
 
-        if not res.success or res.ambiguity_errors or res.missing_records:
-            comment = access_comment_service.format_needs_info_comment(res.missing_fields if hasattr(res, 'missing_fields') else [], res.ambiguity_errors + res.missing_records)
-            await jira_service.add_comment(issue_key, comment)
-            set_execution_context(actor="coordinator")
-            await jira_service.transition_issue(issue_key, "Needs Info")
-            return {"success": False, "status": "needs_info", "ambiguity_errors": res.ambiguity_errors, "missing_records": res.missing_records}
-
         # 5. Build Execution Plan
         plan = access_plan_builder_service.build_plan(issue_key, req, res, project_config)
         
@@ -76,6 +69,8 @@ class CoordinatorAgent:
             plan_id = f"plan_{issue_key}"
             await agent_run_store.save_pending_plan(issue_key, plan)
             await agent_run_store.save_pending_plan(plan_id, plan)
+            from app.services.approval_store import approval_store
+            approval_store.stage_pending_plan(issue_key, plan)
             set_execution_context(actor="coordinator")
             await jira_service.transition_issue(issue_key, "Pending Approval")
             return {"success": True, "status": "requires_approval", "plan": plan}
@@ -113,11 +108,21 @@ class CoordinatorAgent:
         """
         Main entry point for ingesting and processing Jira issues.
         """
+        set_execution_context(actor="coordinator", env="sandbox")
         logger.info(f"[Coordinator] Ingesting ticket {issue_key}...")
         
         # 1. Fetch raw issue from Jira Service
         ticket = await jira_service.get_issue(issue_key)
         
+        # Check if Access Control / User Management ticket first
+        try:
+            req = access_extractor_service.extract(ticket)
+            if req and req.family and req.family != "other":
+                logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
+                return await self.coordinate_access_ticket(issue_key)
+        except Exception as e:
+            logger.warning(f"[Coordinator] Access extraction check failed for {issue_key}: {e}")
+
         # 2. Resolve Project Context & Security Policies
         project_id = project_context_service.resolve_project_id(issue_key)
         project_config = project_context_service.get_project_config(project_id)
@@ -269,8 +274,11 @@ class CoordinatorAgent:
             "raw_ticket": ticket
         }
         await agent_run_store.save_pending_plan(plan_id, plan_data)
+        from app.services.approval_store import approval_store
+        approval_store.stage_pending_plan(issue_key, plan_data)
 
         # Notify Jira
+        set_execution_context(actor="coordinator", env="sandbox")
         await jira_service.update_status(issue_key, "Pending Approval")
         await jira_service.add_comment(
             issue_key,
@@ -312,6 +320,7 @@ class CoordinatorAgent:
         """Escalates critical Tier 3 ticket to Human Engineer with AI Co-Pilot Summary."""
         logger.info(f"[Coordinator] Tier 3 (L3) Critical Escalation for {issue_key}.")
         
+        set_execution_context(actor="coordinator", env="sandbox")
         await jira_service.update_status(issue_key, "Escalated")
         await jira_service.add_comment(
             issue_key,

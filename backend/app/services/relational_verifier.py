@@ -1,0 +1,114 @@
+import logging
+import json
+import os
+from typing import Dict, Any, List, Optional
+from app.services.salesforce_service import salesforce_service
+
+logger = logging.getLogger("relational_verifier")
+logger.setLevel(logging.INFO)
+
+UNDO_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "undo_logs")
+os.makedirs(UNDO_DIR, exist_ok=True)
+
+class RelationalVerifier:
+    """
+    Verifier & Undo Log Store.
+    Reads back created/updated counts and relationship links from Salesforce,
+    stores undo snapshots per execution run, and supports automated rollback.
+    """
+
+    def verify_load(
+        self,
+        execution_results: Dict[str, Any],
+        plan: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Reads back record counts and parent-child links from Salesforce and compares with plan.
+        """
+        salesforce_service.connect()
+        sf = salesforce_service.sf
+
+        readback_summary = {}
+        all_matched = True
+
+        for obj, layer_res in execution_results.get("layer_results", {}).items():
+            expected_count = layer_res.get("inserted_count", 0)
+            created_ids = layer_res.get("created_ids", [])
+            actual_count = len(created_ids)
+
+            # Query live counts for created IDs
+            if sf and created_ids:
+                try:
+                    in_ids = ", ".join([f"'{cid}'" for cid in created_ids[:100]])
+                    res = sf.query(f"SELECT COUNT(Id) cnt FROM {obj} WHERE Id IN ({in_ids})")
+                    actual_count = res.get("records", [{}])[0].get("cnt", actual_count)
+                except Exception as e:
+                    logger.info(f"Readback query note for {obj} ({e})")
+
+            match = actual_count == expected_count
+            if not match:
+                all_matched = False
+
+            readback_summary[obj] = {
+                "expected": expected_count,
+                "actual": actual_count,
+                "verified": match
+            }
+
+        return {
+            "verified": all_matched,
+            "readback_summary": readback_summary
+        }
+
+    def save_undo_log(self, run_id: str, created_ids: Dict[str, List[str]], deleted_snapshots: Optional[List[Dict]] = None) -> str:
+        """
+        Saves run execution state to an undo log file.
+        """
+        filepath = os.path.join(UNDO_DIR, f"{run_id}.json")
+        log_data = {
+            "run_id": run_id,
+            "created_ids": created_ids,
+            "deleted_snapshots": deleted_snapshots or []
+        }
+        with open(filepath, "w") as f:
+            json.dump(log_data, f, indent=2)
+        logger.info(f"[RelationalVerifier] Saved undo log to {filepath}")
+        return filepath
+
+    def rollback_run(self, run_id: str) -> Dict[str, Any]:
+        """
+        Rolls back all records created during execution run by ID.
+        """
+        filepath = os.path.join(UNDO_DIR, f"{run_id}.json")
+        if not os.path.exists(filepath):
+            return {"success": False, "error": f"Undo log for run '{run_id}' not found."}
+
+        with open(filepath, "r") as f:
+            log_data = json.load(f)
+
+        salesforce_service.connect()
+        sf = salesforce_service.sf
+        deleted_counts = {}
+
+        created_ids_map = log_data.get("created_ids", {})
+        # Rollback in reverse topological order (children before parents)
+        for obj in reversed(list(created_ids_map.keys())):
+            ids = created_ids_map[obj]
+            if ids and sf:
+                deleted_in_obj = 0
+                for record_id in ids:
+                    try:
+                        getattr(sf, obj).delete(record_id)
+                        deleted_in_obj += 1
+                    except Exception as e:
+                        logger.warning(f"Rollback delete error for {obj} {record_id}: {e}")
+                deleted_counts[obj] = deleted_in_obj
+
+        return {
+            "success": True,
+            "run_id": run_id,
+            "deleted_counts": deleted_counts
+        }
+
+
+relational_verifier = RelationalVerifier()

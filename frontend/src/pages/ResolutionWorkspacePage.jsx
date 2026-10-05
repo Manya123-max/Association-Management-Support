@@ -7,8 +7,9 @@ import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
   const { ticketId, id } = useParams();
-  // Get the ticket ID from URL params — no hardcoded fallback
-  const targetId = (ticketId || id || '').toUpperCase();
+  // Get the ticket ID from URL params — normalize spaces to hyphens and upper case
+  const rawId = decodeURIComponent(ticketId || id || '').trim();
+  const targetId = rawId.replace(/\s+/g, '-').toUpperCase();
   const { tickets, loading: ticketsLoading, refreshTickets } = useTickets();
 
   const [fetchedTicket, setFetchedTicket] = useState(null);
@@ -128,42 +129,86 @@ export function ResolutionWorkspacePage() {
   }
 
 
+  // Determine Pending Approval & Resolution state
+  const isPendingApproval = 
+    planData?.status === 'PENDING_APPROVAL' || 
+    liveRun?.status === 'PENDING_APPROVAL' ||
+    liveRun?.status === 'awaiting_approval' ||
+    (ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval' || ticket?.requiresApproval);
+
+  const isResolved = 
+    !isPendingApproval && (
+      activeAgentStep >= 5 || 
+      liveRun?.status === 'completed' ||
+      planData?.status === 'RESOLVED' ||
+      (['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase()) && liveRun?.status !== 'awaiting_approval')
+    );
+
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
   const titleLower = (ticket.title || "").toLowerCase();
   const summaryLower = (ticket.summary || "").toLowerCase();
   const idUpper = (ticket.id || "").toUpperCase();
+  const combinedText = `${titleLower} ${summaryLower}`;
 
-  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned || "AI Resolution Agent";
-  let step3Action = planData?.plan_summary || "Executes plan actions";
-  let step4Action = "Syncs resolution with Salesforce & Jira";
-  let workBriefTitle = `${specialistName} Work Brief`;
-  let briefBadge = "Plan Ready";
-  let briefParams = [
-    { label: "Target System", value: "Salesforce & Jira Cloud" },
-    { label: "Operational Priority", value: ticket.operationalPriority || "P2" },
-    { label: "Governance Evaluation", value: planData?.requires_approval ? "Awaiting Review" : "Policy Evaluated" }
-  ];
-
-  if (planData && planData.proposed_steps) {
-    briefParams = planData.proposed_steps.map((s, idx) => ({
-      label: `Step ${idx + 1}: ${s.tool || s.action || 'Operation'}`,
-      value: JSON.stringify(s.args || s.parameters || s.details || s)
-    }));
+  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned;
+  if (!specialistName) {
+    if (combinedText.includes("permission set") || combinedText.includes("perm set") || combinedText.includes("access") || idUpper.startsWith("NRUC")) {
+      specialistName = "Identity & Access Specialist Agent";
+    } else if (combinedText.includes("cycle") || combinedText.includes("excel") || combinedText.includes("bulk") || idUpper.startsWith("DEEP")) {
+      specialistName = "Data Loader & Case Specialist Agent";
+    } else if (combinedText.includes("custom object") || combinedText.includes("field") || combinedText.includes("relationship")) {
+      specialistName = "Schema & Admin Specialist Agent";
+    } else {
+      specialistName = "Salesforce Automation AI Reasoner";
+    }
   }
 
-  const isResolved = 
-    activeAgentStep >= 5 || 
-    ['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase()) ||
-    liveRun?.status === 'completed' ||
-    planData?.status === 'RESOLVED';
+  let step3Action = planData?.plan_summary;
+  if (!step3Action) {
+    if (planData?.operations && planData.operations.length > 0) {
+      const firstOp = planData.operations[0];
+      step3Action = `${firstOp.op}: ${firstOp.permission_set_name || firstOp.username_or_email || firstOp.target_user_id || 'Access Action'}`;
+    } else if (planData?.proposed_plan && planData.proposed_plan.length > 0) {
+      const firstStep = planData.proposed_plan[0];
+      step3Action = `${firstStep.action} ${firstStep.object_name || 'Record'}`;
+    } else {
+      step3Action = "Executes automated resolution plan";
+    }
+  }
 
-  const isPendingApproval = 
-    !isResolved && (
-      planData?.status === 'PENDING_APPROVAL' || 
-      liveRun?.status === 'PENDING_APPROVAL' ||
-      liveRun?.status === 'awaiting_approval' ||
-      (planData?.classification?.is_complex && (ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval' || ticket?.requiresApproval))
-    );
+  let step4Action = liveRun?.salesforce_id 
+    ? `Verified Salesforce ID: ${liveRun.salesforce_id}` 
+    : "Syncs resolution with Salesforce & Jira";
+  let workBriefTitle = `${specialistName} Work Brief`;
+  let briefBadge = isPendingApproval ? "Approval Gated" : isResolved ? "Resolved & Verified" : "Plan Ready";
+  
+  let briefParams = [
+    { label: "Target System", value: "Salesforce CRM & Jira Cloud" },
+    { label: "Operational Priority", value: ticket.severity || ticket.operationalPriority || "P2" },
+    { label: "Governance Evaluation", value: isPendingApproval ? "Awaiting Review" : "Policy Evaluated" }
+  ];
+
+  const stepsList = planData?.proposed_plan || planData?.operations || planData?.proposed_steps;
+  if (stepsList && stepsList.length > 0) {
+    briefParams = stepsList.map((s, idx) => {
+      const actionLabel = s.action || s.op || s.tool || `Step ${idx + 1}`;
+      let targetVal = s.object_name || s.target_system || s.username_or_email || s.email || s.permission_set_name || s.target_user_id;
+      if (!targetVal && (s.args || s.payload || s.parameters)) {
+        targetVal = JSON.stringify(s.args || s.payload || s.parameters);
+      }
+      return {
+        label: `Step ${idx + 1}: ${actionLabel}`,
+        value: typeof targetVal === 'object' ? JSON.stringify(targetVal) : String(targetVal || 'Execution Action')
+      };
+    });
+  } else if (liveRun?.tool_used || liveRun?.salesforce_id) {
+    briefParams = [
+      { label: "Tool Executed", value: liveRun.tool_used || "Salesforce DML Action" },
+      { label: "Salesforce Record ID", value: liveRun.salesforce_id || "ASSIGNMENT_COMPLETED" },
+      { label: "Salesforce URL", value: liveRun.salesforce_url || "Lightning Link Active" },
+      { label: "Status Check", value: liveRun.status === 'completed' ? "Verified True" : liveRun.status }
+    ];
+  }
 
   const handleApprovePlan = async () => {
     setIsExecuting(true);
@@ -171,7 +216,13 @@ export function ResolutionWorkspacePage() {
     setActiveAgentStep(3);
 
     try {
-      const res = await apiService.approvePlan(targetId);
+      const payload = planData?.plan_hash ? { plan_hash: planData.plan_hash } : {};
+      const res = await apiService.approvePlan(targetId, payload);
+
+      if ((res.status !== 'success' && res.status !== 'resolved' && res.status !== 'completed') || res.verified === false) {
+        throw new Error(res.error || res.message || `Approval unverified (Status: ${res.status})`);
+      }
+
       setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
       await fetchLiveRun();
       await fetchPlan();
@@ -179,8 +230,8 @@ export function ResolutionWorkspacePage() {
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
 
-      const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
-      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
+      const recordId = res?.sf_id || res?.results?.sf_id || res?.results?.results?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
+      const rawTargetUrl = res?.url || res?.results?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
       const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
       if (targetUrl) {
         apiService.openInChrome(targetUrl);
@@ -214,8 +265,9 @@ export function ResolutionWorkspacePage() {
       await apiService.resetTicket(targetId);
       setActiveAgentStep(0);
       setLiveRun(null);
+      setPlanData(null);
       setIsExecuting(false);
-      setFetchedTicket(prev => prev ? { ...prev, status: 'In Progress' } : null);
+      setFetchedTicket(prev => prev ? { ...prev, status: 'In Progress', requiresApproval: false } : null);
       await fetchLiveRun();
       await fetchPlan();
       if (refreshTickets) refreshTickets();
@@ -230,28 +282,40 @@ export function ResolutionWorkspacePage() {
   const handleExecuteAgent = async () => {
     setIsExecuting(true);
     setExecutionError(null);
-    setActiveAgentStep(3);
+    setActiveAgentStep(1);
 
     try {
-      const triggerRes = await fetch(`/api/v1/tickets/${targetId}/process`, { method: 'POST' });
-      if (!triggerRes.ok) {
-        const errBody = await triggerRes.text().catch(() => '');
-        throw new Error(`Process failed (${triggerRes.status}): ${errBody || triggerRes.statusText}`);
+      const res = await apiService.processTicket(targetId);
+      if (res.plan) {
+        setPlanData(res.plan);
       }
-      const res = await triggerRes.json();
+      if (res.execution_results) {
+        setLiveRun(prev => ({
+          ...(prev || {}),
+          status: res.status === 'resolved' ? 'completed' : res.status,
+          tool_used: res.execution_results.target_object || res.execution_results.action || 'Salesforce Automation',
+          salesforce_id: res.execution_results.user_id || res.execution_results.salesforce_result?.salesforce_id || res.execution_results.first_record_id,
+          salesforce_url: res.execution_results.salesforce_result?.url || res.execution_results.first_record_url
+        }));
+      }
       if (res.status === 'resolved' || res.status === 'success') {
         setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
+        setActiveAgentStep(5);
+      } else if (res.status === 'pending_approval' || res.status === 'requires_approval') {
+        setFetchedTicket(prev => prev ? { ...prev, status: 'Pending Approval' } : null);
+        setActiveAgentStep(3);
+      } else {
+        setActiveAgentStep(4);
       }
       await fetchLiveRun();
       await fetchPlan();
-      setActiveAgentStep(5);
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
 
-      const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket.sfdcCaseId;
-      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket.sfdcUrl;
+      const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket?.sfdcCaseId;
+      const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket?.sfdcUrl;
       const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
-      if (targetUrl) {
+      if (targetUrl && (res.status === 'resolved' || res.status === 'success')) {
         apiService.openInChrome(targetUrl);
       }
     } catch (err) {
@@ -566,18 +630,18 @@ export function ResolutionWorkspacePage() {
                     <tbody className="divide-y divide-outline-variant/10 font-medium">
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Is Active</td>
-                        <td className="px-3 py-2 font-mono">{String(planData.before.is_active)}</td>
-                        <td className="px-3 py-2 font-mono text-emerald-700 font-bold">{String(planData.expected_after.is_active)}</td>
+                        <td className="px-3 py-2 font-mono">{String(planData?.before?.is_active ?? 'False')}</td>
+                        <td className="px-3 py-2 font-mono text-emerald-700 font-bold">{String(planData?.expected_after?.is_active ?? 'True')}</td>
                       </tr>
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Profile</td>
-                        <td className="px-3 py-2 font-mono">{planData.before.profile || 'None'}</td>
-                        <td className="px-3 py-2 font-mono text-primary font-bold">{planData.expected_after.profile || 'None'}</td>
+                        <td className="px-3 py-2 font-mono">{planData?.before?.profile || 'None'}</td>
+                        <td className="px-3 py-2 font-mono text-primary font-bold">{planData?.expected_after?.profile || 'None'}</td>
                       </tr>
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Permission Sets</td>
-                        <td className="px-3 py-2 font-mono">{planData.before.permission_sets?.join(', ') || 'None'}</td>
-                        <td className="px-3 py-2 font-mono text-secondary font-bold">{planData.expected_after.permission_sets?.join(', ') || 'None'}</td>
+                        <td className="px-3 py-2 font-mono">{planData?.before?.permission_sets?.join(', ') || 'None'}</td>
+                        <td className="px-3 py-2 font-mono text-secondary font-bold">{planData?.expected_after?.permission_sets?.join(', ') || 'None'}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -699,9 +763,13 @@ export function ResolutionWorkspacePage() {
                     </ol>
                   </div>
                 </div>
-              ) : liveRun?.tool_used ? (
+              ) : (liveRun?.tool_used && liveRun?.status === 'completed') ? (
                 <span>
                   AI Reasoner selected tool: <strong className="font-mono text-secondary">{liveRun.tool_used}</strong>. Executed on Salesforce org. Created Record ID: <strong className="font-mono text-on-surface">{liveRun.salesforce_id || 'Success'}</strong>.
+                </span>
+              ) : (liveRun?.status === 'awaiting_approval' || planData?.status === 'PENDING_APPROVAL') ? (
+                <span>
+                  AI Reasoner generated plan: <strong className="font-mono text-amber-700">{planData?.plan_summary || liveRun?.tool_used || 'Awaiting Approval'}</strong>. Execution paused awaiting authorization.
                 </span>
               ) : ticket.agentReasoningText ? (
                 ticket.agentReasoningText

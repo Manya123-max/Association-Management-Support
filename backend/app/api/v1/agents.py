@@ -51,6 +51,20 @@ async def get_agent_run_by_ticket(ticket_id: str):
     if run:
         return {"found": True, **run}
 
+    from app.services.approval_store import approval_store
+    pending = approval_store.get_pending_plan(clean_id)
+    if pending:
+        return {
+            "found": True,
+            "run_id": f"plan_{clean_id}",
+            "ticket_id": clean_id,
+            "summary": pending.get("raw_ticket", {}).get("summary") or f"Ticket {clean_id}",
+            "status": "awaiting_approval",
+            "proposed_plan": pending.get("proposed_plan", []),
+            "classification": pending.get("classification", {}),
+            "tool_used": "Awaiting Human Approval"
+        }
+
     # Fallback: check if the ticket has an agent resolution comment in Jira
     try:
         jira_issue = await jira_service.get_issue(clean_id)
