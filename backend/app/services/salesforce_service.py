@@ -6,6 +6,10 @@ logger = logging.getLogger("salesforce_service")
 logger.setLevel(logging.INFO)
 
 
+class SalesforceNotConnected(RuntimeError):
+    """Raised when Salesforce API connection is unavailable and mock mode is disabled."""
+    pass
+
 class SalesforceService:
     def __init__(self):
         self.sf = None
@@ -747,6 +751,8 @@ class SalesforceService:
                 logger.warning(f"Metadata API deployment failed ({e}), falling back to mock.")
 
         # Structured Success Output
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. create_custom_object for '{clean_api_name}' failed closed.")
         mock_id = f"01IXX000000{abs(hash(clean_api_name)) % 100000:05d}OBJ"
         return {
             "success": True,
@@ -827,6 +833,8 @@ class SalesforceService:
             except Exception as e:
                 logger.info(f"Custom Field creation note: {e}")
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. create_custom_field for '{field_api}' on '{obj_api}' failed closed.")
         mock_id = f"00NXX000000{abs(hash(field_api)) % 100000:05d}FLD"
         return {
             "success": True,
@@ -928,6 +936,8 @@ class SalesforceService:
                 logger.warning(f"Could not describe object {obj_api}: {e}")
 
         # Fallback standard schemas
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. get_object_schema for '{obj_api}' failed closed.")
         standard_fields = {
             "Account": [
                 {"name": "Name", "label": "Account Name", "type": "string", "required": True},
@@ -1017,6 +1027,8 @@ class SalesforceService:
                 logger.warning(f"Could not describe relationships for {obj_api}: {e}")
 
         # Fallback relationship maps for standard/custom objects in mock/offline mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. get_sobject_relationships for '{obj_api}' failed closed.")
         relationship_defaults = {
             "Cycle_Channel__c": [
                 {"field_name": "Cycle__c", "relationship_name": "Cycle__r", "reference_to": ["Cycle__c"]}
@@ -1222,6 +1234,8 @@ class SalesforceService:
                 }
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. bulk_insert_or_upsert on '{obj_api}' failed closed.")
         for idx, rec in enumerate(records):
             mock_id = f"001XX000000{abs(hash(str(rec) + str(idx))) % 100000:05d}REC"
             success_records.append({
@@ -1319,6 +1333,8 @@ class SalesforceService:
                 return {"found": False, "error": str(e)}
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. query_user for '{username_or_email}' failed closed.")
         return {
             "found": True,
             "user": {
@@ -1404,6 +1420,8 @@ class SalesforceService:
                 return {"success": False, "error": str(e)}
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. provision_user for '{username}' failed closed.")
         mock_id = f"005NS000000{abs(hash(username)) % 100000:05d}USR"
         return {
             "success": True,
@@ -1428,6 +1446,8 @@ class SalesforceService:
             except Exception as e:
                 return {"success": False, "error": f"Deactivation failed: {str(e)}"}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. deactivate_user for '{username_or_email}' failed closed.")
         return {"success": True, "user_id": user_id, "action": "deactivated", "mock": True}
 
     def assign_permission_set(self, username_or_email: str, permission_set_name: str, request_key: str = None) -> Dict[str, Any]:
@@ -1474,6 +1494,8 @@ class SalesforceService:
                     return {"success": True, "message": "Permission set already assigned.", "permission_set": permission_set_name}
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. assign_permission_set '{permission_set_name}' failed closed.")
         mock_assign_id = f"0PaNS000000{abs(hash(permission_set_name)) % 100000:05d}PSA"
         return {"success": True, "assignment_id": mock_assign_id, "permission_set": permission_set_name, "mock": True}
 
@@ -1508,6 +1530,8 @@ class SalesforceService:
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. remove_permission_set '{permission_set_name}' failed closed.")
         return {"success": True, "status": "removed", "permission_set": permission_set_name, "mock": True}
 
     def assign_permission_set_license(self, username_or_email: str, license_developer_name: str, request_key: str = None) -> Dict[str, Any]:
@@ -1545,6 +1569,8 @@ class SalesforceService:
                     return {"success": True, "status": "already_done", "license": license_developer_name}
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. assign_permission_set_license '{license_developer_name}' failed closed.")
         return {"success": True, "status": "assigned", "license": license_developer_name, "mock": True}
 
     def remove_permission_set_license(self, username_or_email: str, license_developer_name: str, request_key: str = None) -> Dict[str, Any]:
@@ -1578,6 +1604,8 @@ class SalesforceService:
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. remove_permission_set_license '{license_developer_name}' failed closed.")
         return {"success": True, "status": "removed", "license": license_developer_name, "mock": True}
 
 salesforce_service = SalesforceService()
