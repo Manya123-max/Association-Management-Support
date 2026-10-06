@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     jwt_secret: str = Field(default="nexusops_secure_jwt_secret_key_2026", env="JWT_SECRET")
     allowed_origins: str = Field(default="http://localhost:3000,http://localhost:3001,http://localhost:5173", env="ALLOWED_ORIGINS")
     allow_mocks: bool = Field(default=False, env="ALLOW_MOCKS")
+    allow_dev_auth_fallback: bool = Field(default=False, env="ALLOW_DEV_AUTH_FALLBACK")
+    allow_unsigned_webhooks: bool = Field(default=False, env="ALLOW_UNSIGNED_WEBHOOKS")
 
     @property
     def allowed_origins_list(self) -> List[str]:

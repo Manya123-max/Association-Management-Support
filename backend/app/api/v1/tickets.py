@@ -12,7 +12,7 @@ from app.services.relational_verifier import relational_verifier
 logger = logging.getLogger("tickets_api")
 logger.setLevel(logging.INFO)
 
-router = APIRouter(prefix="/tickets", tags=["Tickets Queue"])
+router = APIRouter(prefix="/tickets", tags=["Tickets Queue"], dependencies=[Depends(get_current_user)])
 
 from sqlalchemy import select, or_
 from app.db.session import AsyncSessionLocal

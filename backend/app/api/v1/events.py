@@ -1,9 +1,10 @@
 import asyncio
 import json
 import logging
-from typing import AsyncGenerator
-from fastapi import APIRouter, Request
+from typing import AsyncGenerator, Dict, Any
+from fastapi import APIRouter, Request, Depends
 from fastapi.responses import StreamingResponse
+from app.core.auth import get_current_user
 from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.services.project_discovery_service import project_discovery_service
@@ -12,9 +13,8 @@ from app.services.jira_service import jira_service
 logger = logging.getLogger("events_router")
 logger.setLevel(logging.INFO)
 
-router = APIRouter(prefix="", tags=["Real-time Push & Sync Status"])
+router = APIRouter(prefix="", tags=["Real-time Push & Sync Status"], dependencies=[Depends(get_current_user)])
 
-# Global event subscribers queue set
 subscriber_queues = set()
 
 def broadcast_event(event_type: str, payload: dict):
@@ -37,7 +37,6 @@ async def sse_event_stream(request: Request):
 
     async def event_generator() -> AsyncGenerator[str, None]:
         try:
-            # Initial connection ping
             yield f"data: {json.dumps({'type': 'connection_established', 'status': 'connected'})}\n\n"
             while True:
                 if await request.is_disconnected():
@@ -46,7 +45,6 @@ async def sse_event_stream(request: Request):
                     data = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"data: {data}\n\n"
                 except asyncio.TimeoutError:
-                    # Keep-alive heartbeat ping every 15s
                     yield ": keep-alive heartbeat\n\n"
         finally:
             subscriber_queues.discard(queue)
