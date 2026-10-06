@@ -1,6 +1,7 @@
 import logging
 from typing import Dict, Any
 from app.services.project_context_service import project_context_service
+from app.services.salesforce_service import salesforce_service
 
 logger = logging.getLogger("app_feature_agent")
 logger.setLevel(logging.INFO)
@@ -21,6 +22,17 @@ class AppFeatureAgent:
 
         flag_name = payload.get("feature_flag", "Enable_Veeva_QMS_Integration")
         log_id = f"07L8b00000{project_id[:4]}LOG"
+        sf_url = f"{instance_url}/lightning/setup/ApexDebugLogs/home"
+
+        try:
+            if salesforce_service and salesforce_service.sf:
+                logs = salesforce_service.sf.query("SELECT Id FROM ApexLog ORDER BY StartTime DESC LIMIT 1")
+                if logs and logs.get("records"):
+                    real_log_id = logs["records"][0]["Id"]
+                    log_id = real_log_id
+                    sf_url = f"{instance_url}/lightning/r/ApexLog/{real_log_id}/view"
+        except Exception as err:
+            logger.warning(f"[AppFeatureAgent] Could not query live ApexLog: {err}")
 
         return {
             "success": True,
@@ -29,8 +41,9 @@ class AppFeatureAgent:
             "feature_flag": flag_name,
             "log_id": log_id,
             "project_id": project_id,
-            "url": f"{instance_url}/{log_id}",
+            "url": sf_url,
             "diagnostic_summary": f"Inspected Apex logs on {project_id}. Resolved feature configuration for '{flag_name}'."
         }
 
 app_feature_agent = AppFeatureAgent()
+

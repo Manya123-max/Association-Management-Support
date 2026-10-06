@@ -67,12 +67,22 @@ const PRIORITY_ORDER = {
   Lowest: 5
 };
 
-export function formatSalesforceUrl(id, rawUrl) {
-  const domain = "4cecloudlab7-dev-ed.trailblaze.my.salesforce.com";
-  if (!id && !rawUrl) return `https://${domain}/lightning/page/home`;
-
-  let cleanId = String(id || "").trim();
+export function formatSalesforceUrl(id, rawUrl, instanceUrl) {
   let cleanUrl = String(rawUrl || "").trim();
+  let cleanId = String(id || "").trim();
+
+  let domain = "";
+  if (instanceUrl && instanceUrl.startsWith("http")) {
+    try { domain = new URL(instanceUrl).hostname; } catch (e) {}
+  }
+  if (!domain && cleanUrl.startsWith("http")) {
+    try { domain = new URL(cleanUrl).hostname; } catch (e) {}
+  }
+  if (!domain) {
+    domain = "login.salesforce.com";
+  }
+
+  if (!id && !rawUrl) return `https://${domain}/lightning/page/home`;
 
   const isMock = (str) => {
     if (!str) return false;
@@ -98,6 +108,7 @@ export function formatSalesforceUrl(id, rawUrl) {
     if (cleanId.startsWith("500")) return `https://${domain}/lightning/r/Case/${cleanId}/view`;
     if (cleanId.startsWith("a0")) return `https://${domain}/lightning/r/Cycle_Plan__c/${cleanId}/view`;
     if (cleanId.startsWith("a1")) return `https://${domain}/lightning/r/Cycle_Plan_Target__c/${cleanId}/view`;
+    return `https://${domain}/lightning/r/${cleanId}/view`;
   }
 
   if (cleanUrl.startsWith("http")) {
@@ -177,13 +188,15 @@ export const apiService = {
 
 
 
-  async getTicketById(ticketId) {
+  async getTicketById(ticketId, force = false) {
     if (!ticketId) return null;
     const cleanId = String(ticketId).toUpperCase().trim();
 
-    // Check memory cache first
-    const cached = liveTicketsCache.find(t => t.id.toUpperCase() === cleanId);
-    if (cached) return cached;
+    // Check memory cache first if force is false
+    if (!force) {
+      const cached = liveTicketsCache.find(t => t.id.toUpperCase() === cleanId);
+      if (cached) return cached;
+    }
 
     // Fetch directly from backend REST endpoint
     try {
@@ -242,7 +255,13 @@ export const apiService = {
           isResolvedByClaude: isResolvedByClaude || isJiraResolved
         };
 
-        liveTicketsCache.push(ticketObj);
+        // Update memory cache
+        const idx = liveTicketsCache.findIndex(t => t.id.toUpperCase() === cleanId);
+        if (idx >= 0) {
+          liveTicketsCache[idx] = ticketObj;
+        } else {
+          liveTicketsCache.push(ticketObj);
+        }
         return ticketObj;
       }
     } catch (e) {
@@ -371,8 +390,8 @@ export const apiService = {
   },
 
   async getAgents() {
-    const perf = await api('/agents/performance').catch(() => null);
-    if (perf && perf.agents) return perf.agents;
+    const data = await api('/agents').catch(() => null);
+    if (Array.isArray(data)) return data;
     return [];
   },
 
@@ -405,5 +424,62 @@ export const apiService = {
 
   async processAutonomousQueue() {
     return await api('/agents/queue/process', { method: "POST" });
+  },
+
+  async executeIdentityTask(payload = {}) {
+    return await api('/agents/identity/execute', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async executeSchemaTask(payload = {}) {
+    return await api('/agents/schema/execute', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async executeDataOpsTask(payload = {}) {
+    return await api('/agents/data-ops/execute', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async sanitizeLogs(payload = {}) {
+    return await api('/agents/log-sanitizer/sanitize', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async renewInfraCert(payload = {}) {
+    return await api('/agents/infra-cert/renew', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async createSalesforceVisit(payload = {}) {
+    return await api('/salesforce/create-visit', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async createSalesforceRecord(payload = {}) {
+    return await api('/salesforce/records', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async openUrlInBrowser(url, browser = 'edge') {
+    return await api('/salesforce/open-url', {
+      method: "POST",
+      body: JSON.stringify({ url, browser })
+    });
   }
 };
+

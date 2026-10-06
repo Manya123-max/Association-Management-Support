@@ -220,6 +220,19 @@ class JiraSyncService:
             if not latest_cursor or parsed["jira_updated_at"] > latest_cursor:
                 latest_cursor = parsed["jira_updated_at"]
 
+        # Reconcile: Purge deleted tickets from PostgreSQL database if not found in live Jira response
+        live_ticket_ids = {raw_issue.get("key", "").upper() for raw_issue in issues if raw_issue.get("key")}
+        db_tickets_stmt = select(Ticket.id).where(Ticket.jira_project_key == key)
+        db_res = await session.execute(db_tickets_stmt)
+        db_ticket_ids = set(db_res.scalars().all())
+        
+        stale_ids = db_ticket_ids - live_ticket_ids
+        if stale_ids:
+            logger.info(f"[Sync Reconciliation] Purging {len(stale_ids)} deleted tickets from DB for project '{key}': {stale_ids}")
+            await session.execute(delete(TicketEvent).where(TicketEvent.ticket_id.in_(stale_ids)))
+            await session.execute(delete(Attachment).where(Attachment.ticket_id.in_(stale_ids)))
+            await session.execute(delete(Ticket).where(Ticket.id.in_(stale_ids)))
+
         # Update sync_state cursor
         sync_st.last_sync_status = "success"
         sync_st.last_sync_error = None
@@ -307,6 +320,21 @@ class JiraSyncService:
 
             if parsed["jira_updated_at"] > latest_cursor:
                 latest_cursor = parsed["jira_updated_at"]
+
+        # Reconcile all live tickets for the project to purge deleted issues
+        all_live_issues = await jira_service.search_issues(jql=f"project = '{key}'", max_results=100, force_refresh=True)
+        live_keys = {i.get("key", "").upper() for i in all_live_issues if i.get("key")}
+        
+        db_tickets_stmt = select(Ticket.id).where(Ticket.jira_project_key == key)
+        db_res = await session.execute(db_tickets_stmt)
+        db_keys = set(db_res.scalars().all())
+        
+        stale_keys = db_keys - live_keys
+        if stale_keys:
+            logger.info(f"[Sync Reconciliation] Purging {len(stale_keys)} tickets deleted from Jira: {stale_keys}")
+            await session.execute(delete(TicketEvent).where(TicketEvent.ticket_id.in_(stale_keys)))
+            await session.execute(delete(Attachment).where(Attachment.ticket_id.in_(stale_keys)))
+            await session.execute(delete(Ticket).where(Ticket.id.in_(stale_keys)))
 
         # Update sync_state
         sync_st.last_sync_status = "success"

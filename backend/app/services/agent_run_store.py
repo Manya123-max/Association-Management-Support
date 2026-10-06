@@ -555,7 +555,9 @@ async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
             r["status"] = "completed"
             r["tool_used"] = f"Approved & Executed: {execution_results.get('action', 'Plan Execution')}"
             r["salesforce_id"] = sf_id
-            r["salesforce_url"] = sf_url or (f"https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/r/Case/{sf_id}/view" if sf_id else None)
+            from app.services.salesforce_service import salesforce_service
+            base_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
+            r["salesforce_url"] = sf_url or (f"{base_url}/lightning/r/Case/{sf_id}/view" if sf_id else None)
             r["finished_at"] = now
             if r.get("started_at"):
                 r["duration_ms"] = int((now - r["started_at"]) * 1000)
@@ -615,7 +617,8 @@ class AgentRunStoreFacade:
     def register_reconstructed_run(self, *args, **kwargs): return register_reconstructed_run(*args, **kwargs)
     def clear_run_for_ticket(self, *args, **kwargs): return clear_run_for_ticket(*args, **kwargs)
     def clear_all_runs(self, *args, **kwargs): return clear_all_runs(*args, **kwargs)
-    def get_performance_statistics(self, *args, **kwargs): return get_performance_statistics(*args, **kwargs)
+    def get_pending_plan_sync(self, issue_key: str):
+        return get_pending_plan_sync(issue_key)
     async def save_pending_plan(self, plan_id: str, plan_data: Dict[str, Any]):
         return await save_pending_plan(plan_id, plan_data)
     async def get_pending_plan(self, issue_key: str):
@@ -624,6 +627,10 @@ class AgentRunStoreFacade:
         return await mark_plan_executed(issue_key, execution_results)
     async def mark_plan_rejected(self, issue_key: str, reason: str):
         return await mark_plan_rejected(issue_key, reason)
+
+def get_pending_plan_sync(issue_key: str) -> Optional[Dict[str, Any]]:
+    clean_key = issue_key.upper().strip()
+    return _pending_plans.get(clean_key)
 
 agent_run_store = AgentRunStoreFacade()
 

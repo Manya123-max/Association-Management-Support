@@ -33,6 +33,7 @@ class ProjectDiscoveryService:
         db_projects = {p.jira_project_key: p for p in res.scalars().all()}
         
         updated_projects = []
+        live_keys = set()
 
         for jp in live_jira_projects:
             key = (jp.get("jira_project_key") or jp.get("key") or "").upper().strip()
@@ -42,6 +43,8 @@ class ProjectDiscoveryService:
 
             if not key:
                 continue
+
+            live_keys.add(key)
 
             if key in db_projects:
                 # Update existing record metadata
@@ -73,6 +76,26 @@ class ProjectDiscoveryService:
                     total_tickets_synced=0
                 )
                 session.add(sync_st)
+
+        # Purge legacy/mock project records that do not exist in live Jira
+        if live_jira_projects:
+            mock_legacy_keys = {"TEST", "IDEMP", "ALPHA", "BETA", "GAMMA"}
+            for key, db_p in list(db_projects.items()):
+                if key in mock_legacy_keys or key not in live_keys:
+                    logger.info(f"Purging legacy/mock project '{key}' not found in live Jira...")
+                    from sqlalchemy import delete
+                    from app.models.db_models import TicketEvent, Attachment
+                    await session.execute(delete(TicketEvent).where(TicketEvent.ticket_id.in_(
+                        select(Ticket.id).where(Ticket.jira_project_key == key)
+                    )))
+                    await session.execute(delete(Attachment).where(Attachment.ticket_id.in_(
+                        select(Ticket.id).where(Ticket.jira_project_key == key)
+                    )))
+                    await session.execute(delete(Ticket).where(Ticket.jira_project_key == key))
+                    await session.execute(delete(SyncState).where(SyncState.jira_project_key == key))
+                    await session.execute(delete(ProjectConfig).where(ProjectConfig.jira_project_key == key))
+                    await session.execute(delete(Project).where(Project.jira_project_key == key))
+                    db_projects.pop(key, None)
 
         # Check if local folder project config exists for any project and sync overlay
         for key, p_obj in db_projects.items():

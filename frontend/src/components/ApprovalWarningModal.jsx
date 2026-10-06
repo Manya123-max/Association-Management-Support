@@ -9,13 +9,28 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
 
   if (!isOpen || !planData) return null;
 
-  const issueKey = planData.issue_key || ticket?.id || 'TICKET';
-  const projectId = planData.project_id || 'Project_Alpha';
+  const issueKey = planData.issue_key || planData.ticket_key || ticket?.id || 'TICKET';
+  const projectId = planData.project_id || (issueKey.includes('-') ? issueKey.split('-')[0] : 'KAN');
   const classification = planData.classification || {};
   const secEval = classification.security_eval || {};
   const effortEval = classification.agent_effort_eval || {};
-  const warningNotes = planData.security_warning || secEval.security_warning_notes || 'Human permission required before Salesforce execution.';
-  const proposedSteps = planData.proposed_plan || [];
+  
+  const approvalReasons = planData.approval_reasons || (planData.security_warning ? [planData.security_warning] : ['Human permission required before Salesforce execution.']);
+  const warningNotes = approvalReasons.join(' | ');
+
+  const rawSteps = (planData.operations && planData.operations.length > 0) 
+    ? planData.operations 
+    : (planData.proposed_plan && planData.proposed_plan.length > 0)
+    ? planData.proposed_plan
+    : (planData.proposed_steps || []);
+
+  const stepsList = rawSteps.map((s, idx) => ({
+    step_number: s.step_number || idx + 1,
+    target_system: s.target_system || 'Salesforce CRM',
+    action: s.action || s.op || s.tool || 'EXECUTE_MUTATION',
+    object_name: s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id || 'User / Record',
+    risk_level: s.risk_level || (planData.tier === 3 ? 'CRITICAL' : planData.tier === 2 ? 'HIGH' : 'MEDIUM')
+  }));
 
   const handleGrantPermission = async () => {
     setIsExecuting(true);
@@ -96,7 +111,7 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
               <span className="text-xs text-blue-800 font-bold uppercase tracking-wider">Agent Technical Effort</span>
               <div className="flex items-baseline gap-2">
                 <span className="text-2xl font-black text-blue-700">{effortEval.agent_effort_score || 5}/10</span>
-                <span className="text-xs text-blue-900 font-extrabold">({proposedSteps.length} Steps)</span>
+                <span className="text-xs text-blue-900 font-extrabold">({stepsList.length} Steps)</span>
               </div>
             </div>
           </div>
@@ -121,7 +136,7 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline/10 text-on-surface">
-                  {proposedSteps.map((step, idx) => (
+                  {stepsList.map((step, idx) => (
                     <tr key={idx} className="hover:bg-surface-variant/20 transition-colors">
                       <td className="py-2.5 px-3 font-mono font-bold text-secondary">{step.step_number || idx + 1}</td>
                       <td className="py-2.5 px-3 font-mono text-on-surface-variant">{step.target_system || 'Salesforce'}</td>

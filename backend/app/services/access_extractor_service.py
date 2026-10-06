@@ -39,6 +39,12 @@ class AccessExtractorService:
         role = extract_pattern(r"(?:role|user role):\s*([A-Za-z0-9\-\s_]+)", clean_text)
         env_match = extract_pattern(r"(?:environment|org|edition):\s*([A-Za-z0-9\-\s_]+)", clean_text)
 
+        if profile:
+            profile = profile.split('\n')[0].split('\r')[0].strip()
+        if role:
+            role = role.split('\n')[0].split('\r')[0].strip()
+
+
         if not first_name and not last_name and full_name:
             parts = full_name.strip().split()
             if len(parts) >= 2:

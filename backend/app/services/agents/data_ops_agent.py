@@ -19,39 +19,35 @@ class DataOpsAgent:
         project_config = project_context_service.get_project_config(project_id)
         instance_url = project_config['salesforce_org']['instance_url']
 
-        is_cycle_plan = "cycle" in object_name.lower() or "target" in object_name.lower() or "excel" in str(payload).lower()
+        is_data_load = (
+            task_action in ["PARSE_EXCEL_SHEET", "PARSE_EXCEL", "BULK_LOAD", "DATA_LOAD", "BULK_INSERT", "BATCH_CREATE", "PARSE_SPREADSHEET"]
+            or "cycle" in object_name.lower()
+            or "target" in object_name.lower()
+            or "excel" in str(payload).lower()
+            or "sheet" in str(payload).lower()
+        )
 
-        if is_cycle_plan or "Cycle_Plan" in object_name:
-            target_object = "Cycle_Plan__c"
-            issue_key = payload.get("issue_key") or payload.get("ticket_id") or "DEEP-2"
+        if is_data_load:
+            clean_obj = object_name.split(",")[0].strip() if (object_name and "," in object_name) else (object_name or "Cycle_Plan__c")
+            if clean_obj in ["CustomField", "PermissionSet", "JiraIssue", "Case"] and ("cycle" in str(payload).lower() or "plan" in str(payload).lower()):
+                clean_obj = "Cycle_Plan__c"
+            
+            issue_key = payload.get("issue_key") or payload.get("ticket_id") or payload.get("key") or "TICKET"
             from app.services.agents.data_loader_agent import data_loader_agent
-            loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object=target_object)
-            rec_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
-            sf_url = loader_res.get("first_record_url") or f"{instance_url}/lightning/r/{target_object}/{rec_id}/view"
+            loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object=clean_obj)
+            rec_id = loader_res.get("first_record_id")
+            sf_url = loader_res.get("first_record_url") or (f"{instance_url}/lightning/r/{clean_obj}/{rec_id}/view" if rec_id else f"{instance_url}/lightning/o/{clean_obj}/list")
 
             return {
                 "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
                 "agent_name": "DataOpsAgent",
                 "action": task_action,
-                "object_name": target_object,
+                "object_name": clean_obj,
                 "sf_id": rec_id,
                 "url": sf_url,
                 "project_id": project_id,
                 "loader_result": loader_res,
-                "message": f"Successfully parsed attached Excel sheet and ingested {loader_res.get('inserted_count', 0)} {target_object} records into Salesforce org."
-            }
-
-        if task_action == "BULK_INSERT":
-            batch_id = f"7508b00000{project_id[:4]}BLK"
-            return {
-                "success": True,
-                "agent_name": "DataOpsAgent",
-                "action": "BULK_INSERT",
-                "object_name": object_name,
-                "batch_id": batch_id,
-                "records_processed": 42,
-                "project_id": project_id,
-                "message": f"Successfully loaded 42 {object_name} records into org {project_id} via Bulk API."
+                "message": f"Successfully parsed attached Excel sheet and ingested {loader_res.get('inserted_count', 0)} {clean_obj} records into Salesforce org."
             }
 
         prefix = "001" if object_name == "Account" else ("003" if object_name == "Contact" else ("00Q" if object_name == "Lead" else ("a04" if "Cycle" in object_name or object_name.endswith("__c") else "500")))

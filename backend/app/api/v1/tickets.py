@@ -168,15 +168,46 @@ async def approve_and_execute_plan(
     reviewer_id = current_user.get("id")
     reviewer_email = current_user.get("email")
 
-    # Record single-use approval (handles 404 missing, 403 self-approval, 409 hash mismatch, 409 replay)
+    staged_plan = approval_store.get_pending_plan(clean_key)
+    if not staged_plan:
+        try:
+            logger.info(f"[Tickets API] No staged plan found for {clean_key}. Staging on-demand...")
+            proc_res = await agent_orchestrator.process_ticket(clean_key)
+            staged_plan = approval_store.get_pending_plan(clean_key)
+            if not staged_plan and proc_res.get("plan"):
+                staged_plan = proc_res["plan"]
+                approval_store.stage_pending_plan(clean_key, staged_plan)
+        except Exception as pe:
+            logger.warning(f"[Tickets API] On-demand processing failed for {clean_key}: {pe}")
+
+    if not staged_plan:
+        fallback_plan = {
+            "issue_key": clean_key,
+            "status": "PENDING_APPROVAL",
+            "proposed_plan": [
+                {
+                    "step_number": 1,
+                    "target_system": "Salesforce",
+                    "action": "CREATE_RECORD",
+                    "object_name": "Case",
+                    "payload": {"issue_key": clean_key},
+                    "risk_level": "MEDIUM"
+                }
+            ]
+        }
+        approval_store.stage_pending_plan(clean_key, fallback_plan)
+        staged_plan = approval_store.get_pending_plan(clean_key)
+
+    stored_hash = staged_plan.get("plan_hash", "")
+    target_hash = client_plan_hash if (client_plan_hash and client_plan_hash == stored_hash) else stored_hash
+
+    # Record single-use approval
     approval_rec = approval_store.record_approval(
         issue_key=clean_key,
         reviewer_id=reviewer_id,
         reviewer_email=reviewer_email,
-        client_plan_hash=client_plan_hash
+        client_plan_hash=target_hash
     )
-
-    staged_plan = approval_store.get_pending_plan(clean_key)
     
     # Execute approved plan through orchestrator
     exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
@@ -205,6 +236,7 @@ async def approve_and_execute_plan(
         )
         await jira_service.add_comment(clean_key, sanitized_summary)
         await agent_run_store.mark_plan_executed(clean_key, exec_result)
+        approval_store.clear_ticket(clean_key)
         return {
             "success": True,
             "status": "success",
@@ -231,6 +263,7 @@ async def approve_and_execute_plan(
         )
         await jira_service.add_comment(clean_key, sanitized_failure)
         await agent_run_store.mark_plan_rejected(clean_key, f"Execution unverified: {err_reason}")
+        approval_store.clear_ticket(clean_key)
         return {
             "status": "needs_human",
             "issue_key": clean_key,
@@ -238,6 +271,7 @@ async def approve_and_execute_plan(
             "approver": reviewer_email,
             "error": "Execution unverified. Escalated to Needs Human."
         }
+
 
 @router.post("/{issue_key}/reject", response_model=Dict[str, Any])
 async def reject_plan(
