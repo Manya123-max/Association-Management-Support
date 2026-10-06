@@ -27,7 +27,7 @@ export function Sidebar() {
   const activeTicketIdFromUrl = location.pathname.startsWith('/tickets/') && location.pathname.split('/')[2] 
     ? location.pathname.split('/')[2].toUpperCase() 
     : null;
-  const activeTicketId = activeTicketIdFromUrl || (tickets && tickets.length > 0 ? tickets[0].id : 'KAN-5');
+  const activeTicketId = activeTicketIdFromUrl || (tickets && tickets.length > 0 ? tickets[0].id : null);
 
   const hasPendingApprovals = tickets && tickets.some(t => t.requiresApproval || t.status === 'Awaiting Approval');
   const pendingCount = tickets ? tickets.filter(t => t.requiresApproval || t.status === 'Awaiting Approval').length : 0;
@@ -46,6 +46,8 @@ export function Sidebar() {
       badgeType: "alert",
       showRedDot: hasAlerts
     },
+    { to: "/history", label: "Audit History", icon: "history" },
+    { to: "/profile", label: "Governance & Role", icon: "admin_panel_settings" },
     { to: "/raise-incident", label: "Raise Incident", icon: "add_alert" },
   ];
 

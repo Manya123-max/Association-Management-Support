@@ -10,7 +10,7 @@ export class ApiError extends Error {
 
 function getAuthHeaders() {
   const headers = {};
-  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key') || 'nexus_admin_key_2026';
+  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key');
   const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -71,59 +71,16 @@ export function formatSalesforceUrl(id, rawUrl, instanceUrl) {
   let cleanUrl = String(rawUrl || "").trim();
   let cleanId = String(id || "").trim();
 
-  let domain = "";
-  if (instanceUrl && instanceUrl.startsWith("http")) {
-    try { domain = new URL(instanceUrl).hostname; } catch (e) {}
-  }
-  if (!domain && cleanUrl.startsWith("http")) {
-    try { domain = new URL(cleanUrl).hostname; } catch (e) {}
-  }
-  if (!domain) {
-    domain = "login.salesforce.com";
-  }
-
-  if (!id && !rawUrl) return `https://${domain}/lightning/page/home`;
-
-  const isMock = (str) => {
-    if (!str) return false;
-    const upper = str.toUpperCase();
-    return (
-      upper.includes("XX") ||
-      upper.includes("MOCK") ||
-      upper.includes("DEMO") ||
-      upper.includes("REC") ||
-      upper.includes("000000") ||
-      upper.includes("TMP")
-    );
-  };
-
-  if (cleanUrl.startsWith("http") && !isMock(cleanUrl)) {
+  if (cleanUrl && cleanUrl.startsWith("http")) {
     return cleanUrl;
   }
 
-  if (cleanId && !isMock(cleanId) && (cleanId.length === 15 || cleanId.length === 18)) {
-    if (cleanId.startsWith("00Q")) return `https://${domain}/lightning/r/Lead/${cleanId}/view`;
-    if (cleanId.startsWith("001")) return `https://${domain}/lightning/r/Account/${cleanId}/view`;
-    if (cleanId.startsWith("003")) return `https://${domain}/lightning/r/Contact/${cleanId}/view`;
-    if (cleanId.startsWith("500")) return `https://${domain}/lightning/r/Case/${cleanId}/view`;
-    if (cleanId.startsWith("a0")) return `https://${domain}/lightning/r/Cycle_Plan__c/${cleanId}/view`;
-    if (cleanId.startsWith("a1")) return `https://${domain}/lightning/r/Cycle_Plan_Target__c/${cleanId}/view`;
-    return `https://${domain}/lightning/r/${cleanId}/view`;
+  if (instanceUrl && cleanId) {
+    const host = instanceUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    return `https://${host}/lightning/r/${cleanId}/view`;
   }
 
-  if (cleanUrl.startsWith("http")) {
-    const match = cleanUrl.match(/\/lightning\/[ro]\/([a-zA-Z0-9_]+)\//);
-    if (match && match[1]) {
-      return `https://${domain}/lightning/o/${match[1]}/home`;
-    }
-  }
-
-  if (cleanId.startsWith("500")) return `https://${domain}/lightning/o/Case/home`;
-  if (cleanId.startsWith("001")) return `https://${domain}/lightning/o/Account/home`;
-  if (cleanId.startsWith("00Q")) return `https://${domain}/lightning/o/Lead/home`;
-  if (cleanId.startsWith("a0")) return `https://${domain}/lightning/o/Cycle_Plan__c/home`;
-
-  return `https://${domain}/lightning/page/home`;
+  return cleanUrl || "";
 }
 
 export const apiService = {
@@ -163,7 +120,7 @@ export const apiService = {
   async getTickets(filters = {}) {
     const isForce = filters.force || filters.forceRefresh;
     const projKey = filters.projectKey || filters.project || '';
-    
+
     const params = new URLSearchParams();
     if (projKey && projKey !== 'ALL') params.append('project_key', projKey);
     if (filters.status && filters.status !== 'ALL') params.append('status', filters.status);
@@ -185,8 +142,6 @@ export const apiService = {
     liveTicketsCache = [];
     return [];
   },
-
-
 
   async getTicketById(ticketId, force = false) {
     if (!ticketId) return null;
@@ -230,13 +185,30 @@ export const apiService = {
           }
         });
 
-        const realSfUrl = sfdcCaseId ? formatSalesforceUrl(sfdcCaseId, sfdcUrl) : "";
+        const realSfUrl = sfdcUrl || (sfdcCaseId ? formatSalesforceUrl(sfdcCaseId, sfdcUrl) : "");
 
         const ticketObj = {
           id: data.key,
-          jiraUrl: `https://forcecloudlabs-team.atlassian.net/browse/${data.key}`,
+          jiraUrl: data.jira_url || data.self || `/browse/${data.key}`,
           title: summary,
-          projectKey: (data.key.split('-')[0] || 'KAN').toUpperCase(),
+          projectKey: (data.key.split('-')[0] || '').toUpperCase(),
+          projectName: fields.project?.name || data.key.split('-')[0],
+          severity: fields.priority?.name || "Medium",
+          operationalPriority: "P2",
+          requiresApproval: rawStatusLower === 'awaiting approval' || rawStatusLower === 'pending approval',
+          status: isJiraResolved ? "Resolved" : rawStatus,
+          assignee: fields.assignee?.displayName || "Unassigned",
+          reporter: fields.reporter?.displayName || "Jira User",
+          agentAssigned: "AI Reasoner",
+          source: "Jira Support Sync",
+          sfdcCaseId: sfdcCaseId,
+          sfdcUrl: realSfUrl,
+          createdAt: fields.created ? new Date(fields.created).toLocaleString() : "Recently",
+          updatedAt: fields.updated ? new Date(fields.updated).toLocaleString() : "Just now",
+          tags: ["Support-Ticket"],
+          summary: extractDescriptionText(fields.description) || summary,
+          isResolvedByClaude: isResolvedByClaude || isJiraResolved
+        };
           projectName: fields.project?.name || data.key.split('-')[0],
           severity: fields.priority?.name || "Medium",
           operationalPriority: "P2",
@@ -475,11 +447,10 @@ export const apiService = {
     });
   },
 
-  async openUrlInBrowser(url, browser = 'edge') {
-    return await api('/salesforce/open-url', {
-      method: "POST",
-      body: JSON.stringify({ url, browser })
-    });
+  openUrlInBrowser(url) {
+    if (url) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
   }
 };
 
