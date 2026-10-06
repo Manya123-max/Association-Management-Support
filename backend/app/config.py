@@ -11,9 +11,11 @@ class Settings(BaseSettings):
     jira_webhook_secret: str = Field(default="", env="JIRA_WEBHOOK_SECRET")
     jira_rovo_mcp_url: str = Field(default="https://mcp.atlassian.com/v1", env="JIRA_ROVO_MCP_URL")
     
-    # Anthropic Claude SDK
+    # Anthropic Claude SDK & Unified Model Configuration
     anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
     anthropic_model: str = Field(default="claude-sonnet-4-5-20250929", env="ANTHROPIC_MODEL")
+    model_agent: str = Field(default="claude-sonnet-4-5-20250929", env="MODEL_AGENT")
+    model_fast: str = Field(default="claude-haiku-4-5-20251001", env="MODEL_FAST")
 
     # Salesforce Connection
     sf_username: str = Field(default="", env="SF_USERNAME")
@@ -26,11 +28,29 @@ class Settings(BaseSettings):
     backend_host: str = Field(default="0.0.0.0", env="BACKEND_HOST")
     backend_port: int = Field(default=8000, env="BACKEND_PORT")
     environment: str = Field(default="development", env="ENVIRONMENT")
-    jwt_secret: str = Field(default="nexusops_secure_jwt_secret_key_2026", env="JWT_SECRET")
+    jwt_secret: str = Field(default="", env="JWT_SECRET")
     allowed_origins: str = Field(default="http://localhost:3000,http://localhost:3001,http://localhost:5173", env="ALLOWED_ORIGINS")
     allow_mocks: bool = Field(default=False, env="ALLOW_MOCKS")
     allow_dev_auth_fallback: bool = Field(default=False, env="ALLOW_DEV_AUTH_FALLBACK")
     allow_unsigned_webhooks: bool = Field(default=False, env="ALLOW_UNSIGNED_WEBHOOKS")
+
+    def validate_secrets(self) -> None:
+        """
+        Validates mandatory security secrets at application startup.
+        Fails startup if mandatory secrets are missing or equal known default insecure values in production.
+        """
+        known_insecure_defaults = [
+            "nexusops_secure_jwt_secret_key_2026",
+            "nexusops_jira_webhook_secret_2026",
+            "cms_password",
+            "cms_redis_password"
+        ]
+
+        if str(self.environment).lower() == "production":
+            if not self.jwt_secret or self.jwt_secret in known_insecure_defaults:
+                raise ValueError("SECURITY BLOCKER: JWT_SECRET must be set to a custom secure secret in production.")
+            if not self.jira_webhook_secret or self.jira_webhook_secret in known_insecure_defaults:
+                raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET must be configured in production.")
 
     @property
     def allowed_origins_list(self) -> List[str]:
@@ -40,9 +60,12 @@ class Settings(BaseSettings):
     def is_mock_allowed(self) -> bool:
         return str(self.environment).lower() == "development" and self.allow_mocks
 
-    class Config:
-        env_file = (os.path.join(os.path.dirname(__file__), "../.env"), ".env")
-        env_file_encoding = "utf-8"
-        extra = "ignore"
+    model_config = {
+        "env_file": (os.path.join(os.path.dirname(__file__), "../.env"), ".env"),
+        "env_file_encoding": "utf-8",
+        "extra": "ignore",
+        "protected_namespaces": ("settings_",)
+    }
 
 settings = Settings()
+settings.validate_secrets()

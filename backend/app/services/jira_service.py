@@ -337,6 +337,7 @@ class JiraService:
 
     async def create_issue(self, request: JiraIssueCreateRequest) -> Dict[str, Any]:
         """Create a new Jira issue via REST API v3 and invalidate search cache."""
+        self._guard("jira_create_issue", {"summary": getattr(request, "summary", ""), "project_key": getattr(request, "project_key", "")})
         self.invalidate_cache()
         if not self.is_configured():
             if not settings.is_mock_allowed:
@@ -386,7 +387,7 @@ class JiraService:
                 "priority": {"name": target_priority}
             }
         }
-        
+
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 response = await client.post(url, headers=self._get_headers(), json=payload)
@@ -403,6 +404,7 @@ class JiraService:
 
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""
+        self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})
         self.invalidate_cache(issue_key)
         if not self.is_configured():
             if not settings.is_mock_allowed:

@@ -342,6 +342,7 @@ class SalesforceService:
         Create a Case record in Salesforce with Post-Write Verification.
         Supports both dict input create_case({"Subject": ...}) and keyword arguments.
         """
+        self._guard("salesforce_create_case", {"subject": subject, "description": description, "priority": priority, "email": email})
         if isinstance(subject, dict):
             payload = dict(subject)
             subj_str = payload.get("Subject", "Case from Jira")
@@ -397,15 +398,15 @@ class SalesforceService:
         # Mock Mode
         if not settings.is_mock_allowed:
             raise RuntimeError("Salesforce API connection unavailable and mock mode disabled. Case creation failed closed.")
-        mock_id = f"500XX000000{abs(hash(subject)) % 100000:05d}AAA"
+        mock_id = f"500XX000000{abs(hash(str(subject))) % 100000:05d}AAA"
         return {
             "success": True,
             "salesforce_id": mock_id,
             "url": f"{self.base_lightning_url}/lightning/r/Case/{mock_id}/view",
             "payload": {
-                "Subject": subject,
+                "Subject": subj_str,
                 "Description": description,
-                "Priority": valid_priority,
+                "Priority": payload.get("Priority", "Medium"),
                 "Origin": "Jira AI Agent",
                 "Status": "New",
                 "SuppliedEmail": email or "customer@forcecloud.com"
@@ -427,6 +428,7 @@ class SalesforceService:
         Creates a Healthcare Drug Product Demo Visit record in Salesforce.
         Tries custom fields first; falls back to standard Case fields if they don't exist yet.
         """
+        self._guard("salesforce_create_drug_demo_visit", {"doctor_name": doctor_name, "location": location, "drug_product": drug_product, "number_of_visits": number_of_visits})
         subject = f"Healthcare Product Demo Visit: {drug_product} - Dr. {doctor_name} ({location})"
         description = (
             f"Manager Requested Demo Visit\n"
@@ -689,6 +691,7 @@ class SalesforceService:
         """
         Creates a new Custom Object in Salesforce via Metadata API.
         """
+        self._guard("salesforce_create_custom_object", {"object_label": object_label, "plural_label": plural_label, "api_name": api_name})
         clean_api_name = api_name if api_name.endswith("__c") else f"{api_name.replace(' ', '_')}__c"
 
         if not self.sf or not self._connected:
@@ -777,6 +780,7 @@ class SalesforceService:
         """
         Creates a Custom Field or Relationship (Lookup / Master-Detail) on a Salesforce Object.
         """
+        self._guard("salesforce_create_custom_field", {"target_object": target_object, "field_name": field_name, "field_type": field_type})
         obj_api = target_object if target_object.endswith("__c") or target_object in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{target_object}__c"
         field_api = field_name if field_name.endswith("__c") else f"{field_name.replace(' ', '_')}__c"
         label = field_label or field_name.replace("_", " ").title()
