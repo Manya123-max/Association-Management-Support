@@ -282,7 +282,7 @@ export const apiService = {
   },
 
   async getTicketPlan(issueKey) {
-    const data = await api(`/tickets/${issueKey}/plan`);
+    const data = await api(`/tickets/${issueKey}/plan`).catch(() => null);
     if (!data) return null;
     return {
       ...data,
