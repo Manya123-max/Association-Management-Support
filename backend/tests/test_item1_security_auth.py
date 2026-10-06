@@ -6,7 +6,8 @@ from app.config import settings
 
 client = TestClient(app)
 
-def test_unauthenticated_calls_return_401():
+def test_unauthenticated_calls_return_401(monkeypatch):
+    monkeypatch.setattr(settings, "allow_dev_auth_fallback", False)
     routes_to_check = [
         ("GET", "/api/v1/agents"),
         ("GET", "/api/v1/agents/runs"),

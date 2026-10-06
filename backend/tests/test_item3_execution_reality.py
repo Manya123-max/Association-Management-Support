@@ -9,6 +9,10 @@ def test_disconnected_and_mocks_off_raises_exception(monkeypatch):
     monkeypatch.setattr(salesforce_service, "sf", None)
     monkeypatch.setattr(salesforce_service, "_connected", False)
     monkeypatch.setattr(settings, "allow_mocks", False)
+    monkeypatch.setattr(settings, "sf_client_id", "")
+    monkeypatch.setattr(settings, "sf_client_secret", "")
+    monkeypatch.setattr(settings, "sf_username", "")
+    monkeypatch.setattr(settings, "sf_password", "")
     set_execution_context(actor="coordinator", env="sandbox", approver="admin@company.com")
 
     methods_to_test = [

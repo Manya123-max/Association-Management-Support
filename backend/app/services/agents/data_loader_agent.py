@@ -392,18 +392,41 @@ class DataLoaderAgent:
 
                         for r in stg_records:
                             m_row = dict(r)
-                            # Wire lookups
+                            # Wire lookups (in-workbook External IDs & Org SOQL queries)
                             for lk in lookups:
                                 lk_field = lk.get("field_name")
                                 rel_name = lk.get("relationship_name")
                                 parent_objs = lk.get("reference_to", [])
                                 
-                                # Search record keys for matching lookup parent external ID
                                 for k, val in list(r.items()):
+                                    if not val:
+                                        continue
                                     k_clean = k.lower().replace(" ", "_")
-                                    if val and (lk_field.lower() in k_clean or any(p.lower() in k_clean for p in parent_objs) or "external_id" in k_clean):
+                                    val_str = str(val).strip()
+
+                                    # A. Org User Lookup by Email (e.g. OwnerId, User, Owner_Email__c)
+                                    if ("user" in k_clean or "owner" in k_clean or "email" in k_clean or lk_field == "OwnerId") and "@" in val_str:
+                                        try:
+                                            usr_id = salesforce_service.query_user(val_str)
+                                            if usr_id:
+                                                m_row[lk_field] = usr_id
+                                        except Exception as u_err:
+                                            logger.warning(f"Org user resolution note for {val_str}: {u_err}")
+
+                                    # B. Org Account Lookup by Name (if referencing pre-existing Org Account)
+                                    elif ("account" in k_clean or "company" in k_clean) and "Account" in parent_objs and not val_str.startswith("001"):
+                                        try:
+                                            acc_res = salesforce_service.query(f"SELECT Id FROM Account WHERE Name = '{val_str}' LIMIT 1")
+                                            recs = acc_res.get("records", []) if isinstance(acc_res, dict) else []
+                                            if recs:
+                                                m_row[lk_field] = recs[0]["Id"]
+                                        except Exception as a_err:
+                                            logger.warning(f"Org account resolution note for {val_str}: {a_err}")
+
+                                    # C. External ID Relationship payload (<Relationship>__r: { "External_Id__c": "..." })
+                                    elif lk_field.lower() in k_clean or any(p.lower() in k_clean for p in parent_objs) or "external_id" in k_clean:
                                         if rel_name:
-                                            m_row[rel_name] = {"External_Id__c": str(val).strip()}
+                                            m_row[rel_name] = {"External_Id__c": val_str}
                             
                             # Ensure Name field exists
                             if "Name" not in m_row:
