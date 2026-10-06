@@ -351,31 +351,55 @@ class JiraService:
             }
 
         url = f"{self.base_url}/rest/api/3/issue"
+
+        # 1. Sanitize project_key (default to KAN if invalid or unknown)
+        raw_key = (getattr(request, "project_key", None) or self.project_key or "KAN")
+        target_project_key = raw_key.split(",")[0].strip().upper()
+        if not target_project_key or target_project_key not in ["KAN", "DEEP", "NRUC"]:
+            target_project_key = "KAN"
+
+        # 2. Sanitize issue_type (Jira standard types: Task, Bug, Story)
+        raw_type = (request.issue_type or "Task").capitalize()
+        valid_types = {"Task": "Task", "Bug": "Bug", "Story": "Story", "Incident": "Task"}
+        target_issue_type = valid_types.get(raw_type, "Task")
+
+        # 3. Sanitize priority (Jira standard priorities: Highest, High, Medium, Low, Lowest)
+        raw_priority = (request.priority or "Medium").capitalize()
+        valid_priorities = {"Highest": "Highest", "High": "High", "Medium": "Medium", "Low": "Low", "Lowest": "Lowest", "Critical": "Highest"}
+        target_priority = valid_priorities.get(raw_priority, "Medium")
+
         payload = {
             "fields": {
-                "project": {"key": self.project_key},
-                "summary": request.summary,
+                "project": {"key": target_project_key},
+                "summary": request.summary or "New Jira Issue Request",
                 "description": {
                     "type": "doc",
                     "version": 1,
                     "content": [
                         {
                             "type": "paragraph",
-                            "content": [{"type": "text", "text": request.description}]
+                            "content": [{"type": "text", "text": request.description or request.summary or "No description provided."}]
                         }
                     ]
                 },
-                "issuetype": {"name": request.issue_type},
-                "priority": {"name": request.priority}
+                "issuetype": {"name": target_issue_type},
+                "priority": {"name": target_priority}
             }
         }
         
         async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(url, headers=self._get_headers(), json=payload)
-            response.raise_for_status()
-            res_data = response.json()
-            self.invalidate_cache(res_data.get("key"))
-            return res_data
+            try:
+                response = await client.post(url, headers=self._get_headers(), json=payload)
+                response.raise_for_status()
+                res_data = response.json()
+                self.invalidate_cache(res_data.get("key"))
+                return res_data
+            except httpx.HTTPStatusError as http_err:
+                logger.error(f"Jira API HTTP Error creating issue ({http_err.response.status_code}): {http_err.response.text}")
+                raise ValueError(f"Jira API Error ({http_err.response.status_code}): {http_err.response.text}")
+            except Exception as e:
+                logger.error(f"Unexpected error creating Jira issue: {e}")
+                raise ValueError(f"Failed to create Jira issue: {str(e)}")
 
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""
@@ -466,10 +490,43 @@ class JiraService:
                 post_payload = {"transition": {"id": transition_id}}
                 post_res = await client.post(trans_url, headers=self._get_headers(), json=post_payload)
                 post_res.raise_for_status()
+
+                # Sync local DB Ticket model and emit SSE broadcast event
+                await self._sync_db_ticket_status_and_broadcast(issue_key, applied_status)
+
                 return {"issue": issue_key, "status": applied_status, "requested_status": target_status, "transitioned": True}
             except Exception as e:
                 logger.warning(f"Could not transition Jira issue {issue_key} to {target_status}: {e}")
                 return {"issue": issue_key, "status": target_status, "transitioned": False, "error": str(e)}
+
+    async def _sync_db_ticket_status_and_broadcast(self, issue_key: str, new_status: str):
+        """Synchronizes local PostgreSQL DB Ticket status and emits real-time SSE broadcast event."""
+        clean_key = issue_key.upper().strip()
+        try:
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import Ticket, utc_now
+            from sqlalchemy import select
+
+            async with AsyncSessionLocal() as session:
+                stmt = select(Ticket).where(Ticket.id == clean_key)
+                res = await session.execute(stmt)
+                db_ticket = res.scalar_one_or_none()
+                if db_ticket:
+                    db_ticket.status = new_status
+                    db_ticket.jira_updated_at = utc_now()
+                    await session.commit()
+                    logger.info(f"Synchronized local DB Ticket {clean_key} status to '{new_status}'")
+        except Exception as e:
+            logger.warning(f"Could not update local DB Ticket status for {clean_key}: {e}")
+
+        try:
+            from app.api.v1.events import broadcast_event
+            broadcast_event("ticket_updated", {
+                "ticket_id": clean_key,
+                "status": new_status
+            })
+        except Exception as e:
+            logger.warning(f"Could not broadcast SSE event for {clean_key}: {e}")
 
     async def get_projects(self) -> List[Dict[str, Any]]:
         """Fetch list of all projects from Jira Cloud REST API. Returns live Jira projects when connected."""

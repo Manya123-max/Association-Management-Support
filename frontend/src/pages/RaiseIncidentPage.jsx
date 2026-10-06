@@ -10,7 +10,7 @@ export function RaiseIncidentPage() {
   const [priority, setPriority] = useState('High');
   const [title, setTitle] = useState('Healthcare Product Demo Visit Request: CardioRelief 50mg');
   const [reporterEmail, setReporterEmail] = useState('manager@forcecloudlabs.com');
-  const [salesforcePod, setSalesforcePod] = useState('4CE Cloud Lab Org (4cecloudlab7-dev-ed.trailblaze.my.salesforce.com)');
+  const [salesforcePod, setSalesforcePod] = useState('4CE Cloud Lab Org (Connected Salesforce Org)');
   const [tag, setTag] = useState('sfdc-healthcare-demo-visit');
   const [payload, setPayload] = useState(JSON.stringify({
     summary: "Healthcare Product Demo Visit Request: CardioRelief 50mg",
@@ -235,7 +235,7 @@ export function RaiseIncidentPage() {
                 onChange={(e) => setSalesforcePod(e.target.value)}
                 className="w-full h-9 px-3 bg-surface-container-low text-on-surface text-xs font-semibold rounded-lg outline-none cursor-pointer border border-outline-variant/20 focus:border-secondary focus:ring-1 focus:ring-secondary shadow-xs"
               >
-                <option value="4CE Cloud Lab Org (4cecloudlab7-dev-ed.trailblaze.my.salesforce.com)">4CE Cloud Lab Org (Developer Edition)</option>
+                <option value="4CE Cloud Lab Org (Connected Salesforce Org)">4CE Cloud Lab Org (Developer Edition)</option>
                 <option value="Salesforce Sandbox (CS88)">Salesforce Sandbox (CS88)</option>
               </select>
             </div>

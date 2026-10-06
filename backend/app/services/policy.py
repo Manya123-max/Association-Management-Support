@@ -22,14 +22,14 @@ KNOWN_MCP_TOOLS = {
     "jira_get_issue", "jira_search_issues", "jira_create_issue", "jira_add_comment", 
     "jira_transition_issue", "jira_list_attachments", "jira_get_attachment", "jira_add_attachment",
     "salesforce_verify_connection", "salesforce_get_schema", "salesforce_query_records", 
-    "salesforce_create_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
+    "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
     "ops_load_cycle_plan_excel", "ops_provision_user", "ops_deactivate_user", "ops_assign_permission_set",
     "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license"
 }
 
 WRITE_TOOLS = {
-    "salesforce_create_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
+    "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
     "ops_load_cycle_plan_excel", "ops_provision_user", "ops_deactivate_user", "ops_assign_permission_set",
     "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
@@ -125,7 +125,7 @@ class PolicyEngine:
             }
 
         # Guardrail 1: Generic DML SObject Inspection
-        if tool in ["salesforce_create_record", "salesforce_resolve_missing_field_and_create_record"]:
+        if tool in ["salesforce_create_record", "salesforce_update_record", "salesforce_resolve_missing_field_and_create_record"]:
             obj = PolicyEngine._normalize_object_name(args.get("object_name", ""))
             if obj in RESTRICTED_OBJECTS:
                 return {
@@ -197,5 +197,75 @@ class PolicyEngine:
             "reason": f"Tool '{tool}' authorized under policy."
         }
 
+    @staticmethod
+    def determine_tier_from_operations(operations: List[Dict[str, Any]], ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Determines the security tier (L1, L2, L3) deterministically from the planned operations,
+        rather than relying on string matching in ticket descriptions.
+        """
+        if not operations:
+            return {
+                "tier": "L1",
+                "execution_mode": "AUTONOMOUS_L1",
+                "is_complex": False,
+                "reason": "Standard Read/Write Operation. Safe for autonomous execution."
+            }
+
+        highest_tier = 1
+        reasons = []
+
+        for step in operations:
+            action = str(step.get("action") or step.get("op") or step.get("tool") or "").upper()
+            obj = str(step.get("object_name") or step.get("target_object") or "").lower()
+            payload = step.get("payload") or step.get("args") or {}
+
+            # Map high-level action to policy tool
+            tool_name = "salesforce_create_record"
+            if action in ["ASSIGN_PERM_SET", "OPS_ASSIGN_PERMISSION_SET"]:
+                tool_name = "ops_assign_permission_set"
+            elif action in ["TOOLING_DDL_FIELD", "SALESFORCE_CREATE_CUSTOM_FIELD"]:
+                tool_name = "salesforce_create_custom_field"
+            elif action in ["SALESFORCE_CREATE_CUSTOM_OBJECT"]:
+                tool_name = "salesforce_create_custom_object"
+            elif action in ["PARSE_EXCEL_SHEET", "BULK_INSERT", "OPS_LOAD_CYCLE_PLAN_EXCEL", "SALESFORCE_BULK_UPSERT_RECORDS"]:
+                tool_name = "salesforce_bulk_upsert_records"
+            elif action in ["SALESFORCE_BULK_DELETE_RECORDS", "OPS_DEACTIVATE_USER", "OPS_REMOVE_PERMISSION_SET"]:
+                tool_name = "salesforce_bulk_delete_records"
+
+            # Check PolicyEngine evaluation
+            eval_res = PolicyEngine.evaluate(tool_name, payload, ctx)
+            
+            # Additional operation classification
+            if eval_res["decision"] == PolicyDecision.DENY or action in ["DELETE", "DROP", "TRUNCATE"] or eval_res.get("tier") == 3:
+                highest_tier = 3
+                reasons.append(eval_res.get("reason") or f"Destructive operation '{action}' requires L3 escalation.")
+            elif eval_res["decision"] == PolicyDecision.REQUIRE_APPROVAL or action in ["ASSIGN_PERM_SET", "TOOLING_DDL_FIELD", "PARSE_EXCEL_SHEET", "BULK_INSERT", "SALESFORCE_CREATE_CUSTOM_FIELD", "SALESFORCE_CREATE_CUSTOM_OBJECT", "SALESFORCE_BULK_UPSERT_RECORDS"]:
+                if highest_tier < 2:
+                    highest_tier = 2
+                reasons.append(eval_res.get("reason") or f"Tier 2 Operation ({action}). Requires Human Approval Pop-Up Gate.")
+
+        if highest_tier == 3:
+            return {
+                "tier": "L3",
+                "execution_mode": "HUMAN_ESCALATE_L3",
+                "is_complex": True,
+                "reason": "; ".join(reasons) or "Critical Security Exception: Requires human engineer review."
+            }
+        elif highest_tier == 2:
+            return {
+                "tier": "L2",
+                "execution_mode": "WARNING_POPUP_L2",
+                "is_complex": True,
+                "reason": "; ".join(reasons) or "Tier 2 Operation. Requires Human Approval Pop-Up Gate."
+            }
+        else:
+            return {
+                "tier": "L1",
+                "execution_mode": "AUTONOMOUS_L1",
+                "is_complex": False,
+                "reason": "Standard Support Operation. Safe for 100% autonomous execution."
+            }
+
 policy_engine = PolicyEngine()
+
 

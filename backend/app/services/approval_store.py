@@ -82,10 +82,32 @@ class ApprovalStore:
         }
         self._pending_plans[clean_key] = staged_plan
         logger.info(f"[ApprovalStore] Staged complete pending plan for {clean_key} (Hash: {plan_hash[:12]}..., Ops: {len(ops)}, Steps: {len(proposed)})")
+        
+        try:
+            from app.api.v1.events import broadcast_event
+            broadcast_event("plan_staged", {
+                "ticket_id": clean_key,
+                "status": "Pending Approval",
+                "plan": staged_plan
+            })
+        except Exception as e:
+            logger.warning(f"Could not broadcast plan_staged SSE event for {clean_key}: {e}")
+
         return plan_hash
 
     def get_pending_plan(self, issue_key: str) -> Optional[Dict[str, Any]]:
         clean_key = issue_key.upper().strip()
+        if clean_key not in self._pending_plans:
+            try:
+                from app.services.agent_run_store import agent_run_store
+                persisted = agent_run_store.get_pending_plan_sync(clean_key)
+                if persisted and isinstance(persisted, dict):
+                    ops = persisted.get("operations", [])
+                    proposed = persisted.get("proposed_plan") or persisted.get("proposed_steps") or []
+                    if ops or proposed:
+                        self.stage_pending_plan(clean_key, persisted)
+            except Exception as e:
+                logger.warning(f"Could not load fallback plan from agent_run_store for {clean_key}: {e}")
         return self._pending_plans.get(clean_key)
 
     def record_approval(

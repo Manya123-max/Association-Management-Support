@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
@@ -23,34 +23,50 @@ export function ResolutionWorkspacePage() {
   const [executionError, setExecutionError] = useState(null);
   const [isResetting, setIsResetting] = useState(false);
 
-  const fetchLiveRun = async () => {
+  const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
     try {
-      const run = await apiService.getAgentRunForTicket(targetId);
-      if (run && run.found) {
-        setLiveRun(run);
-      } else {
-        setLiveRun(null);
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
+      const [liveTicket, plan, run] = await Promise.all([
+        apiService.getTicketById(targetId, force).catch(() => null),
+        apiService.getTicketPlan(targetId).catch(() => null),
+        apiService.getAgentRunForTicket(targetId).catch(() => null)
+      ]);
 
-  const fetchPlan = async () => {
-    if (!targetId) return;
-    try {
-      const plan = await apiService.getTicketPlan(targetId);
+      if (liveTicket) {
+        setFetchedTicket(liveTicket);
+        setFetchError(false);
+      } else if (!ticketsLoading) {
+        setFetchError(true);
+      }
+
       if (plan) setPlanData(plan);
+      else setPlanData(null);
+
+      if (run && run.found) setLiveRun(run);
+      else setLiveRun(null);
     } catch (e) {
-      console.error(e);
+      console.error("Error refreshing workspace data:", e);
     }
-  };
+  }, [targetId, ticketsLoading]);
 
   useEffect(() => {
-    fetchLiveRun();
-    fetchPlan();
-  }, [targetId]);
+    refreshWorkspaceData(false);
+  }, [targetId, refreshWorkspaceData]);
+
+  // Subscribe to Real-Time SSE Events for target ticket
+  useEffect(() => {
+    if (!targetId) return;
+    const unsubscribe = apiService.subscribeToEvents((event) => {
+      const evTicketId = (event.data?.ticket_id || event.data?.issue_key || event.data?.id || '').toUpperCase();
+      if (['ticket_updated', 'plan_staged', 'run_completed', 'ticket_created'].includes(event.type)) {
+        if (!evTicketId || evTicketId === targetId.toUpperCase()) {
+          refreshWorkspaceData(true);
+          refreshTickets(true);
+        }
+      }
+    });
+    return () => unsubscribe();
+  }, [targetId, refreshWorkspaceData, refreshTickets]);
 
   // Redirect to /tickets if no ticket ID in URL
   useEffect(() => {
@@ -62,37 +78,6 @@ export function ResolutionWorkspacePage() {
   useEffect(() => {
     setFetchError(false);
   }, [targetId]);
-
-  useEffect(() => {
-    if (!targetId) return;
-    let isMounted = true;
-
-    async function loadTicket() {
-      if (tickets && tickets.length > 0) {
-        const found = tickets.find(t => t.id.toUpperCase() === targetId);
-        if (found) {
-          if (isMounted) {
-            setFetchedTicket(found);
-            setFetchError(false);
-          }
-          return;
-        }
-      }
-
-      const direct = await apiService.getTicketById(targetId);
-      if (isMounted) {
-        if (direct) {
-          setFetchedTicket(direct);
-          setFetchError(false);
-        } else if (!ticketsLoading) {
-          setFetchError(true);
-        }
-      }
-    }
-
-    loadTicket();
-    return () => { isMounted = false; };
-  }, [targetId, tickets, ticketsLoading]);
 
   const ticket = fetchedTicket || (tickets && tickets.find(t => t.id.toUpperCase() === targetId));
 
@@ -150,13 +135,16 @@ export function ResolutionWorkspacePage() {
   const idUpper = (ticket.id || "").toUpperCase();
   const combinedText = `${titleLower} ${summaryLower}`;
 
-  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned;
+  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned || planData?.classification?.agent_assigned;
   if (!specialistName) {
-    if (combinedText.includes("permission set") || combinedText.includes("perm set") || combinedText.includes("access") || idUpper.startsWith("NRUC")) {
+    const stepsList = planData?.proposed_plan || planData?.operations || planData?.proposed_steps || [];
+    const stepStr = JSON.stringify(stepsList).toLowerCase();
+
+    if (stepStr.includes("perm") || stepStr.includes("access") || combinedText.includes("permission set") || combinedText.includes("perm set")) {
       specialistName = "Identity & Access Specialist Agent";
-    } else if (combinedText.includes("cycle") || combinedText.includes("excel") || combinedText.includes("bulk") || idUpper.startsWith("DEEP")) {
-      specialistName = "Data Loader & Case Specialist Agent";
-    } else if (combinedText.includes("custom object") || combinedText.includes("field") || combinedText.includes("relationship")) {
+    } else if (stepStr.includes("excel") || stepStr.includes("bulk") || stepStr.includes("cycle") || combinedText.includes("excel") || combinedText.includes("bulk") || combinedText.includes("cycle")) {
+      specialistName = "Data Loader Specialist Agent";
+    } else if (stepStr.includes("ddl") || stepStr.includes("custom") || stepStr.includes("field") || combinedText.includes("custom object") || combinedText.includes("field")) {
       specialistName = "Schema & Admin Specialist Agent";
     } else {
       specialistName = "Salesforce Automation AI Reasoner";
@@ -224,8 +212,7 @@ export function ResolutionWorkspacePage() {
       }
 
       setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
-      await fetchLiveRun();
-      await fetchPlan();
+      await refreshWorkspaceData(true);
       setActiveAgentStep(5);
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
@@ -248,8 +235,7 @@ export function ResolutionWorkspacePage() {
     setIsRejecting(true);
     try {
       await apiService.rejectPlan(targetId, reason);
-      await fetchLiveRun();
-      await fetchPlan();
+      await refreshWorkspaceData(true);
       if (refreshTickets) refreshTickets();
     } catch (e) {
       console.error("Failed to reject plan:", e);
@@ -268,8 +254,7 @@ export function ResolutionWorkspacePage() {
       setPlanData(null);
       setIsExecuting(false);
       setFetchedTicket(prev => prev ? { ...prev, status: 'In Progress', requiresApproval: false } : null);
-      await fetchLiveRun();
-      await fetchPlan();
+      await refreshWorkspaceData(true);
       if (refreshTickets) refreshTickets();
     } catch (e) {
       console.error("Failed to reset ticket:", e);
@@ -307,8 +292,7 @@ export function ResolutionWorkspacePage() {
       } else {
         setActiveAgentStep(4);
       }
-      await fetchLiveRun();
-      await fetchPlan();
+      await refreshWorkspaceData(true);
       setIsExecuting(false);
       if (refreshTickets) refreshTickets();
 
@@ -416,9 +400,9 @@ export function ResolutionWorkspacePage() {
             </span>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-secondary-fixed text-on-secondary-fixed">
               <span className="material-symbols-outlined text-sm">cloud_done</span>
-              {liveRun?.salesforce_id?.startsWith('00Q') || targetId === 'KAN-7' ? 'Salesforce Lead Connected' : 
-               liveRun?.salesforce_id?.startsWith('001') ? 'Salesforce Account Connected' :
-               (targetId === 'KAN-8' || liveRun?.salesforce_id?.startsWith('01I')) ? 'Salesforce Custom Object Connected' : 'Salesforce Case Connected'}
+                {liveRun?.salesforce_id?.startsWith('00Q') ? 'Salesforce Lead Connected' : 
+                 liveRun?.salesforce_id?.startsWith('001') ? 'Salesforce Account Connected' :
+                 (liveRun?.salesforce_id?.startsWith('01I') || liveRun?.salesforce_id?.startsWith('a0')) ? 'Salesforce Custom Object Connected' : 'Salesforce Case Connected'}
             </span>
           </div>
           <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight truncate pt-1">
@@ -461,11 +445,11 @@ export function ResolutionWorkspacePage() {
             <div className="flex items-center gap-2">
               <button 
                 onClick={() => setIsModalOpen(true)}
-                disabled={isExecuting} 
-                className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-on-amber-container font-black text-xs shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer animate-pulse"
+                className="h-9 px-3.5 flex items-center gap-1.5 rounded-lg bg-surface-container text-on-surface hover:bg-surface-container-high font-semibold text-xs border border-outline-variant/30 transition-all cursor-pointer"
+                title="View security risk & warning details"
               >
-                <span className="material-symbols-outlined text-sm">warning</span>
-                <span>Review Warning &amp; Grant Permission</span>
+                <span className="material-symbols-outlined text-sm text-amber-600">warning</span>
+                <span>Warning Details</span>
               </button>
 
               <button 
@@ -474,7 +458,7 @@ export function ResolutionWorkspacePage() {
                 className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-sm">verified</span>
-                <span>{isExecuting ? "Executing Plan..." : "Quick Approve"}</span>
+                <span>{isExecuting ? "Executing Plan..." : "Approve & Execute Plan"}</span>
               </button>
             </div>
           ) : (
@@ -834,11 +818,11 @@ export function ResolutionWorkspacePage() {
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">
                   {liveRun?.salesforce_id?.startsWith('001') ? 'Account Record ID' : 
-                   (liveRun?.salesforce_id?.startsWith('00Q') || targetId === 'KAN-7') ? 'Lead Record ID' : 
-                   (targetId === 'KAN-8' || liveRun?.salesforce_id?.startsWith('01I')) ? 'Custom Object ID' : 'Salesforce Record ID'}
+                   liveRun?.salesforce_id?.startsWith('00Q') ? 'Lead Record ID' : 
+                   (liveRun?.salesforce_id?.startsWith('01I') || liveRun?.salesforce_id?.startsWith('a0')) ? 'Custom Object ID' : 'Salesforce Record ID'}
                 </span>
                 <code className="font-mono font-extrabold text-xs text-secondary">
-                  {isResolved ? (liveRun?.salesforce_id || ticket.sfdcCaseId || (targetId === 'KAN-8' ? '01IXX00000016729OBJ' : targetId === 'KAN-7' ? '00QNS00000xdd402AA' : '500NS00003v7MUnYAM')) : 'Pending Execution'}
+                  {isResolved ? (liveRun?.salesforce_id || ticket.sfdcCaseId || 'Synced') : 'Pending Execution'}
                 </code>
               </div>
               <div className="flex items-center justify-between">
@@ -850,12 +834,9 @@ export function ResolutionWorkspacePage() {
             </div>
 
             {(() => {
-              const kan8Url = 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/setup/ObjectManager/Equipment_Order__c/Details/view';
-              const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || (targetId === 'KAN-7' ? '00QNS00000xdd402AA' : targetId === 'KAN-5' ? '500NS00003v7MUnYAM' : '');
-              const rawSfUrl = (targetId === 'KAN-8')
-                ? (liveRun?.salesforce_url && !liveRun.salesforce_url.includes('/Case/') ? liveRun.salesforce_url : kan8Url)
-                : (liveRun?.salesforce_url || ticket.sfdcUrl || 'https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com');
-              const finalSfUrl = (targetId === 'KAN-8') ? kan8Url : formatSalesforceUrl(recordId, rawSfUrl);
+              const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || '';
+              const rawSfUrl = liveRun?.salesforce_url || ticket.sfdcUrl || '';
+              const finalSfUrl = formatSalesforceUrl(recordId, rawSfUrl, liveRun?.salesforce_instance_url);
 
               return (
                 <a 
@@ -925,12 +906,11 @@ export function ResolutionWorkspacePage() {
         planData={planData}
         onApproved={() => {
           refreshTickets();
-          fetchLiveRun();
-          fetchPlan();
+          refreshWorkspaceData(true);
         }}
         onRejected={() => {
           refreshTickets();
-          fetchPlan();
+          refreshWorkspaceData(true);
         }}
       />
     </div>

@@ -29,6 +29,8 @@ class SheetParserService:
             }
 
         fname_lower = filename.lower()
+        sheets_found = ["Sheet1"]
+        sheet_data_dict = {}
         try:
             if fname_lower.endswith(".csv"):
                 # Try UTF-8 first, fall back to latin1 if encoding issues
@@ -38,12 +40,9 @@ class SheetParserService:
                     df = pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1")
             elif fname_lower.endswith(".tsv"):
                 df = pd.read_csv(io.BytesIO(raw_bytes), sep="\t")
-                sheet_data_dict = {}
-                sheets_found = []
             elif fname_lower.endswith((".xlsx", ".xls")):
                 excel_file = pd.ExcelFile(io.BytesIO(raw_bytes))
                 sheets_found = excel_file.sheet_names
-                sheet_data_dict = {}
                 all_combined_records = []
                 primary_df = None
                 

@@ -73,7 +73,13 @@ export function NotificationCenterPage() {
     }
   };
 
-  const pendingApprovals = notifications.filter(n => n.type === 'approval-required' || n.notif_type === 'approval-required');
+  const isApprovalNotification = (n) => {
+    const t1 = n.type || '';
+    const t2 = n.notif_type || '';
+    return t1 === 'approval-required' || t1 === 'approval_required' || t2 === 'approval-required' || t2 === 'approval_required';
+  };
+
+  const pendingApprovals = notifications.filter(isApprovalNotification);
   const autoResolved = notifications.filter(n => n.type === 'auto-resolved' || n.notif_type === 'auto-resolved' || n.type === 'approved' || n.notif_type === 'approved');
   const unreadCount = notifications.filter(n => n.unread).length;
 
@@ -169,7 +175,8 @@ export function NotificationCenterPage() {
         {filtered && filtered.length > 0 ? (
           filtered.map((n) => {
             const ticketId = n.ticketId || n.ticket_id || '';
-            const isApprovalNeeded = n.type === 'approval-required' || n.notif_type === 'approval-required';
+            const isApprovalNeeded = isApprovalNotification(n);
+
             const isP1 = n.operationalPriority === 'P1' || n.severity === 'warning';
             const isUnread = Boolean(n.unread);
             const timeStr = n.time || (n.timestamp ? new Date(n.timestamp * 1000).toLocaleTimeString() : 'Just now');

@@ -23,6 +23,7 @@ class SchemaAdminAgent:
             field_name += "__c"
 
         field_id = f"00N8b00000{project_id[:4]}FLD"
+        sf_url = f"{instance_url}/lightning/setup/ObjectManager/{object_name}/FieldsAndRelationships/view" if object_name else f"{instance_url}/lightning/setup/ObjectManager/home"
 
         return {
             "success": True,
@@ -32,7 +33,7 @@ class SchemaAdminAgent:
             "field_name": field_name,
             "sf_id": field_id,
             "project_id": project_id,
-            "url": f"{instance_url}/{field_id}",
+            "url": sf_url,
             "message": f"Successfully created custom field '{field_name}' on object '{object_name}' via Tooling API for org {project_id}."
         }
 

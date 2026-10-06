@@ -1,7 +1,7 @@
 import logging
 import time
 from typing import Dict, Any, Optional
-from app.services.agents.ticket_classifier import ticket_classifier, TicketClassificationResult
+from app.services.agents.ticket_classifier import ticket_classifier, TicketClassificationResult, ResolutionStep
 from app.services.project_context_service import project_context_service
 from app.services.agent_run_store import agent_run_store
 from app.services.jira_service import jira_service
@@ -179,6 +179,28 @@ class CoordinatorAgent:
         else:
             from app.services.claude_agent_service import claude_agent_service
             exec_res = await claude_agent_service.process_jira_ticket(issue_key)
+
+        if not isinstance(exec_res, dict):
+            exec_res = {}
+
+        if exec_res.get("status") == "awaiting_approval" or exec_res.get("requires_approval"):
+            classification.tier = "L2"
+            classification.execution_mode = "WARNING_POPUP_L2"
+            classification.is_complex = True
+            if not classification.proposed_plan:
+                action_name = exec_res.get("pending_action") or "Salesforce DML / Metadata Mutation"
+                target_obj = exec_res.get("target_object") or "Case"
+                classification.proposed_plan = [
+                    ResolutionStep(
+                        step_number=1,
+                        target_system="Salesforce",
+                        action="TOOLING_DDL_FIELD" if ("Custom" in action_name or "Field" in action_name or "Object" in action_name) else "CREATE_RECORD",
+                        object_name=target_obj,
+                        payload={"issue_key": issue_key},
+                        risk_level="HIGH"
+                    )
+                ]
+            return await self._handle_l2_warning_popup(issue_key, ticket, classification, project_id)
 
         # Perform explicit post-write readback verification before Jira status transition
         verify_res = await self.verify_salesforce_execution(exec_res)

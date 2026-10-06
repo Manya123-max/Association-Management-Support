@@ -57,7 +57,7 @@ class SFDCDataSyncAgent:
         """
         Processes a Jira issue, maps fields, and creates/updates Salesforce record via Claude SDK.
         """
-        issue_key = jira_issue.get("key") or jira_issue.get("id") or "KAN-4"
+        issue_key = jira_issue.get("key") or jira_issue.get("id") or "TICKET-1"
         summary = jira_issue.get("summary") or jira_issue.get("title") or "Jira Salesforce Sync"
         description = jira_issue.get("description") or summary
         priority = jira_issue.get("priority") or "Medium"

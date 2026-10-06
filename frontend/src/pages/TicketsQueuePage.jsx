@@ -4,13 +4,9 @@ import { useTickets } from '../hooks/useTickets';
 import { apiService } from '../services/apiService';
 
 const DEFAULT_PROJECT_OPTIONS = [
-  { id: 'ALL', key: 'ALL', label: 'All Projects', badgeBg: 'bg-surface-container-high text-on-surface-variant' },
-  { id: 'Project_DeepHealth', key: 'DEEP', label: 'PharmaSphere (DEEP)', badgeBg: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
-  { id: 'KAN', key: 'KAN', label: 'IT Helpdesk (KAN)', badgeBg: 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30' },
-  { id: 'Project_Alpha', key: 'ALPHA', label: 'Project Alpha (ALPHA)', badgeBg: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
-  { id: 'Project_Beta', key: 'BETA', label: 'Project Beta (BETA)', badgeBg: 'bg-amber-500/20 text-amber-400 border-amber-500/30' },
-  { id: 'Project_Gamma', key: 'GAMMA', label: 'Project Gamma (GAMMA)', badgeBg: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' },
+  { id: 'ALL', key: 'ALL', label: 'All Projects', badgeBg: 'bg-surface-container-high text-on-surface-variant' }
 ];
+
 
 export function TicketsQueuePage() {
   const navigate = useNavigate();
@@ -65,8 +61,8 @@ export function TicketsQueuePage() {
 
     // Subscribe to Real-Time SSE Events
     const unsubscribe = apiService.subscribeToEvents((event) => {
-      if (['ticket_created', 'ticket_updated', 'project_updated', 'project_status_changed'].includes(event.type)) {
-        refreshTickets(false);
+      if (['ticket_created', 'ticket_updated', 'plan_staged', 'run_completed', 'ticket_resolved', 'project_updated', 'project_status_changed'].includes(event.type)) {
+        refreshTickets(true);
         apiService.getSyncStatus().then(st => isMounted && setSyncStatus(st));
       }
     });
@@ -368,9 +364,9 @@ export function TicketsQueuePage() {
                             className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-xs font-extrabold hover:underline cursor-pointer"
                           >
                             <span className="material-symbols-outlined text-sm">cloud_done</span>
-                            <span>{t.sfdcCaseId?.startsWith('01I') ? 'Custom Object' : t.id === 'KAN-8' ? 'Equipment_Order__c' : t.sfdcCaseId?.startsWith('00Q') ? `Lead ${t.sfdcCaseId}` : t.sfdcCaseId?.startsWith('001') ? `Account ${t.sfdcCaseId}` : `Case ${t.sfdcCaseId}`}</span>
+                            <span>{t.sfdcCaseId?.startsWith('01I') || t.sfdcCaseId?.startsWith('a0') ? 'Custom Object' : t.sfdcCaseId?.startsWith('00Q') ? `Lead ${t.sfdcCaseId}` : t.sfdcCaseId?.startsWith('001') ? `Account ${t.sfdcCaseId}` : `Case ${t.sfdcCaseId}`}</span>
                           </a>
-                        ) : t.requiresApproval || t.status === 'Awaiting Approval' ? (
+                        ) : (t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'Pending Approval') ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container text-xs font-extrabold border border-error/30">
                             <span className="material-symbols-outlined text-xs">gavel</span>
                             <span>Awaiting Approval</span>
@@ -383,7 +379,7 @@ export function TicketsQueuePage() {
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-2">
-                          {t.requiresApproval || t.status === 'Awaiting Approval' ? (
+                          {(t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'Pending Approval') ? (
                             <button 
                               onClick={() => navigate('/notifications')}
                               className="px-3 py-1.5 rounded-lg bg-error text-on-error text-xs font-extrabold shadow-xs hover:bg-error/90 flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
@@ -391,6 +387,7 @@ export function TicketsQueuePage() {
                               <span className="material-symbols-outlined text-sm">gavel</span>
                               <span>Review Approval</span>
                             </button>
+
                           ) : (
                             <button 
                               onClick={(e) => handleResolveWithAgent(e, t.id)}
