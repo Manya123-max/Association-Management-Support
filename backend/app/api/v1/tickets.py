@@ -164,65 +164,46 @@ async def approve_and_execute_plan(
     """
     clean_key = issue_key.upper().strip()
     client_plan_hash = payload.get("plan_hash", "").strip()
+    if not client_plan_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing mandatory 'plan_hash' parameter in approval request body."
+        )
 
     reviewer_id = current_user.get("id")
     reviewer_email = current_user.get("email")
 
     staged_plan = approval_store.get_pending_plan(clean_key)
     if not staged_plan:
-        try:
-            logger.info(f"[Tickets API] No staged plan found for {clean_key}. Staging on-demand...")
-            proc_res = await agent_orchestrator.process_ticket(clean_key)
-            staged_plan = approval_store.get_pending_plan(clean_key)
-            if not staged_plan and proc_res.get("plan"):
-                staged_plan = proc_res["plan"]
-                approval_store.stage_pending_plan(clean_key, staged_plan)
-        except Exception as pe:
-            logger.warning(f"[Tickets API] On-demand processing failed for {clean_key}: {pe}")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No staged pending plan found for ticket {clean_key}."
+        )
 
-    if not staged_plan:
-        fallback_plan = {
-            "issue_key": clean_key,
-            "status": "PENDING_APPROVAL",
-            "proposed_plan": [
-                {
-                    "step_number": 1,
-                    "target_system": "Salesforce",
-                    "action": "CREATE_RECORD",
-                    "object_name": "Case",
-                    "payload": {"issue_key": clean_key},
-                    "risk_level": "MEDIUM"
-                }
-            ]
-        }
-        approval_store.stage_pending_plan(clean_key, fallback_plan)
-        staged_plan = approval_store.get_pending_plan(clean_key)
-
-    stored_hash = staged_plan.get("plan_hash", "")
-    target_hash = client_plan_hash if (client_plan_hash and client_plan_hash == stored_hash) else stored_hash
-
-    # Record single-use approval
+    # Record approval (validates hash & self-approval, sets status APPROVED_EXECUTING)
     approval_rec = approval_store.record_approval(
         issue_key=clean_key,
         reviewer_id=reviewer_id,
         reviewer_email=reviewer_email,
-        client_plan_hash=target_hash
+        client_plan_hash=client_plan_hash
     )
     
     # Execute approved plan through orchestrator
     exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
 
-    # Perform Readback Verification
-    is_success = exec_result.get("success", False) or exec_result.get("status") == "success"
-    is_verified = exec_result.get("verified", True)
+    # Perform Readback Verification (must be explicitly True)
+    is_success = bool(exec_result.get("success", False))
+    is_verified = bool(exec_result.get("verified", False))
     if "readback" in exec_result:
-        is_verified = exec_result["readback"].get("verified", False)
+        is_verified = bool(exec_result["readback"].get("verified", False))
 
     from app.services.policy import set_execution_context
     set_execution_context(actor="coordinator", approver=reviewer_email)
 
+    # Update lifecycle state in approval_store
+    approval_store.mark_execution_result(clean_key, verified=(is_success and is_verified), exec_result=exec_result)
+
     if is_success and is_verified:
-        # Success path: Transition ticket to Resolved
         await jira_service.update_status(clean_key, "Resolved")
         sanitized_summary = (
             f"✅ **[NexusOps] Resolution Plan Approved & Executed**\n\n"
@@ -236,7 +217,6 @@ async def approve_and_execute_plan(
         )
         await jira_service.add_comment(clean_key, sanitized_summary)
         await agent_run_store.mark_plan_executed(clean_key, exec_result)
-        approval_store.clear_ticket(clean_key)
         return {
             "success": True,
             "status": "success",

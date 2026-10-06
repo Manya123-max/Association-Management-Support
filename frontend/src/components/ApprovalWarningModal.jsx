@@ -36,8 +36,8 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
     setIsExecuting(true);
     setErrorMessage(null);
     try {
-      // Call backend POST /tickets/{issue_key}/approve
-      const response = await apiService.approvePlan(issueKey, { reviewer: 'L2_Security_Reviewer' });
+      // Call backend POST /tickets/{issue_key}/approve with mandatory plan_hash
+      const response = await apiService.approvePlan(issueKey, { plan_hash: planData?.plan_hash });
       if (onApproved) onApproved(response);
       onClose();
     } catch (err) {
