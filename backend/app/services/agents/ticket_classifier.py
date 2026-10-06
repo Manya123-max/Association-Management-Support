@@ -328,7 +328,7 @@ class TicketClassifier:
                         target_system="Salesforce",
                         action="PARSE_EXCEL_SHEET",
                         object_name="Cycle_Plan__c, Cycle_Plan_Target__c",
-                        payload={"source": "Attached Excel Data", "owner": "manya.m@forcecloudlabs.com"},
+                        payload={"source": "Attached Excel Data"},
                         risk_level="MEDIUM"
                     ),
                     ResolutionStep(
@@ -336,7 +336,7 @@ class TicketClassifier:
                         target_system="Salesforce",
                         action="CREATE_RECORD",
                         object_name="Cycle_Plan_Target__c",
-                        payload={"owner": "manya.m@forcecloudlabs.com", "mode": "batch_create"},
+                        payload={"mode": "batch_create"},
                         risk_level="LOW"
                     )
                 ]

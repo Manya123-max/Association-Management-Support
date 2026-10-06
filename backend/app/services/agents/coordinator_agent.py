@@ -186,14 +186,15 @@ class CoordinatorAgent:
         )
         is_data_load = has_table_attachment or "cycle_plan" in combined_text or "parse attached excel" in combined_text or "bulk" in combined_text
 
-        exec_res = {}
         if is_data_load:
-            from app.services.agents.data_loader_agent import data_loader_agent
-            target_obj = "Cycle_Plan__c" if ("cycle" in combined_text or "target" in combined_text) else None
-            exec_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object=target_obj)
-        else:
-            from app.services.claude_agent_service import claude_agent_service
-            exec_res = await claude_agent_service.process_jira_ticket(issue_key)
+            classification.tier = "L2"
+            classification.execution_mode = "WARNING_POPUP_L2"
+            classification.is_complex = True
+            classification.security_eval.security_warning_notes = "Bulk Data Ingestion / Cycle Plan spreadsheet load requires human review and approval."
+            return await self._handle_l2_warning_popup(issue_key, ticket, classification, project_id)
+
+        from app.services.claude_agent_service import claude_agent_service
+        exec_res = await claude_agent_service.process_jira_ticket(issue_key)
 
         if not isinstance(exec_res, dict):
             exec_res = {}

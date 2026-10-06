@@ -217,9 +217,9 @@ class DocumentReaderService:
         full_text = "\n".join(combined_text_parts)
         text_lower = full_text.lower()
 
-        # Extract Owner Email if present (e.g. manya.m@forcecloudlabs.com)
+        # Extract Owner Email if present
         email_match = re.search(r"\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b", full_text)
-        owner_email = email_match.group(1) if email_match else "manya.m@forcecloudlabs.com"
+        owner_email = email_match.group(1) if email_match else None
 
         # ── Dynamic Healthcare Demo Visit Extraction ─────────────────────────────
         doc_name_match = (
