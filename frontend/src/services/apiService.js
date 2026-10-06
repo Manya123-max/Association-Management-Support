@@ -209,23 +209,6 @@ export const apiService = {
           summary: extractDescriptionText(fields.description) || summary,
           isResolvedByClaude: isResolvedByClaude || isJiraResolved
         };
-          projectName: fields.project?.name || data.key.split('-')[0],
-          severity: fields.priority?.name || "Medium",
-          operationalPriority: "P2",
-          requiresApproval: rawStatusLower === 'awaiting approval' || rawStatusLower === 'pending approval',
-          status: isJiraResolved ? "Resolved" : rawStatus,
-          assignee: fields.assignee?.displayName || "Unassigned",
-          reporter: fields.reporter?.displayName || "Jira User",
-          agentAssigned: "AI Reasoner",
-          source: "Jira Support Sync",
-          sfdcCaseId: sfdcCaseId,
-          sfdcUrl: realSfUrl,
-          createdAt: fields.created ? new Date(fields.created).toLocaleString() : "Recently",
-          updatedAt: fields.updated ? new Date(fields.updated).toLocaleString() : "Just now",
-          tags: ["Support-Ticket"],
-          summary: extractDescriptionText(fields.description) || summary,
-          isResolvedByClaude: isResolvedByClaude || isJiraResolved
-        };
 
         // Update memory cache
         const idx = liveTicketsCache.findIndex(t => t.id.toUpperCase() === cleanId);
