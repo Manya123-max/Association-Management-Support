@@ -20,15 +20,16 @@ class DocumentReaderService:
 
     def __init__(self):
         # Base workspace paths to search for attachments & documents
-        self.workspace_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-        parent_dir = os.path.dirname(self.workspace_root)
+        self.app_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        self.workspace_root = os.path.abspath(os.path.join(self.app_dir, ".."))
         self.search_dirs = [
+            self.app_dir,
+            os.path.join(self.app_dir, "data"),
             os.path.join(self.workspace_root, "backend", "data"),
             os.path.join(self.workspace_root, "downloads"),
             os.path.join(self.workspace_root, "Ticket_level"),
             os.path.join(self.workspace_root, "analyzed data"),
             os.path.join(self.workspace_root, "uploads"),
-            parent_dir,
             self.workspace_root
         ]
 
