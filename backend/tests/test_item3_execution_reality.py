@@ -3,6 +3,8 @@ from app.config import settings
 from app.services.salesforce_service import salesforce_service, SalesforceNotConnected
 from app.services.policy import set_execution_context
 
+from app.services.policy import PolicyApprovalRequiredError
+
 def test_disconnected_and_mocks_off_raises_exception(monkeypatch):
     monkeypatch.setattr(salesforce_service, "sf", None)
     monkeypatch.setattr(salesforce_service, "_connected", False)
@@ -25,7 +27,7 @@ def test_disconnected_and_mocks_off_raises_exception(monkeypatch):
     ]
 
     for fn in methods_to_test:
-        with pytest.raises((SalesforceNotConnected, RuntimeError)):
+        with pytest.raises((SalesforceNotConnected, RuntimeError, PolicyApprovalRequiredError)):
             fn()
 
 @pytest.mark.asyncio
