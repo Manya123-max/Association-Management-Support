@@ -287,7 +287,7 @@ class TicketClassifier:
                         target_system="Salesforce",
                         action="ASSIGN_PERM_SET",
                         object_name="PermissionSetAssignment",
-                        payload={"permission_set": "Sales_Manager", "project_id": project_id},
+                        payload={"permission_set": None, "project_id": project_id},
                         risk_level="MEDIUM"
                     ),
                     ResolutionStep(

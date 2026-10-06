@@ -119,6 +119,21 @@ class CoordinatorAgent:
             req = access_extractor_service.extract(ticket)
             if req and req.family and req.family != "other":
                 logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
+                if req.missing_fields:
+                    missing_str = ", ".join(req.missing_fields)
+                    err_msg = f"⚠️ **[NexusOps] Access Ticket Incomplete**\n\nMissing required fields: `{missing_str}`. Please update ticket with details."
+                    await jira_service.add_comment(issue_key, err_msg)
+                    try:
+                        await jira_service.transition_issue(issue_key, "Needs Info")
+                    except Exception:
+                        pass
+                    return {
+                        "status": "needs_info",
+                        "issue_key": issue_key,
+                        "family": req.family,
+                        "missing_fields": req.missing_fields,
+                        "message": f"Access ticket incomplete: missing {missing_str}"
+                    }
                 return await self.coordinate_access_ticket(issue_key)
         except Exception as e:
             logger.warning(f"[Coordinator] Access extraction check failed for {issue_key}: {e}")

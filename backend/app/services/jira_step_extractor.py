@@ -110,7 +110,7 @@ class JiraStepExtractor:
                     action = "ASSIGN_PERM_SET"
                     target_obj = "PermissionSetAssignment"
                     perm_match = re.search(r"permission set\s+['\"]?([a-zA-Z0-9_]+)['\"]?", clean_line, re.IGNORECASE)
-                    perm_name = perm_match.group(1) if perm_match else "Sales_Manager"
+                    perm_name = perm_match.group(1) if perm_match else None
                     params = {"permission_set": perm_name}
                 elif "create" in line_lower or "add" in line_lower:
                     action = "CREATE_RECORD"
