@@ -908,6 +908,10 @@ class SalesforceService:
         """
         Retrieves field metadata (API names, types, labels, required flags) for a Salesforce object.
         """
+        clean_name = str(object_name).strip()
+        if clean_name in ["External_Id", "External_Id__c", "Id", "Name", "Action"]:
+            return {"object_name": clean_name, "label": clean_name, "total_fields": 0, "fields": [], "mock": True}
+
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
 
         if not self.sf or not self._connected:
@@ -1002,6 +1006,10 @@ class SalesforceService:
         Introspects lookup relationships and External ID fields for an SObject dynamically.
         Used by TopologicalDataPlanner for multi-object hierarchical dependency sorting.
         """
+        clean_name = str(object_name).strip()
+        if clean_name in ["External_Id", "External_Id__c", "Id", "Name", "Action"]:
+            return {"object_name": clean_name, "lookups": [], "external_id_field": None, "mock": True}
+
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
 
         lookups = []
