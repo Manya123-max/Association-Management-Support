@@ -17,10 +17,9 @@ logger.setLevel(logging.INFO)
 
 class ApprovalStore:
     """
-<<<<<<< HEAD
     Authoritative Database-Backed & Concurrency-Safe Store for staged pending plans,
     plan hashes, single-use approvals, expiration enforcement, and replay prevention.
-    Persists all approval records directly to PostgreSQL.
+    Persists all approval records directly to PostgreSQL with in-memory fallback.
     """
 
     def __init__(self):
@@ -28,23 +27,9 @@ class ApprovalStore:
         self._fallback_pending: Dict[str, Dict[str, Any]] = {}
         self._fallback_approvals: Dict[str, Dict[str, Any]] = {}
         self._fallback_used_hashes: Set[tuple] = set()
-=======
-    In-memory and persistent store for staged pending plans, plan hashes, single-use approvals, and replay prevention.
-    
-    STATE MACHINE STATES:
-    - PENDING (PENDING_APPROVAL)
-    - APPROVED_EXECUTING
-    - EXECUTED_VERIFIED
-    - EXECUTED_FAILED
-    - REJECTED
-    - EXPIRED
-    """
-
-    def __init__(self):
-        self._pending_plans: Dict[str, Dict[str, Any]] = {}
-        self._approvals: Dict[str, Dict[str, Any]] = {}
-        self._used_hashes: Set[tuple] = set()
->>>>>>> 3ce6a4dae8587168854cefd172f067885ab945f2
+        self._pending_plans: Dict[str, Dict[str, Any]] = self._fallback_pending
+        self._approvals: Dict[str, Dict[str, Any]] = self._fallback_approvals
+        self._used_hashes: Set[tuple] = self._fallback_used_hashes
 
     def compute_plan_hash(self, issue_key: str, plan_data: Dict[str, Any]) -> str:
         """
@@ -65,10 +50,7 @@ class ApprovalStore:
     def stage_pending_plan(self, issue_key: str, plan_data: Dict[str, Any], ttl_seconds: int = 3600) -> str:
         """
         Stages a pending plan for a ticket awaiting human approval. Computes and attaches plan_hash.
-<<<<<<< HEAD
         Persists authoritative record into PostgreSQL approvals table.
-=======
->>>>>>> 3ce6a4dae8587168854cefd172f067885ab945f2
         """
         clean_key = issue_key.upper().strip()
         ops = plan_data.get("operations", [])
@@ -240,7 +222,6 @@ class ApprovalStore:
         client_plan_hash: str
     ) -> Dict[str, Any]:
         """
-<<<<<<< HEAD
         Validates and records a single-use approval atomically in PostgreSQL.
         
         Security Controls Enforced:
@@ -509,7 +490,6 @@ class ApprovalStore:
     def clear_ticket(self, issue_key: str):
         """Removes pending approval records for this ticket."""
         clean_key = issue_key.upper().strip()
-<<<<<<< HEAD
         try:
             with SyncSessionLocal() as session:
                 del_stmt = delete(Approval).where(
@@ -524,14 +504,11 @@ class ApprovalStore:
         self._fallback_pending.pop(clean_key, None)
         self._fallback_used_hashes = {k for k in self._fallback_used_hashes if k[0] != clean_key}
         self._fallback_approvals = {k: v for k, v in self._fallback_approvals.items() if k[0] != clean_key}
-
-=======
         if clean_key in self._pending_plans:
             del self._pending_plans[clean_key]
         self._used_hashes = {k for k in self._used_hashes if k[0] != clean_key}
         self._approvals = {k: v for k, v in self._approvals.items() if k[0] != clean_key}
         logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
->>>>>>> 3ce6a4dae8587168854cefd172f067885ab945f2
 
 approval_store = ApprovalStore()
 
