@@ -55,15 +55,24 @@ class Settings(BaseSettings):
     @property
     def async_db_url(self) -> str:
         if self.database_url:
-            return self.database_url
+            url = self.database_url
+            if "@cms-db:5432" in url and not os.path.exists("/.dockerenv"):
+                url = url.replace("@cms-db:5432", f"@{self.postgres_host}:{self.postgres_port}")
+            return url
         return f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
     @property
     def sync_db_url(self) -> str:
         if self.sync_database_url:
-            return self.sync_database_url
+            url = self.sync_database_url
+            if "@cms-db:5432" in url and not os.path.exists("/.dockerenv"):
+                url = url.replace("@cms-db:5432", f"@{self.postgres_host}:{self.postgres_port}")
+            return url
         if self.database_url:
-            return self.database_url.replace("postgresql+asyncpg://", "postgresql+psycopg2://")
+            url = self.database_url.replace("postgresql+asyncpg://", "postgresql+psycopg2://")
+            if "@cms-db:5432" in url and not os.path.exists("/.dockerenv"):
+                url = url.replace("@cms-db:5432", f"@{self.postgres_host}:{self.postgres_port}")
+            return url
         return f"postgresql+psycopg2://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
     @property

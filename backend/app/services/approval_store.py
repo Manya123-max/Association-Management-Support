@@ -165,7 +165,6 @@ class ApprovalStore:
 
         # Update memory fallback
         self._fallback_pending[clean_key] = staged_plan
-        self._pending_plans[clean_key] = staged_plan
         try:
             from app.api.v1.events import broadcast_event
             broadcast_event("plan_staged", {"ticket_id": clean_key, "status": "Pending Approval", "plan": staged_plan})
@@ -179,7 +178,8 @@ class ApprovalStore:
         Enforces expiration: if expired, marks status as 'expired' in DB.
         """
         clean_key = issue_key.upper().strip()
-# 1. Query PostgreSQL
+
+        # 1. Query PostgreSQL
         try:
             with SyncSessionLocal() as session:
                 stmt = select(Approval).where(
@@ -359,10 +359,17 @@ class ApprovalStore:
         client_plan_hash: str
     ) -> Dict[str, Any]:
         """Fallback memory implementation for tests run without live DB."""
+        # 1. Check if already approved / replay attack
+        if client_plan_hash:
+            scoped_key = (clean_key, client_plan_hash)
+            if scoped_key in self._fallback_used_hashes or any(k[0] == clean_key for k in self._fallback_used_hashes):
+                raise HTTPException(status_code=409, detail=f"Replay Attack Prevented: Approval for ticket '{clean_key}' is already consumed.")
+
         plan = self._fallback_pending.get(clean_key)
         if not plan:
             raise HTTPException(status_code=404, detail=f"No pending plan found awaiting approval for ticket {clean_key}.")
 
+        # 2. Mandatory plan_hash check
         if not client_plan_hash or not str(client_plan_hash).strip():
             raise HTTPException(
                 status_code=400,

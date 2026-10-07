@@ -1,7 +1,14 @@
+import os
+import sys
 import hmac
 import hashlib
 import time
 import pytest
+
+backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+if backend_dir not in sys.path:
+    sys.path.insert(0, backend_dir)
+
 from fastapi.testclient import TestClient
 from app.main import app
 from app.config import settings
