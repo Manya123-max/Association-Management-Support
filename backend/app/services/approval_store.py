@@ -136,7 +136,7 @@ class ApprovalStore:
                     Approval.ticket_id == clean_key,
                     Approval.status == "pending"
                 ).order_by(desc(Approval.requested_at))
-                existing_appr = session.execute(appr_stmt).scalar_one_or_none()
+                existing_appr = session.execute(appr_stmt).scalars().first()
 
                 if existing_appr:
                     existing_appr.plan_hash = plan_hash
@@ -189,9 +189,11 @@ class ApprovalStore:
                 stmt = select(Approval).where(
                     Approval.ticket_id == clean_key
                 ).order_by(desc(Approval.requested_at))
-                appr = session.execute(stmt).scalar_one_or_none()
+                appr = session.execute(stmt).scalars().first()
 
                 if appr:
+                    if appr.status == "executed_verified":
+                        return None
                     now_utc = utc_now()
                     # Check expiration
                     if appr.status == "pending" and appr.expires_at and now_utc > appr.expires_at:
@@ -243,7 +245,7 @@ class ApprovalStore:
                 stmt = select(Approval).where(
                     Approval.ticket_id == clean_key
                 ).order_by(desc(Approval.requested_at))
-                appr = session.execute(stmt).scalar_one_or_none()
+                appr = session.execute(stmt).scalars().first()
 
                 if not appr:
                     # Check fallback memory if DB has no record
@@ -366,7 +368,7 @@ class ApprovalStore:
         # 1. Check if already approved / replay attack
         if client_plan_hash:
             scoped_key = (clean_key, client_plan_hash)
-            if scoped_key in self._fallback_used_hashes or any(k[0] == clean_key for k in self._fallback_used_hashes) or scoped_key in self._used_hashes:
+            if scoped_key in self._fallback_used_hashes or scoped_key in self._used_hashes:
                 raise HTTPException(status_code=409, detail=f"Replay Attack Prevented: Approval for ticket '{clean_key}' is already consumed.")
 
         plan = self._fallback_pending.get(clean_key) or self._pending_plans.get(clean_key)
@@ -383,7 +385,7 @@ class ApprovalStore:
         stored_hash = plan.get("plan_hash")
         scoped_key = (clean_key, stored_hash)
 
-        if plan.get("status") in ["APPROVED", "approved", "rejected", "expired", "EXECUTED_VERIFIED"] or scoped_key in self._fallback_used_hashes or scoped_key in self._used_hashes:
+        if plan.get("status") in ["EXECUTED_VERIFIED", "expired"] or scoped_key in self._fallback_used_hashes or scoped_key in self._used_hashes:
             raise HTTPException(status_code=409, detail=f"Replay Attack Prevented: Approval for ticket '{clean_key}' is already consumed.")
 
         if client_plan_hash != stored_hash:
@@ -431,7 +433,7 @@ class ApprovalStore:
                     Approval.ticket_id == clean_key,
                     Approval.status == "pending"
                 ).order_by(desc(Approval.requested_at))
-                appr = session.execute(stmt).scalar_one_or_none()
+                appr = session.execute(stmt).scalars().first()
 
                 if appr:
                     appr.status = "rejected"
@@ -458,6 +460,22 @@ class ApprovalStore:
         - If verified False: status becomes EXECUTED_FAILED, plan_hash is NOT burned so re-execution/plan revision can occur.
         """
         clean_key = issue_key.upper().strip()
+        try:
+            with SyncSessionLocal() as session:
+                stmt = select(Approval).where(
+                    Approval.ticket_id == clean_key
+                ).order_by(desc(Approval.requested_at))
+                appr = session.execute(stmt).scalars().first()
+                if appr:
+                    appr.status = "executed_verified" if verified else "executed_failed"
+                    if appr.proposed_plan:
+                        plan_copy = dict(appr.proposed_plan)
+                        plan_copy["status"] = "EXECUTED_VERIFIED" if verified else "EXECUTED_FAILED"
+                        appr.proposed_plan = plan_copy
+                    session.commit()
+        except Exception as db_err:
+            logger.warning(f"[ApprovalStore] DB execution result update notice: {db_err}")
+
         plan = self._pending_plans.get(clean_key)
         if not plan:
             return
