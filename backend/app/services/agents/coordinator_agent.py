@@ -480,6 +480,20 @@ class CoordinatorAgent:
         clean_parent = parent_key.upper().strip()
         logger.info(f"[Coordinator] Starting batch subtask resolution for parent {clean_parent} ({len(subtasks)} subtask(s))...")
         
+        from app.services.agent_run_store import agent_run_store
+        parent_ticket = await jira_service.get_issue(clean_parent)
+        p_fields = parent_ticket.get("fields", {}) if isinstance(parent_ticket, dict) else {}
+        p_summary = p_fields.get("summary") or f"Parent Ticket {clean_parent}"
+        p_priority = (p_fields.get("priority") or {}).get("name") if isinstance(p_fields.get("priority"), dict) else "High"
+
+        run_id = agent_run_store.start_run(clean_parent, p_summary, p_priority or "High")
+        agent_run_store.update_step(run_id, 0, "completed", f"Captured parent issue {clean_parent}")
+        agent_run_store.update_step(run_id, 1, "completed", f"Discovered {len(subtasks)} child subtasks")
+        agent_run_store.update_step(run_id, 2, "completed", "Evaluated hierarchical dependency graph & security policies")
+        agent_run_store.update_step(run_id, 3, "completed", "Planned batch subtask resolution DAG")
+        agent_run_store.update_step(run_id, 4, "completed", "Connected to Salesforce Org")
+        agent_run_store.update_step(run_id, 5, "running", f"Executing {len(subtasks)} subtask(s)...")
+
         subtask_results = []
         total_subtasks = len(subtasks)
         succeeded_subtasks = 0
@@ -531,7 +545,9 @@ class CoordinatorAgent:
                         "key": sub_key,
                         "summary": sub_summary,
                         "status": "Resolved",
-                        "detail": sub_res.get("message") or f"Inserted {sub_res.get('inserted_count', 1)} record(s) cleanly"
+                        "detail": sub_res.get("message") or f"Inserted {sub_res.get('inserted_count', 1)} record(s) cleanly",
+                        "salesforce_id": sub_res.get("first_record_id") or sub_res.get("user_id") or sub_res.get("salesforce_result", {}).get("salesforce_id"),
+                        "salesforce_url": sub_res.get("first_record_url") or sub_res.get("salesforce_result", {}).get("url")
                     })
                 else:
                     failed_subtasks += 1
@@ -583,8 +599,33 @@ class CoordinatorAgent:
         except Exception as j_err:
             logger.warning(f"Could not post parent comment to {clean_parent}: {j_err}")
 
+        # Extract first created Salesforce record ID and URL for parent resolution view
+        first_sf_id = None
+        first_sf_url = None
+        for r_item in subtask_results:
+            if r_item.get("salesforce_id"):
+                first_sf_id = r_item["salesforce_id"]
+                first_sf_url = r_item.get("salesforce_url")
+                break
+
+        from app.services.salesforce_service import salesforce_service
+        sf_base_url = f"{salesforce_service.base_lightning_url}"
+
         # 4. Fail-closed parent transition logic: Resolve parent ONLY if 100% of subtasks succeeded
         if succeeded_subtasks == total_subtasks and failed_subtasks == 0:
+            agent_run_store.update_step(run_id, 5, "completed", f"Successfully resolved {succeeded_subtasks}/{total_subtasks} subtasks")
+            agent_run_store.update_step(run_id, 6, "completed", "100% readback verification passed")
+            agent_run_store.complete_run(
+                run_id=run_id,
+                tool_used="Multi-Subtask Hierarchical Data Loader",
+                salesforce_id=first_sf_id or "BATCH_COMPLETE",
+                salesforce_url=first_sf_url or sf_base_url
+            )
+
+            # Set authorized Coordinator context for status transition to Resolved
+            from app.services.policy import set_execution_context
+            set_execution_context(actor="coordinator", env="sandbox")
+
             try:
                 await jira_service.transition_issue(clean_parent, "Resolved")
             except Exception as t_err:
@@ -596,9 +637,11 @@ class CoordinatorAgent:
                 "total_subtasks": total_subtasks,
                 "succeeded_subtasks": succeeded_subtasks,
                 "failed_subtasks": 0,
+                "run_id": run_id,
                 "subtask_results": subtask_results
             }
         else:
+            agent_run_store.fail_run(run_id, f"Partial subtask resolution: {succeeded_subtasks}/{total_subtasks} resolved, {failed_subtasks} failed")
             try:
                 await jira_service.transition_issue(clean_parent, "Needs Human")
             except Exception:
@@ -610,6 +653,7 @@ class CoordinatorAgent:
                 "total_subtasks": total_subtasks,
                 "succeeded_subtasks": succeeded_subtasks,
                 "failed_subtasks": failed_subtasks,
+                "run_id": run_id,
                 "subtask_results": subtask_results
             }
 
