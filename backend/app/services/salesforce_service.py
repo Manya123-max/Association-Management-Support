@@ -1161,8 +1161,8 @@ class SalesforceService:
                                     rec_id = f"upserted-{ext_id_val}"
                                 return rec_id, "upsert"
                             except Exception as u_ex:
-                                if "Provided external ID field does not exist" in str(u_ex) or "NOT_FOUND" in str(u_ex):
-                                    rec_payload[upsert_field] = ext_id_val
+                                u_err_str = str(u_ex)
+                                if "Provided external ID field does not exist" in u_err_str or "NOT_FOUND" in u_err_str or "INVALID_FIELD" in u_err_str or "No such column" in u_err_str:
                                     res = sf_obj.create(rec_payload)
                                     rec_id = res.get("id") if isinstance(res, dict) else str(res)
                                     return rec_id, "insert"
