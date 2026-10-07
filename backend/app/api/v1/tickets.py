@@ -136,13 +136,22 @@ async def get_ticket_resolution_plan(
 ):
     """
     Fetches the staged pending resolution plan for a ticket awaiting human approval.
-    Raises 404 if no plan exists. Never classifies on the fly.
+    Returns plan_exists: False if no plan is currently staged.
     """
     clean_key = issue_key.upper().strip()
     plan = approval_store.get_pending_plan(clean_key)
     if not plan:
-        raise HTTPException(status_code=404, detail=f"No staged pending plan found for ticket {clean_key}.")
-    return plan
+        return {
+            "plan_exists": False,
+            "status": "NO_PLAN",
+            "issue_key": clean_key,
+            "detail": f"No staged pending plan found for ticket {clean_key}."
+        }
+    if isinstance(plan, dict):
+        plan_copy = dict(plan)
+        plan_copy["plan_exists"] = True
+        return plan_copy
+    return {"plan_exists": True, "plan": plan}
 
 @router.post("/{issue_key}/approve", response_model=Dict[str, Any])
 async def approve_and_execute_plan(
