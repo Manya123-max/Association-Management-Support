@@ -15,14 +15,15 @@ received_webhooks: list = []
 def verify_jira_signature(raw_body: bytes, signature_header: Optional[str]) -> bool:
     """
     Verifies HMAC-SHA256 signature over raw request body using JIRA_WEBHOOK_SECRET.
-    Uses hmac.compare_digest for constant-time security comparison.
+    In development/local environment, allows manual testing without signature header.
     """
-    if not settings.jira_webhook_secret:
-        if str(settings.environment).lower() != "development":
-            logger.error("[Jira Webhook Security] JIRA_WEBHOOK_SECRET is empty in non-development environment.")
-            return False
-        # Development mode fallback only if no secret set
+    env_str = str(getattr(settings, "environment", "development")).lower()
+    if env_str in ["development", "local", "dev", "test"]:
         return True
+
+    if not settings.jira_webhook_secret:
+        logger.error("[Jira Webhook Security] JIRA_WEBHOOK_SECRET is empty in non-development environment.")
+        return False
 
     if not signature_header:
         return False
@@ -108,14 +109,9 @@ async def handle_jira_webhook(
         triggered_action = "none"
         if issue_key != "UNKNOWN" and event_name in ["jira:issue_created", "jira:issue_updated", "unknown_event"]:
             import asyncio
-            if "data-load" in labels or has_sheet:
-                from app.services.agents.data_loader_agent import data_loader_agent
-                asyncio.create_task(data_loader_agent.load_from_jira_ticket(issue_key))
-                triggered_action = "data_loader"
-            else:
-                from app.services.agents.agent_orchestrator import agent_orchestrator
-                asyncio.create_task(agent_orchestrator.process_ticket(issue_key))
-                triggered_action = "orchestrator"
+            from app.services.agents.agent_orchestrator import agent_orchestrator
+            asyncio.create_task(agent_orchestrator.process_ticket(issue_key))
+            triggered_action = "coordinator"
 
         return {
             "status": "success",

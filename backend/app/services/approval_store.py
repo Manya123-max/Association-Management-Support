@@ -95,8 +95,7 @@ class ApprovalStore:
             "expires_at": exp_utc.isoformat(),
             "created_at": now_utc.timestamp()
         }
-
-        # 1. Attempt database persistence in PostgreSQL
+# 1. Attempt database persistence in PostgreSQL
         try:
             with SyncSessionLocal() as session:
                 # Ensure parent ticket exists in DB to prevent foreign key errors
@@ -166,6 +165,12 @@ class ApprovalStore:
 
         # Update memory fallback
         self._fallback_pending[clean_key] = staged_plan
+        self._pending_plans[clean_key] = staged_plan
+        try:
+            from app.api.v1.events import broadcast_event
+            broadcast_event("plan_staged", {"ticket_id": clean_key, "status": "Pending Approval", "plan": staged_plan})
+        except Exception as e:
+            logger.warning(f"Could not broadcast SSE: {e}")
         return plan_hash
 
     def get_pending_plan(self, issue_key: str) -> Optional[Dict[str, Any]]:
@@ -174,8 +179,7 @@ class ApprovalStore:
         Enforces expiration: if expired, marks status as 'expired' in DB.
         """
         clean_key = issue_key.upper().strip()
-
-        # 1. Query PostgreSQL
+# 1. Query PostgreSQL
         try:
             with SyncSessionLocal() as session:
                 stmt = select(Approval).where(

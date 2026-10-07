@@ -19,8 +19,8 @@ class FallbackDiagnosticService:
         """
         Maps raw Salesforce errors to clear root causes and 3-step human remediation guides.
         """
-        err_str = str(raw_error).lower()
-        base_sf_url = "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com"
+        from app.services.salesforce_service import salesforce_service
+        base_sf_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
 
         # Pattern 1: Insufficient Privileges / Missing Field-Level Security
         if any(k in err_str for k in ["insufficient", "privilege", "fls", "access", "denied"]):

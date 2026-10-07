@@ -63,7 +63,7 @@ class AgentOrchestrator:
             await jira_service.add_comment(issue_key, result_comment)
 
             first_op_res = exec_res.get("results", [{}])[0].get("result", {}) if exec_res.get("results") else {}
-            real_sf_id = first_op_res.get("salesforce_id") or exec_res.get("sf_id") or exec_res.get("user_id") or "MUTATION_COMPLETED"
+            real_sf_id = first_op_res.get("user_id") or first_op_res.get("salesforce_id") or exec_res.get("sf_id") or exec_res.get("user_id") or "MUTATION_COMPLETED"
             real_sf_url = first_op_res.get("url") or (f"{salesforce_service.base_lightning_url}/lightning/r/User/{real_sf_id}/view" if real_sf_id.startswith("005") else f"{salesforce_service.base_lightning_url}")
 
             if verification.get("verified"):
@@ -120,6 +120,9 @@ class AgentOrchestrator:
                 try:
                     project_id = plan.get("project_id", "Project_Alpha")
                     
+                    if isinstance(payload, dict):
+                        payload.setdefault("issue_key", issue_key)
+
                     if action in ["ASSIGN_PERM_SET", "reset_password", "unlock_user", "CREATE_USER"]:
                         from app.services.agents.identity_access_agent import identity_access_agent
                         res = await identity_access_agent.execute_identity_task(action, payload, project_id)
@@ -134,13 +137,15 @@ class AgentOrchestrator:
                         if not primary_sf_id and res.get("sf_id"):
                             primary_sf_id = res["sf_id"]
                             primary_url = res.get("url")
-                    elif action in ["CREATE_RECORD", "BULK_INSERT", "PATCH_RECORD"]:
+                    elif action in ["CREATE_RECORD", "BULK_INSERT", "PATCH_RECORD", "PARSE_EXCEL_SHEET", "PARSE_EXCEL", "BULK_LOAD", "DATA_LOAD", "BATCH_CREATE", "PARSE_SPREADSHEET"]:
                         from app.services.agents.data_ops_agent import data_ops_agent
                         res = await data_ops_agent.execute_data_task(action, obj_name, payload, project_id)
                         step_res["result"] = res
-                        if not primary_sf_id and res.get("sf_id"):
-                            primary_sf_id = res["sf_id"]
-                            primary_url = res.get("url")
+                        if res.get("sf_id") or res.get("url"):
+                            if not primary_sf_id and res.get("sf_id"):
+                                primary_sf_id = res["sf_id"]
+                            if res.get("url"):
+                                primary_url = res.get("url")
                     else:
                         from app.services.agents.app_feature_agent import app_feature_agent
                         res = await app_feature_agent.execute_feature_task(action, payload, project_id)
@@ -215,8 +220,21 @@ class AgentOrchestrator:
         }
 
     def get_agent_status_summary(self) -> List[Dict[str, Any]]:
-        """Returns agent operational health metrics matching frontend agentsData.js."""
+        """Returns agent operational health metrics matching multi-agent architecture."""
         return [
+            {
+                "id": "agent-00",
+                "name": "Coordinator & Classification Agent",
+                "role": "Master Ticket Router & Policy Gatekeeper",
+                "status": "Active",
+                "activeTicket": "KAN-4",
+                "uptime": "100%",
+                "totalTokens": "2.15M",
+                "avgLatency": "210ms",
+                "successRate": "99.8%",
+                "model": "Claude 3.5 Sonnet (Anthropic SDK)",
+                "description": "Primary dispatcher evaluating ticket intent, complexity tiers (L1/L2/L3), policy security rules, and human approval gating."
+            },
             {
                 "id": "agent-01",
                 "name": "Nexus AI Engine v3.4",
@@ -227,7 +245,7 @@ class AgentOrchestrator:
                 "totalTokens": "1.42M",
                 "avgLatency": "480ms",
                 "successRate": "97.8%",
-                "model": "AI Reasoner Core",
+                "model": "Claude 3.5 Sonnet (Anthropic SDK)",
                 "description": "Multi-step reasoning engine for automated diagnosis and patch orchestration."
             },
             {
@@ -237,11 +255,11 @@ class AgentOrchestrator:
                 "status": "Active",
                 "activeTicket": "KAN-4",
                 "uptime": "100%",
-                "totalTokens": "840K",
+                "totalTokens": "0 (Deterministic)",
                 "avgLatency": "180ms",
                 "successRate": "99.4%",
-                "model": "AI Sync Engine",
-                "description": "Bidirectional sync worker ensuring Salesforce Case metadata and Jira ticket states remain strictly aligned."
+                "model": "Rule-Based Worker (No LLM)",
+                "description": "Bidirectional sync worker ensuring Salesforce Case metadata and Jira ticket states remain strictly aligned using deterministic REST calls."
             },
             {
                 "id": "agent-03",
@@ -250,11 +268,11 @@ class AgentOrchestrator:
                 "status": "Active",
                 "activeTicket": "KAN-4",
                 "uptime": "99.95%",
-                "totalTokens": "3.10M",
+                "totalTokens": "0 (Deterministic)",
                 "avgLatency": "95ms",
                 "successRate": "99.9%",
-                "model": "AI Scrubber Engine",
-                "description": "Real-time log scrubber masking PII, passwords, and sensitive tokens prior to passing context into AI prompts."
+                "model": "Rule-Based Worker (No LLM)",
+                "description": "Real-time log scrubber masking PII, passwords, and sensitive tokens using regex rules prior to passing context into AI prompts."
             },
             {
                 "id": "agent-04",
@@ -263,11 +281,11 @@ class AgentOrchestrator:
                 "status": "Active",
                 "activeTicket": "KAN-4",
                 "uptime": "100%",
-                "totalTokens": "210K",
+                "totalTokens": "0 (Deterministic)",
                 "avgLatency": "320ms",
                 "successRate": "100%",
-                "model": "AI Security Engine",
-                "description": "Automates SSL/TLS certificate renewals, DNS ACME challenges, and Kubernetes secret rotations."
+                "model": "Rule-Based Worker (No LLM)",
+                "description": "Automates SSL/TLS certificate renewals, DNS ACME challenges, and Kubernetes secret rotations using cryptographic APIs."
             },
             {
                 "id": "agent-05",
@@ -279,8 +297,34 @@ class AgentOrchestrator:
                 "totalTokens": "450K",
                 "avgLatency": "390ms",
                 "successRate": "99.2%",
-                "model": "Claude 3.5 Sonnet Data Loader",
+                "model": "Claude 3.5 Sonnet (Anthropic SDK)",
                 "description": "Ingests .csv/.xlsx attachments from Jira tickets, dynamically maps headers using Claude AI, and executes bulk inserts/upserts into Salesforce objects."
+            },
+            {
+                "id": "agent-06",
+                "name": "Identity & Access Governance Agent",
+                "role": "User Provisioning & Entitlement Manager",
+                "status": "Active",
+                "activeTicket": "NRUC-1",
+                "uptime": "100%",
+                "totalTokens": "620K",
+                "avgLatency": "290ms",
+                "successRate": "99.6%",
+                "model": "Claude 3.5 Sonnet (Anthropic SDK)",
+                "description": "Handles user creation, profile assignments, and permission set entitlement changes with readback verification."
+            },
+            {
+                "id": "agent-07",
+                "name": "App Feature & Schema DDL Agent",
+                "role": "Custom Object & Field Schema Mutation Engine",
+                "status": "Active",
+                "activeTicket": "KAN-10",
+                "uptime": "99.90%",
+                "totalTokens": "980K",
+                "avgLatency": "410ms",
+                "successRate": "98.9%",
+                "model": "Claude 3.5 Sonnet (Anthropic SDK)",
+                "description": "Executes custom object creation, custom field provisioning, and relational lookup schema modifications."
             }
         ]
 

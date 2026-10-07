@@ -1,3 +1,4 @@
+import os
 import io
 import logging
 import re
@@ -367,95 +368,57 @@ class DataLoaderAgent:
             first_id = success_records[0]["salesforce_id"] if success_records else None
             first_url = success_records[0]["url"] if success_records else f"{salesforce_service.base_lightning_url}/lightning/o/{target_object}/list"
 
-            # If creating a Cycle_Plan__c parent, automatically create child Cycle_Plan_Target__c records linked to it
+            # Dynamic Multi-Sheet Topological Execution Engine for Hierarchical Data Load Category
             child_target_links = []
-            if target_object == "Cycle_Plan__c" and first_id:
+            sheet_dict = parsed.get("sheet_data", {})
+            if sheet_dict and len(sheet_dict) > 1:
                 try:
-                    logger.info(f"Ingesting complete multi-sheet Cycle Plan structure for parent {first_id}...")
-                    sheet_dict = parsed.get("sheet_data", {})
+                    from app.services.topological_data_planner import topological_data_planner
+                    logger.info(f"TopologicalDataPlanner analyzing {len(sheet_dict)} sheets for universal multi-object ingestion...")
+                    stages = topological_data_planner.plan_execution_stages(sheet_dict)
 
-                    # 1. Ingest Cycle__c parent object
-                    cycle_id = None
-                    try:
-                        plan_row = mapped_records[0] if mapped_records else {}
-                        cycle_name = plan_row.get("Cycle") or plan_row.get("Cycle__c") or "Q3 2026 Call Cycle"
-                        c_res = salesforce_service.bulk_insert_or_upsert("Cycle__c", [{"Name": str(cycle_name)}])
-                        if c_res.get("success_records"):
-                            cycle_id = c_res["success_records"][0]["salesforce_id"]
-                    except Exception as c_err:
-                        logger.warning(f"Cycle__c note: {c_err}")
+                    for stg in stages:
+                        stg_obj = stg["object_name"]
+                        stg_records = stg["records"]
+                        if not stg_records or stg_obj == target_object:
+                            continue
 
-                    # 2. Ingest Cycle Channel sheet
-                    chan_sheet_key = next((k for k in sheet_dict.keys() if "channel" in k.lower()), None)
-                    chan_rows = sheet_dict.get(chan_sheet_key, {}).get("records", []) if chan_sheet_key else []
-                    if chan_rows:
-                        chan_records = []
-                        for r in chan_rows:
-                            c_name = r.get("Channel Name") or r.get("Channel Label") or r.get("Name") or "Channel"
-                            c_rec = {
-                                "Name": str(c_name).strip(),
-                                "Channel_Label__c": str(r.get("Channel Label") or c_name).strip(),
-                                "Channel_Criteria__c": str(r.get("Channel Criteria") or "").strip()
-                            }
-                            if cycle_id:
-                                c_rec["Cycle__c"] = cycle_id
-                            chan_records.append(c_rec)
-                        chan_res = salesforce_service.bulk_insert_or_upsert("Cycle_Channel__c", chan_records)
-                        for c_rec in chan_res.get("success_records", []):
-                            child_target_links.append(f"- Channel `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
-                        inserted_count += chan_res.get("inserted_count", 0)
+                        logger.info(f"Executing Stage {stg['stage_number']}: Ingesting {len(stg_records)} records into {stg_obj}...")
+                        
+                        # Map relationship fields dynamically
+                        mapped_stg_records = []
+                        stg_rel_info = salesforce_service.get_sobject_relationships(stg_obj)
+                        lookups = stg_rel_info.get("lookups", [])
 
-                    # 3. Ingest Cycle Plan Target sheet
-                    target_sheet_key = next((k for k in sheet_dict.keys() if "target" in k.lower()), None)
-                    target_rows = sheet_dict.get(target_sheet_key, {}).get("records", []) if target_sheet_key else []
-                    if target_rows:
-                        target_records = []
-                        for r in target_rows:
-                            t_name = r.get("Target Name") or r.get("Target (HCP Account)") or r.get("Name") or "Target Doctor"
-                            t_rec = {
-                                "Name": str(t_name).strip(),
-                                "Cycle_Plan__c": first_id
-                            }
-                            if r.get("Overall Goal") is not None and str(r.get("Overall Goal")).strip() != "":
-                                try: t_rec["Overall_Goal__c"] = float(r.get("Overall Goal"))
-                                except: pass
-                            if r.get("Total Actual Activity Value") is not None and str(r.get("Total Actual Activity Value")).strip() != "":
-                                try: t_rec["Total_Actual_Activity_Value__c"] = float(r.get("Total Actual Activity Value"))
-                                except: pass
-                            target_records.append(t_rec)
-                        target_res = salesforce_service.bulk_insert_or_upsert("Cycle_Plan_Target__c", target_records)
-                        for c_rec in target_res.get("success_records", []):
-                            child_target_links.append(f"- Target `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
-                        inserted_count += target_res.get("inserted_count", 0)
+                        for r in stg_records:
+                            m_row = dict(r)
+                            # Wire lookups
+                            for lk in lookups:
+                                lk_field = lk.get("field_name")
+                                rel_name = lk.get("relationship_name")
+                                parent_objs = lk.get("reference_to", [])
+                                
+                                # Search record keys for matching lookup parent external ID
+                                for k, val in list(r.items()):
+                                    k_clean = k.lower().replace(" ", "_")
+                                    if val and (lk_field.lower() in k_clean or any(p.lower() in k_clean for p in parent_objs) or "external_id" in k_clean):
+                                        if rel_name:
+                                            m_row[rel_name] = {"External_Id__c": str(val).strip()}
+                            
+                            # Ensure Name field exists
+                            if "Name" not in m_row:
+                                name_val = m_row.get("Name") or m_row.get("Title") or m_row.get("Label") or list(m_row.values())[0] if m_row else f"{stg_obj} Record"
+                                m_row["Name"] = str(name_val)[:80]
 
-                    # 4. Ingest Cycle Product sheet
-                    prod_sheet_key = next((k for k in sheet_dict.keys() if "cycle product" in k.lower() or (k.lower() == "cycle product")), None)
-                    prod_rows = sheet_dict.get(prod_sheet_key, {}).get("records", []) if prod_sheet_key else []
-                    if prod_rows:
-                        prod_records = []
-                        for r in prod_rows:
-                            p_name = r.get("Cycle Product Name") or r.get("Product Name") or r.get("Name") or "Product"
-                            prod_records.append({"Name": str(p_name).strip()})
-                        prod_res = salesforce_service.bulk_insert_or_upsert("Cycle_Product__c", prod_records)
-                        for c_rec in prod_res.get("success_records", []):
-                            child_target_links.append(f"- Product `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
-                        inserted_count += prod_res.get("inserted_count", 0)
+                            mapped_stg_records.append(m_row)
 
-                    # 5. Ingest Cycle Plan Product sheet
-                    pp_sheet_key = next((k for k in sheet_dict.keys() if "cycle plan product" in k.lower() or "plan product" in k.lower()), None)
-                    pp_rows = sheet_dict.get(pp_sheet_key, {}).get("records", []) if pp_sheet_key else []
-                    if pp_rows:
-                        pp_records = []
-                        for r in pp_rows:
-                            pp_name = r.get("Cycle Plan Product Name") or r.get("Name") or "Cycle Plan Product"
-                            pp_records.append({"Name": str(pp_name).strip()})
-                        pp_res = salesforce_service.bulk_insert_or_upsert("Cycle_Plan_Product__c", pp_records)
-                        inserted_count += pp_res.get("inserted_count", 0)
-                        for c_rec in pp_res.get("success_records", [])[:5]:
-                            child_target_links.append(f"- Plan Product `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
+                        stg_res = salesforce_service.bulk_insert_or_upsert(stg_obj, mapped_stg_records, upsert_field="External_Id__c")
+                        inserted_count += stg_res.get("inserted_count", 0)
+                        for c_rec in stg_res.get("success_records", [])[:3]:
+                            child_target_links.append(f"- Stage {stg['stage_number']} (`{stg_obj}`) `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
 
-                except Exception as child_err:
-                    logger.warning(f"Multi-sheet ingestion note: {child_err}")
+                except Exception as topo_err:
+                    logger.warning(f"Topological multi-sheet execution note: {topo_err}")
 
             # Post Markdown Audit Table to Jira
             record_links = []

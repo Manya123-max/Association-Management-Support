@@ -4,6 +4,8 @@ from typing import Dict, Any, List
 from app.services.memory.episodic_memory_service import episodic_memory_service
 from app.services.jira_service import jira_service
 
+from app.services.salesforce_service import salesforce_service
+
 logger = logging.getLogger("reporting_agent")
 logger.setLevel(logging.INFO)
 
@@ -28,7 +30,10 @@ class ReportingAgent:
         logger.info(f"[ReportingAgent] Generating audit report for ticket {ticket_id} ({project_id})...")
         
         sf_id = execution_results.get("sf_id") or execution_results.get("primary_sf_id") or "SFDC_RECORD"
-        sf_url = execution_results.get("url") or f"https://salesforce.com/{sf_id}"
+        sf_url = execution_results.get("url")
+        if not sf_url or "https://salesforce.com/" in sf_url:
+            base_url = salesforce_service.base_lightning_url
+            sf_url = f"{base_url}/lightning/r/Case/{sf_id}/view" if (sf_id and sf_id.startswith("500")) else f"{base_url}/lightning/page/home"
         steps = execution_results.get("results") or []
         executed_tool_names = [s.get("action", "ACTION") for s in steps]
 

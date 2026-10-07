@@ -113,19 +113,34 @@ async def check_salesforce_health():
 
 @router.post("/issues/{issue_key}/resolve-with-claude", response_model=Dict[str, Any])
 async def resolve_ticket_via_claude(issue_key: str):
-    """Trigger Claude SDK Agent to process Jira issue and create Case record in Salesforce."""
-    from app.services.claude_agent_service import claude_agent_service
+    """Legacy endpoint: routes issue processing to unified Agent Orchestrator & Coordinator."""
+    from app.services.agents.agent_orchestrator import agent_orchestrator
     try:
-        return await claude_agent_service.process_jira_ticket(issue_key)
+        return await agent_orchestrator.process_ticket(issue_key.upper().strip())
     except Exception as e:
+        err_msg = str(e)
+        if "Policy REQUIRE_APPROVAL" in err_msg or "requires explicit Tier" in err_msg:
+            return {
+                "status": "awaiting_approval",
+                "issue_key": issue_key,
+                "requires_approval": True,
+                "reason": err_msg,
+                "message": f"Operation requires Human Approval. Use POST /api/v1/tickets/{issue_key}/approve to authorize."
+            }
         raise HTTPException(status_code=500, detail=f"AI Agent Execution Failed: {str(e)}")
 
 @router.post("/issues/{issue_key}/approve", response_model=Dict[str, Any])
 async def approve_ticket_action(issue_key: str):
-    """Human manager approval endpoint to execute paused high-effort / sensitive Salesforce action."""
-    from app.services.claude_agent_service import claude_agent_service
+    """Legacy approval endpoint: delegates approval execution to approval_store & orchestrator."""
+    from app.services.approval_store import approval_store
+    from app.services.agents.agent_orchestrator import agent_orchestrator
+    clean_key = issue_key.upper().strip()
+    staged_plan = approval_store.get_pending_plan(clean_key)
+    if not staged_plan:
+        raise HTTPException(status_code=404, detail=f"No staged pending plan found for {clean_key}")
     try:
-        return await claude_agent_service.approve_jira_ticket(issue_key)
+        return await agent_orchestrator.execute_approved_plan(staged_plan)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Approval Execution Failed: {str(e)}")
+
 

@@ -100,9 +100,10 @@ async def get_agent_run_by_ticket(ticket_id: str):
                 sf_id_match = re.search(r"(?:00Q|500|001|003)[A-Za-z0-9]{12,15}", body_text)
                 sf_id = sf_id_match.group(0) if sf_id_match else None
 
-                url_match = re.search(r"https://[^\s\"\'\)\>]+salesforce\.com[^\s\"\'\)\>]*", body_text)
+                from app.services.salesforce_service import salesforce_service
+                base_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
                 sf_url = url_match.group(0) if url_match else (
-                    f"https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/r/Lead/{sf_id}/view" if sf_id else None
+                    f"{base_url}/lightning/r/Lead/{sf_id}/view" if sf_id else None
                 )
 
                 now = time.time()
@@ -192,4 +193,65 @@ async def load_data_from_jira_ticket(issue_key: str, payload: Dict[str, Any] = B
     from app.services.agents.data_loader_agent import data_loader_agent
     override_object = payload.get("target_object")
     return await data_loader_agent.load_from_jira_ticket(issue_key=issue_key.upper(), override_object=override_object)
+
+
+@router.post("/identity/execute", response_model=Dict[str, Any])
+async def execute_identity_task(payload: Dict[str, Any] = Body(...)):
+    """
+    Triggers Agent 06 (Identity & Access Governance Agent).
+    Executes user provisioning (CREATE_USER), password resets, account unlocks, and permission set assignments (ASSIGN_PERM_SET).
+    """
+    from app.services.agents.identity_access_agent import identity_access_agent
+    action = payload.get("action", "CREATE_USER")
+    project_id = payload.get("project_id", "Project_Alpha")
+    return await identity_access_agent.execute_identity_task(task_action=action, payload=payload, project_id=project_id)
+
+
+@router.post("/schema/execute", response_model=Dict[str, Any])
+async def execute_schema_task(payload: Dict[str, Any] = Body(...)):
+    """
+    Triggers Agent 07 (App Feature & Schema DDL Agent).
+    Executes Tooling API & Metadata API operations for Custom Fields, Custom Objects, Relationships, and Picklists.
+    """
+    from app.services.agents.schema_admin_agent import schema_admin_agent
+    action = payload.get("action", "TOOLING_DDL_FIELD")
+    object_name = payload.get("object_name", "Case")
+    project_id = payload.get("project_id", "Project_Alpha")
+    return await schema_admin_agent.execute_schema_task(task_action=action, object_name=object_name, payload=payload, project_id=project_id)
+
+
+@router.post("/data-ops/execute", response_model=Dict[str, Any])
+async def execute_data_ops_task(payload: Dict[str, Any] = Body(...)):
+    """
+    Triggers Data Operations Agent.
+    Executes single/bulk record creation, modification, and foreign key relationship linking across target data models.
+    """
+    from app.services.agents.data_ops_agent import data_ops_agent
+    action = payload.get("action", "CREATE_RECORD")
+    object_name = payload.get("object_name", "Case")
+    project_id = payload.get("project_id", "Project_Alpha")
+    return await data_ops_agent.execute_data_task(task_action=action, object_name=object_name, payload=payload, project_id=project_id)
+
+
+@router.post("/log-sanitizer/sanitize", response_model=Dict[str, Any])
+async def sanitize_log_payload(payload: Dict[str, Any] = Body(...)):
+    """
+    Triggers Agent 03 (Log Sanitizer & Auto-Fixer Agent).
+    Scrubs PII, credit cards, passwords, and sensitive API tokens from log text before AI prompt ingestion.
+    """
+    from app.services.agents.log_sanitizer_agent import log_sanitizer_agent
+    raw_text = payload.get("text", "") or payload.get("log", "")
+    return await log_sanitizer_agent.sanitize_logs(raw_text)
+
+
+@router.post("/infra-cert/renew", response_model=Dict[str, Any])
+async def renew_infrastructure_cert(payload: Dict[str, Any] = Body(default={})):
+    """
+    Triggers Agent 04 (CertManager & Infrastructure Agent).
+    Automates SSL/TLS certificate renewals, DNS ACME challenges, and Kubernetes secret rotations using cryptographic APIs.
+    """
+    from app.services.agents.infra_cert_agent import infra_cert_agent
+    domain = payload.get("domain", "api.forcecloudlabs.com")
+    return await infra_cert_agent.inspect_and_renew_cert(domain)
+
 

@@ -21,12 +21,14 @@ class DocumentReaderService:
     def __init__(self):
         # Base workspace paths to search for attachments & documents
         self.workspace_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        parent_dir = os.path.dirname(self.workspace_root)
         self.search_dirs = [
             os.path.join(self.workspace_root, "backend", "data"),
             os.path.join(self.workspace_root, "downloads"),
             os.path.join(self.workspace_root, "Ticket_level"),
             os.path.join(self.workspace_root, "analyzed data"),
             os.path.join(self.workspace_root, "uploads"),
+            parent_dir,
             self.workspace_root
         ]
 
@@ -37,6 +39,7 @@ class DocumentReaderService:
         found_docs = []
         seen_paths = set()
         clean_key = issue_key.upper().strip()
+        text_lower = text_context.lower()
 
         # Extensions to match via Glob
         extensions = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.csv", "*.xlsx", "*.xls", "*.txt", "*.pdf"]
@@ -60,12 +63,27 @@ class DocumentReaderService:
                             "size_bytes": os.path.getsize(filepath)
                         })
 
-                # Also search shallow directory level for general uploads/downloads
+                # 2. General spreadsheet matching for data load tickets (e.g., Cycle_Planning_Data.xlsx, data.csv)
+                if ext in ["*.csv", "*.xlsx", "*.xls"]:
+                    shallow_pattern = os.path.join(search_dir, ext)
+                    for filepath in glob.glob(shallow_pattern):
+                        fname = os.path.basename(filepath).lower()
+                        if filepath not in seen_paths and os.path.isfile(filepath) and fname not in excluded_files:
+                            # Match if filename or keywords are mentioned in text_context or standard data files
+                            if (fname in text_lower or "cycle_planning" in fname or "cycle" in fname or "data" in fname or "upload" in fname or "attachment" in fname):
+                                seen_paths.add(filepath)
+                                found_docs.append({
+                                    "filepath": filepath,
+                                    "filename": os.path.basename(filepath),
+                                    "match_type": "spreadsheet_context_match",
+                                    "size_bytes": os.path.getsize(filepath)
+                                })
+
+                # 3. Grep search inside text files for ticket key
                 shallow_pattern = os.path.join(search_dir, ext)
                 for filepath in glob.glob(shallow_pattern):
                     fname = os.path.basename(filepath).lower()
                     if filepath not in seen_paths and os.path.isfile(filepath) and fname not in excluded_files:
-                        # 2. Grep search inside text files for ticket key
                         is_match = False
                         if filepath.endswith((".txt", ".csv")):
                             try:

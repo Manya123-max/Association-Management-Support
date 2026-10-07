@@ -41,9 +41,11 @@ class JiraWebhookService:
 
     async def process_webhook(self, session: AsyncSession, headers: Dict[str, str], payload: Dict[str, Any]) -> Dict[str, Any]:
         """Process incoming Jira Webhook payload idempotently."""
-        # 1. Security Signature Verification (optional if secret configured)
-        if JIRA_WEBHOOK_SECRET:
-            sig = headers.get("x-hub-signature") or headers.get("x-jira-signature")
+        from app.config import settings
+        secret = getattr(settings, "jira_webhook_secret", "") or os.getenv("JIRA_WEBHOOK_SECRET", "")
+        env_str = str(getattr(settings, "environment", "development")).lower()
+        if secret and env_str not in ["development", "local", "dev", "test"]:
+            sig = headers.get("x-hub-signature") or headers.get("x-jira-signature") or headers.get("x-hub-signature-256")
             if not sig:
                 logger.warning("Rejecting Webhook: Missing required security signature header.")
                 return {"status": "unauthorized", "reason": "Missing signature"}
@@ -175,6 +177,8 @@ class JiraWebhookService:
     async def reconciliation_poll(self, session: AsyncSession) -> Dict[str, Any]:
         """Periodic background reconciliation poll to catch missed webhooks across enabled projects."""
         logger.info("Executing periodic Jira reconciliation poll across all enabled projects...")
+        from app.services.project_discovery_service import project_discovery_service
+        await project_discovery_service.discover_and_sync_projects(session)
         results = await jira_sync_service.sync_all_enabled_projects(session)
         return {
             "status": "completed",

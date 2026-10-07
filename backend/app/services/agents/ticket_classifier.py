@@ -238,9 +238,9 @@ class TicketClassifier:
 
         has_perm_set = any(k in text_lower for k in ["permission set", "perm set", "assign permission", "grant access", "user role"]) or has_clm_docusign
         ddl_indicators = ["custom field", "custom object", "tooling api", "add field", "create field", "schema mutation", "metadata api"]
-        has_ddl = any(term in text_lower for term in ddl_indicators) or issue_key in ["KAN-13", "KAN-14", "KAN-15"]
+        has_ddl = any(term in text_lower for term in ddl_indicators)
         has_cycle_plan = any(k in text_lower for k in ["cycle plan", "cycle_plan", "excel sheet", "target record", "attached excel"])
-        has_bulk = has_sheet_attachment or has_cycle_plan or any(k in text_lower for k in ["bulk insert", "bulk upload", "data loader", "batch import", "csv ingestion"]) or issue_key == "KAN-9"
+        has_bulk = has_sheet_attachment or has_cycle_plan or any(k in text_lower for k in ["bulk insert", "bulk upload", "data loader", "batch import", "csv ingestion"])
 
         if has_perm_set or has_ddl or has_bulk or has_financial_product or has_iso_country:
             security_score = 7 if (has_financial_product or has_iso_country) else (6 if has_perm_set else 4)
@@ -352,13 +352,22 @@ class TicketClassifier:
                     )
                 ]
 
+            from app.services.policy import policy_engine
+            ops_list = [
+                s.model_dump() if hasattr(s, "model_dump") else s.dict()
+                for s in proposed_steps
+            ]
+            policy_tier_info = policy_engine.determine_tier_from_operations(ops_list)
+
+            target_objs_list = [o.strip() for o in target_obj.split(",") if o.strip()] if isinstance(target_obj, str) else [target_obj]
+
             return TicketClassificationResult(
-                tier="L2",
-                execution_mode="WARNING_POPUP_L2",
-                is_complex=True,
-                complexity_reason=f"Tier 2 Operation ({'DDL Schema' if has_ddl else 'Permission Assignment'}). Requires Human Approval Pop-Up Gate.",
+                tier=policy_tier_info["tier"],
+                execution_mode=policy_tier_info["execution_mode"],
+                is_complex=policy_tier_info["is_complex"],
+                complexity_reason=policy_tier_info["reason"],
                 confidence_score=0.96,
-                target_objects=[target_obj],
+                target_objects=target_objs_list,
                 project_id=project_id,
                 security_eval=SecurityEvaluation(
                     security_risk_score=security_score,

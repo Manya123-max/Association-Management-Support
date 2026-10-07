@@ -98,13 +98,23 @@ class ProjectContextService:
                     merged_sec = dict(folder_cfg.get("security_policies", {}))
                     merged_sec.update(db_cfg.security_policies or {})
 
+                    sf_url = db_cfg.salesforce_instance_url or ""
+                    try:
+                        from app.services.salesforce_service import salesforce_service
+                        if salesforce_service.base_lightning_url:
+                            sf_url = salesforce_service.base_lightning_url
+                        elif salesforce_service.base_url:
+                            sf_url = salesforce_service.base_url
+                    except Exception:
+                        pass
+
                     config = {
                         "project_id": project_id,
                         "jira_project_key": clean_key,
                         "project_name": folder_cfg.get("project_name", f"Project {clean_key}"),
                         "salesforce_org": {
-                            "org_id": db_cfg.salesforce_org_id or "00D8b0000019Alpha",
-                            "instance_url": db_cfg.salesforce_instance_url or "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com",
+                            "org_id": db_cfg.salesforce_org_id or getattr(salesforce_service, 'org_id', 'SFDC_LIVE_ORG'),
+                            "instance_url": sf_url,
                             "api_version": db_cfg.salesforce_api_version or "59.0",
                             "sandbox_mode": db_cfg.sandbox_mode
                         },
@@ -113,20 +123,21 @@ class ProjectContextService:
                         "vector_namespace": db_cfg.vector_namespace or f"project_{clean_key.lower()}_kb",
                         "sops": db_cfg.sops or []
                     }
-                    
-                    try:
-                        from app.services.salesforce_service import salesforce_service
-                        live_url = salesforce_service.base_lightning_url
-                        if live_url:
-                            config["salesforce_org"]["instance_url"] = live_url
-                    except Exception:
-                        pass
-                        
                     return config
         except Exception as e:
             logger.debug(f"DB config overlay lookup note: {e}")
 
-        # 2. Disk folder fallback
+        # 2. Dynamic resolution fallback
+        sf_url = ""
+        try:
+            from app.services.salesforce_service import salesforce_service
+            if salesforce_service.base_lightning_url:
+                sf_url = salesforce_service.base_lightning_url
+            elif salesforce_service.base_url:
+                sf_url = salesforce_service.base_url
+        except Exception:
+            pass
+
         config = dict(self._projects_cache.get(project_id, {}))
         if not config:
             config = {
@@ -134,8 +145,8 @@ class ProjectContextService:
                 "jira_project_key": clean_key,
                 "project_name": f"Project {clean_key}",
                 "salesforce_org": {
-                    "org_id": "00D8b0000019Alpha",
-                    "instance_url": "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com",
+                    "org_id": getattr(salesforce_service, 'org_id', 'SFDC_LIVE_ORG'),
+                    "instance_url": sf_url,
                     "api_version": "59.0",
                     "sandbox_mode": True
                 },
@@ -143,14 +154,9 @@ class ProjectContextService:
                 "licenses": {"total_user_licenses": 50, "allocated_user_licenses": 35},
                 "vector_namespace": f"project_{clean_key.lower()}_kb"
             }
-        
-        try:
-            from app.services.salesforce_service import salesforce_service
-            live_url = salesforce_service.base_lightning_url
-            if live_url:
-                config.setdefault("salesforce_org", {})["instance_url"] = live_url
-        except Exception as e:
-            logger.warning(f"Live URL resolution note: {e}")
+        else:
+            if sf_url:
+                config.setdefault("salesforce_org", {})["instance_url"] = sf_url
 
         return config
 

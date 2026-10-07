@@ -38,6 +38,7 @@ class SheetParserService:
                 "chunks": []
             }
 
+        fname_lower = filename.lower()
         sheets_found: List[str] = []
         sheet_data_dict: Dict[str, Any] = {}
         df: Optional[pd.DataFrame] = None
