@@ -229,7 +229,8 @@ async def run_policy_tests():
             "attachment": []
         }
     }
-    with patch("app.services.jira_service.jira_service.get_issue", return_value=mock_no_att_ticket):
+    with patch("app.services.jira_service.jira_service.get_issue", return_value=mock_no_att_ticket), \
+         patch("app.services.document_reader_service.document_reader_service.find_attached_documents", return_value=[]):
         dl_res = await data_loader_agent.load_from_jira_ticket("TEST-DL-NO-FILE")
         if (dl_res.get("status") in ["needs_info", "error"] or "error" in dl_res) and dl_res.get("inserted_count", 0) == 0:
             print(f"[PASS] [Test 14: Data loader without spreadsheet returned status='{dl_res.get('status', 'error')}' with 0 Salesforce writes]")

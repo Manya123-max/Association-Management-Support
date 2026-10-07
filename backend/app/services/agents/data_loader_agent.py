@@ -394,27 +394,34 @@ class DataLoaderAgent:
                             for k, val in r.items():
                                 if val is None or val == "":
                                     continue
-                                k_clean = k.lower().replace(" ", "_")
+                                def _normalize_col(k_str: str) -> str:
+                                    s = str(k_str).lower().strip()
+                                    if "." in s:
+                                        s = s.split(".")[0]
+                                    s = s.replace("__r", "").replace("__c", "").replace("_external_id", "").replace("_id", "")
+                                    return s.strip()
+
+                                norm_k = _normalize_col(k)
                                 # Skip raw FK column names that match lookups/parents (handled via lookup wiring below)
                                 is_fk_col = False
                                 for lk in lookups:
-                                    lk_f = lk.get("field_name")
-                                    p_objs = lk.get("reference_to", [])
-                                    if k_clean == lk_f.lower() or k_clean == lk_f.lower().replace("__c", ""):
+                                    lk_f = _normalize_col(lk.get("field_name", ""))
+                                    p_objs = [_normalize_col(p) for p in lk.get("reference_to", [])]
+                                    if norm_k == lk_f or norm_k in p_objs or (lk.get("relationship_name") and norm_k == _normalize_col(lk.get("relationship_name"))):
                                         is_fk_col = True
                                         break
-                                    for p in p_objs:
-                                        if k_clean == p.lower() or k_clean == p.lower().replace("__c", ""):
-                                            is_fk_col = True
-                                            break
                                 if not is_fk_col:
-                                    m_row[k] = val
+                                    sf_key = k if (k in ["Id", "Name", "Subject", "Description", "Title"] or k.endswith("__c")) else f"{k.strip().replace(' ', '_')}__c"
+                                    m_row[sf_key] = val
 
                             # Wire lookups explicitly
                             for lk in lookups:
                                 lk_field = lk.get("field_name")
                                 rel_name = lk.get("relationship_name")
                                 parent_objs = lk.get("reference_to", [])
+                                lk_f_norm = _normalize_col(lk_field)
+                                rel_norm = _normalize_col(rel_name) if rel_name else ""
+                                p_objs_norm = [_normalize_col(p) for p in parent_objs]
 
                                 # Find matching raw FK value in record r
                                 fk_val = None
@@ -426,15 +433,11 @@ class DataLoaderAgent:
                                     # Never treat record's own External_Id__c as a parent lookup
                                     if k_clean in ["external_id__c", "external_id"]:
                                         continue
-                                    if k_clean == lk_field.lower() or k_clean == lk_field.lower().replace("__c", ""):
+                                    norm_k = _normalize_col(k)
+                                    if norm_k == lk_f_norm or norm_k in p_objs_norm or (rel_norm and norm_k == rel_norm):
                                         fk_val = str(val).strip()
                                         matching_key = k
                                         break
-                                    for p in parent_objs:
-                                        if k_clean == p.lower() or k_clean == p.lower().replace("__c", ""):
-                                            fk_val = str(val).strip()
-                                            matching_key = k
-                                            break
 
                                 if fk_val:
                                     # 1. Standard 15/18-char SFDC ID check
