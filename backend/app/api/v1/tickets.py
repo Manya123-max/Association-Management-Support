@@ -32,6 +32,7 @@ async def list_tickets(
     async with AsyncSessionLocal() as session:
         if force_refresh:
             jira_service.invalidate_cache()
+            await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
 
         stmt = select(Ticket)

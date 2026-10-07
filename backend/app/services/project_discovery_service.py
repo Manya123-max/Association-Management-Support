@@ -59,6 +59,7 @@ class ProjectDiscoveryService:
 
             live_keys.add(key)
 
+            configured_keys = {k.strip().upper() for k in (settings.jira_project_key or "").split(",") if k.strip()}
             if key in db_projects:
                 # Update existing record metadata
                 db_p = db_projects[key]
@@ -66,10 +67,13 @@ class ProjectDiscoveryService:
                 db_p.jira_project_id = proj_id
                 db_p.project_type = proj_type
                 db_p.last_discovered_at = utc_now()
+                if key in configured_keys and not db_p.enabled:
+                    db_p.enabled = True
+                    if db_p.sync_state:
+                        db_p.sync_state.last_sync_status = "enabled"
                 updated_projects.append(db_p)
             else:
                 # Discovered NEW project from Jira -> enabled if configured in JIRA_PROJECT_KEY, otherwise read-only (Hard Rule)
-                configured_keys = {k.strip().upper() for k in (settings.jira_project_key or "").split(",") if k.strip()}
                 is_initially_enabled = (key in configured_keys) if configured_keys else False
                 new_p = Project(
                     id=f"proj_{key}",
