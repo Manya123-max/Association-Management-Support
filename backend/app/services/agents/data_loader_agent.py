@@ -354,48 +354,34 @@ class DataLoaderAgent:
                     "reason": pol_res.get("reason")
                 }
 
-            run_store.update_step(run_id, 3, "running", f"Writing {len(mapped_records)} records to Salesforce {target_object}...")
-
-            insert_result = salesforce_service.bulk_insert_or_upsert(
-                object_name=target_object,
-                records=mapped_records,
-                upsert_field=upsert_field
-            )
-
-            inserted_count = insert_result.get("inserted_count", 0)
-            failed_count = insert_result.get("failed_count", 0)
-            success_records = insert_result.get("success_records", [])
-            first_id = success_records[0]["salesforce_id"] if success_records else None
-            first_url = success_records[0]["url"] if success_records else f"{salesforce_service.base_lightning_url}/lightning/o/{target_object}/list"
-
             # Dynamic Multi-Sheet Topological Execution Engine for Hierarchical Data Load Category
             child_target_links = []
             sheet_dict = parsed.get("sheet_data", {})
-            if sheet_dict and len(sheet_dict) >= 1:
+            stage_metrics = []
+            
+            if sheet_dict and len(sheet_dict) > 1:
                 try:
                     from app.services.topological_data_planner import topological_data_planner
+                    from app.services.access_verifier_service import access_verifier_service
+                    
                     logger.info(f"TopologicalDataPlanner analyzing {len(sheet_dict)} sheets for universal multi-object ingestion...")
                     stages = topological_data_planner.plan_execution_stages(sheet_dict)
                     
                     # Maintain in-memory mapping of SObject -> External ID -> Created Salesforce ID
                     ext_to_sf_id: Dict[str, Dict[str, str]] = {}
                     
-                    # Store target_object success records in ext_to_sf_id
-                    ext_to_sf_id[target_object] = {}
-                    for idx, rec in enumerate(success_records):
-                        sf_id = rec.get("salesforce_id")
-                        if idx < len(mapped_records):
-                            raw_eid = mapped_records[idx].get("External_Id__c") or mapped_records[idx].get("ExternalId") or mapped_records[idx].get("Name")
-                            if raw_eid and sf_id:
-                                ext_to_sf_id[target_object][str(raw_eid).strip()] = sf_id
-
+                    inserted_count = 0
+                    failed_count = 0
+                    total_rows = sum(len(stg.get("records", [])) for stg in stages)
+                    
                     for stg in stages:
                         stg_obj = stg["object_name"]
+                        stg_sheet = stg["sheet_name"]
                         stg_records = stg["records"]
-                        if not stg_records or stg_obj == target_object:
+                        if not stg_records:
                             continue
 
-                        logger.info(f"Executing Stage {stg['stage_number']}: Ingesting {len(stg_records)} records into {stg_obj}...")
+                        logger.info(f"Executing Stage {stg['stage_number']}: Ingesting {len(stg_records)} records into {stg_obj} (Sheet: '{stg_sheet}')...")
                         
                         # Map relationship fields dynamically
                         mapped_stg_records = []
@@ -403,50 +389,92 @@ class DataLoaderAgent:
                         lookups = stg_rel_info.get("lookups", [])
 
                         for r in stg_records:
-                            m_row = dict(r)
-                            # Wire lookups (in-workbook External IDs & Org SOQL queries)
+                            m_row = {}
+                            # Copy non-lookup attributes first
+                            for k, val in r.items():
+                                if val is None or val == "":
+                                    continue
+                                k_clean = k.lower().replace(" ", "_")
+                                # Skip raw FK column names that match lookups/parents (handled via lookup wiring below)
+                                is_fk_col = False
+                                for lk in lookups:
+                                    lk_f = lk.get("field_name")
+                                    p_objs = lk.get("reference_to", [])
+                                    if k_clean == lk_f.lower() or k_clean == lk_f.lower().replace("__c", ""):
+                                        is_fk_col = True
+                                        break
+                                    for p in p_objs:
+                                        if k_clean == p.lower() or k_clean == p.lower().replace("__c", ""):
+                                            is_fk_col = True
+                                            break
+                                if not is_fk_col:
+                                    m_row[k] = val
+
+                            # Wire lookups explicitly
                             for lk in lookups:
                                 lk_field = lk.get("field_name")
                                 rel_name = lk.get("relationship_name")
                                 parent_objs = lk.get("reference_to", [])
-                                
-                                for k, val in list(r.items()):
+
+                                # Find matching raw FK value in record r
+                                fk_val = None
+                                matching_key = None
+                                for k, val in r.items():
                                     if not val:
                                         continue
                                     k_clean = k.lower().replace(" ", "_")
-                                    val_str = str(val).strip()
+                                    # Never treat record's own External_Id__c as a parent lookup
+                                    if k_clean in ["external_id__c", "external_id"]:
+                                        continue
+                                    if k_clean == lk_field.lower() or k_clean == lk_field.lower().replace("__c", ""):
+                                        fk_val = str(val).strip()
+                                        matching_key = k
+                                        break
+                                    for p in parent_objs:
+                                        if k_clean == p.lower() or k_clean == p.lower().replace("__c", ""):
+                                            fk_val = str(val).strip()
+                                            matching_key = k
+                                            break
 
-                                    # 1. Wire in-memory resolved parent Salesforce ID from prior stages
-                                    for p_obj in parent_objs:
-                                        if p_obj in ext_to_sf_id and val_str in ext_to_sf_id[p_obj]:
-                                            m_row[lk_field] = ext_to_sf_id[p_obj][val_str]
+                                if fk_val:
+                                    # 1. Standard 15/18-char SFDC ID check
+                                    if re.match(r"^[a-zA-Z0-9]{15,18}$", fk_val):
+                                        m_row[lk_field] = fk_val
+                                    else:
+                                        # 2. In-memory resolved parent SFDC ID from prior stage
+                                        resolved_sf_id = None
+                                        for p_obj in parent_objs:
+                                            if p_obj in ext_to_sf_id and fk_val in ext_to_sf_id[p_obj]:
+                                                resolved_sf_id = ext_to_sf_id[p_obj][fk_val]
+                                                break
+                                        
+                                        if resolved_sf_id:
+                                            m_row[lk_field] = resolved_sf_id
+                                        
+                                        # 3. Org User / Account queries by email / name
+                                        elif ("user" in k_clean or "owner" in k_clean or "email" in k_clean or lk_field == "OwnerId") and "@" in fk_val:
+                                            try:
+                                                usr_id = salesforce_service.query_user(fk_val)
+                                                if isinstance(usr_id, dict) and usr_id.get("found"):
+                                                    m_row[lk_field] = usr_id["user"]["Id"]
+                                                elif isinstance(usr_id, str):
+                                                    m_row[lk_field] = usr_id
+                                            except Exception as u_err:
+                                                logger.warning(f"Org user resolution note for {fk_val}: {u_err}")
 
-                                    # 2. Org User Lookup by Email (e.g. OwnerId, User, Owner_Email__c)
-                                    if ("user" in k_clean or "owner" in k_clean or "email" in k_clean or lk_field == "OwnerId") and "@" in val_str:
-                                        try:
-                                            usr_id = salesforce_service.query_user(val_str)
-                                            if isinstance(usr_id, dict) and usr_id.get("found"):
-                                                m_row[lk_field] = usr_id["user"]["Id"]
-                                            elif isinstance(usr_id, str):
-                                                m_row[lk_field] = usr_id
-                                        except Exception as u_err:
-                                            logger.warning(f"Org user resolution note for {val_str}: {u_err}")
+                                        elif ("account" in k_clean or "company" in k_clean) and "Account" in parent_objs and not fk_val.startswith("001"):
+                                            try:
+                                                acc_res = salesforce_service.query(f"SELECT Id FROM Account WHERE Name = '{fk_val}' LIMIT 1")
+                                                recs = acc_res.get("records", []) if isinstance(acc_res, dict) else []
+                                                if recs:
+                                                    m_row[lk_field] = recs[0]["Id"]
+                                            except Exception as a_err:
+                                                logger.warning(f"Org account resolution note for {fk_val}: {a_err}")
 
-                                    # 3. Org Account Lookup by Name (if referencing pre-existing Org Account)
-                                    elif ("account" in k_clean or "company" in k_clean) and "Account" in parent_objs and not val_str.startswith("001"):
-                                        try:
-                                            acc_res = salesforce_service.query(f"SELECT Id FROM Account WHERE Name = '{val_str}' LIMIT 1")
-                                            recs = acc_res.get("records", []) if isinstance(acc_res, dict) else []
-                                            if recs:
-                                                m_row[lk_field] = recs[0]["Id"]
-                                        except Exception as a_err:
-                                            logger.warning(f"Org account resolution note for {val_str}: {a_err}")
+                                        # 4. Fallback External ID Relationship payload
+                                        elif rel_name:
+                                            m_row[rel_name] = {"External_Id__c": fk_val}
 
-                                    # 4. External ID Relationship payload (<Relationship>__r: { "External_Id__c": "..." })
-                                    elif lk_field.lower() in k_clean or any(p.lower() in k_clean for p in parent_objs) or "external_id" in k_clean:
-                                        if rel_name:
-                                            m_row[rel_name] = {"External_Id__c": val_str}
-                            
                             # Ensure Name field exists
                             if "Name" not in m_row:
                                 name_val = m_row.get("Name") or m_row.get("Title") or m_row.get("Label") or (list(m_row.values())[0] if m_row else f"{stg_obj} Record")
@@ -455,79 +483,158 @@ class DataLoaderAgent:
                             mapped_stg_records.append(m_row)
 
                         stg_res = salesforce_service.bulk_insert_or_upsert(stg_obj, mapped_stg_records, upsert_field="External_Id__c")
+                        stg_ins = stg_res.get("inserted_count", 0)
+                        stg_fail = stg_res.get("failed_count", 0)
+                        
+                        inserted_count += stg_ins
+                        failed_count += stg_fail
+                        
+                        stage_metrics.append({
+                            "stage": stg["stage_number"],
+                            "sheet_name": stg_sheet,
+                            "sobject": stg_obj,
+                            "total_rows": len(stg_records),
+                            "inserted": stg_ins,
+                            "failed": stg_fail
+                        })
                         
                         # Populate created IDs into ext_to_sf_id map for downstream stages
                         if stg_obj not in ext_to_sf_id:
                             ext_to_sf_id[stg_obj] = {}
                         for idx, c_rec in enumerate(stg_res.get("success_records", [])):
                             sf_id = c_rec.get("salesforce_id")
-                            if idx < len(stg_records):
-                                raw_ext = stg_records[idx].get("External_Id__c") or stg_records[idx].get("ExternalId") or stg_records[idx].get("Name")
-                                if raw_ext and sf_id:
-                                    ext_to_sf_id[stg_obj][str(raw_ext).strip()] = sf_id
+                            if idx < len(stg_records) and sf_id:
+                                for k, val in stg_records[idx].items():
+                                    if val:
+                                        ext_to_sf_id[stg_obj][str(val).strip()] = sf_id
 
-                        inserted_count += stg_res.get("inserted_count", 0)
-                        for c_rec in stg_res.get("success_records", [])[:3]:
-                            child_target_links.append(f"- Stage {stg['stage_number']} (`{stg_obj}`) `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
+                        for c_rec in stg_res.get("success_records", [])[:2]:
+                            child_target_links.append(f"- Sheet `{stg_sheet}` (`{stg_obj}`) `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
+
+                    # Verify load metrics via AccessVerifierService
+                    verify_res = access_verifier_service.verify_hierarchical_load(stages, {"ticket_id": clean_key, "inserted_count": inserted_count, "failed_count": failed_count})
+                    logger.info(f"Post-load readback verification for {clean_key}: {verify_res}")
 
                 except Exception as topo_err:
-                    logger.warning(f"Topological multi-sheet execution note: {topo_err}")
+                    logger.error(f"Topological multi-sheet execution error: {topo_err}")
+                    failed_count += 1
 
-            # Post Markdown Audit Table to Jira
-            record_links = []
-            for rec in success_records[:5]:
-                record_links.append(f"- Parent `{target_object}` `{rec.get('salesforce_id')}`: {rec.get('url')}")
-            record_links.extend(child_target_links)
-            links_formatted = "\n".join(record_links)
+            else:
+                # Single-sheet execution
+                insert_result = salesforce_service.bulk_insert_or_upsert(
+                    object_name=target_object,
+                    records=mapped_records,
+                    upsert_field=upsert_field
+                )
+                inserted_count = insert_result.get("inserted_count", 0)
+                failed_count = insert_result.get("failed_count", 0)
+                success_records = insert_result.get("success_records", [])
+                for rec in success_records[:5]:
+                    child_target_links.append(f"- Parent `{target_object}` `{rec.get('salesforce_id')}`: {rec.get('url')}")
+
+            # Post Detailed Markdown Audit Table to Jira
+            stage_rows = ""
+            if stage_metrics:
+                stage_rows = "\n".join([f"| {s['stage']} | `{s['sheet_name']}` | `{s['sobject']}` | {s['total_rows']} | **{s['inserted']}** | {s['failed']} |" for s in stage_metrics])
+            else:
+                stage_rows = f"| 1 | `{filename}` | `{target_object}` | {total_rows} | **{inserted_count}** | {failed_count} |"
+
+            links_formatted = "\n".join(child_target_links[:10]) if child_target_links else "No records created"
 
             jira_comment = (
-                f"🤖 **[Agent 05: Salesforce Data Loader - Execution Report]**\n"
-                f"Successfully ingested spreadsheet `{filename}` into Salesforce `{target_object}`.\n\n"
-                f"| Execution Metric | Value |\n"
-                f"| :--- | :--- |\n"
-                f"| **Target Object** | `{target_object}` |\n"
-                f"| **File Processed** | `{filename}` |\n"
-                f"| **Total Rows** | {total_rows} |\n"
-                f"| **Successfully Ingested** | **{inserted_count}** |\n"
-                f"| **Failed / Skipped** | {failed_count} |\n"
-                f"| **Action** | {'Upsert (' + upsert_field + ')' if upsert_field else 'Bulk Insert'} |\n\n"
+                f"🤖 **[Agent 05: Salesforce Multi-Object Data Loader — Execution Report]**\n"
+                f"Processed spreadsheet `{filename}` across {len(stage_metrics) if stage_metrics else 1} target object(s).\n\n"
+                f"| Stage | Sheet Name | Target SObject | Total Rows | Successfully Ingested | Failed | \n"
+                f"| :--- | :--- | :--- | :--- | :--- | :--- |\n"
+                f"{stage_rows}\n\n"
+                f"📊 **Cumulative Ingestion Summary**:\n"
+                f"- **Total Rows Processed**: {total_rows}\n"
+                f"- **Total Records Ingested**: **{inserted_count}**\n"
+                f"- **Total Failed / Skipped**: {failed_count}\n\n"
                 f"🔗 **Live Salesforce Records Created**:\n"
                 f"{links_formatted}\n\n"
-                f"*Automated via Agent 05 (Claude SDK Data Loader Engine)*"
+                f"*Automated via Agent 05 (Claude SDK Relational Data Engine)*"
             )
 
-            await jira_service.add_comment(clean_key, jira_comment)
+            try:
+                await jira_service.add_comment(clean_key, jira_comment)
+            except Exception as j_err:
+                logger.warning(f"Jira comment note for {clean_key}: {j_err}")
 
-            # Auto transition Jira issue to Resolved if all inserted successfully
-            if inserted_count > 0 and failed_count == 0:
+            first_id = child_target_links[0].split("`")[3] if child_target_links and "`" in child_target_links[0] else None
+            first_url = child_target_links[0].split(": ")[1] if child_target_links and ": " in child_target_links[0] else f"{salesforce_service.base_lightning_url}"
+
+            if inserted_count == total_rows and failed_count == 0:
                 try:
                     await jira_service.transition_issue(clean_key, "Resolved")
                 except Exception as t_err:
                     logger.info(f"Transition note for {clean_key}: {t_err}")
 
-            run_store.complete_run(
-                run_id=run_id,
-                tool_used="bulk_insert_records",
-                salesforce_id=first_id,
-                salesforce_url=first_url
-            )
-            run_store.update_step(run_id, 3, "completed", f"Inserted {inserted_count} records into {target_object}. Jira updated.")
+                run_store.complete_run(
+                    run_id=run_id,
+                    tool_used="bulk_insert_records",
+                    salesforce_id=first_id,
+                    salesforce_url=first_url
+                )
+                run_store.update_step(run_id, 3, "completed", f"Inserted {inserted_count}/{total_rows} records across all sheets cleanly. Jira updated.")
+                return {
+                    "status": "completed",
+                    "agent": self.agent_name,
+                    "ticket_id": clean_key,
+                    "run_id": run_id,
+                    "filename": filename,
+                    "total_rows": total_rows,
+                    "inserted_count": inserted_count,
+                    "failed_count": 0,
+                    "stage_metrics": stage_metrics
+                }
+            else:
+                try:
+                    await jira_service.transition_issue(clean_key, "Needs Human")
+                except Exception:
+                    pass
+                run_store.fail_run(run_id, f"Partial ingestion: {inserted_count}/{total_rows} inserted, {failed_count} failed. Transitioned to Needs Human.")
+                return {
+                    "status": "error",
+                    "agent": self.agent_name,
+                    "ticket_id": clean_key,
+                    "run_id": run_id,
+                    "filename": filename,
+                    "total_rows": total_rows,
+                    "inserted_count": inserted_count,
+                    "failed_count": failed_count,
+                    "stage_metrics": stage_metrics
+                }
 
-            logger.info(f"[{self.agent_name}] Data load pipeline finished successfully for {clean_key}")
+        except Exception as e:
+            err_msg = str(e)
+            logger.error(f"[{self.agent_name}] Execution failed for {clean_key}: {err_msg}")
+            run_store.fallback_run(
+                run_id=run_id,
+                error_category="Data Ingestion Error",
+                reason=err_msg,
+                remediation_steps=[
+                    "Check attached file format (.xlsx, .csv, .tsv) and verify headers are non-empty",
+                    "Verify target Salesforce object API name matches standard or custom object",
+                    "Review required fields on destination Salesforce object"
+                ]
+            )
+            try:
+                await jira_service.add_comment(
+                    clean_key,
+                    f"⚠️ **[Agent 05: Data Loader Failed]**\n"
+                    f"Error encountered processing spreadsheet: `{err_msg}`\n"
+                    f"Please verify attachment format and field requirements."
+                )
+            except Exception:
+                pass
 
             return {
-                "status": "completed",
+                "status": "error",
                 "agent": self.agent_name,
                 "ticket_id": clean_key,
                 "run_id": run_id,
-                "target_object": target_object,
-                "filename": filename,
-                "total_rows": total_rows,
-                "inserted_count": inserted_count,
-                "failed_count": failed_count,
-                "first_record_id": first_id,
-                "first_record_url": first_url,
-                "errors": insert_result.get("errors", [])
+                "error": err_msg
             }
 
         except Exception as e:

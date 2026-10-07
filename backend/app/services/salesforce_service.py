@@ -1100,50 +1100,9 @@ class SalesforceService:
                     pass
 
                 import re
-                
-                # Pre-fetch or create a default parent Cycle__c if inserting into Cycle_Plan__c and missing Cycle__c ID
-                default_parent_cycle_id = None
-                if obj_api == "Cycle_Plan__c":
-                    try:
-                        c_q = self.sf.query("SELECT Id FROM Cycle__c LIMIT 1")
-                        c_recs = c_q.get("records", [])
-                        if c_recs:
-                            default_parent_cycle_id = c_recs[0]["Id"]
-                        else:
-                            c_create = self.sf.Cycle__c.create({
-                                "Name": "Pharma Sales Cycle 2026",
-                                "Start_Date__c": "2026-10-01",
-                                "End_Date__c": "2026-12-31",
-                                "Status__c": "Active"
-                            })
-                            default_parent_cycle_id = c_create.get("id")
-                    except Exception as p_err:
-                        logger.warning(f"Parent Cycle__c setup note: {p_err}")
 
                 for idx, record in enumerate(records):
                     clean_rec = {k: v for k, v in record.items() if v is not None and v != ""}
-                    
-                    # Sanitize object-specific required fields and picklists for Cycle hierarchy
-                    if obj_api == "Cycle__c":
-                        clean_rec["Name"] = clean_rec.get("Name") or "Pharma Sales Cycle"
-                        clean_rec["Start_Date__c"] = clean_rec.get("Start_Date__c") or "2026-10-01"
-                        clean_rec["End_Date__c"] = clean_rec.get("End_Date__c") or "2026-12-31"
-                        if clean_rec.get("Status__c") not in ["Draft", "Active", "Closed"]:
-                            clean_rec["Status__c"] = "Active"
-                    elif obj_api == "Cycle_Plan__c":
-                        clean_rec["Name"] = clean_rec.get("Name") or "Pharma Cycle Plan"
-                        if clean_rec.get("Status__c") not in ["Draft", "Active", "Closed"]:
-                            clean_rec["Status__c"] = "Active"
-                        if "Cycle_Completed__c" not in clean_rec:
-                            clean_rec["Cycle_Completed__c"] = 0
-                        raw_c_id = str(clean_rec.get("Cycle__c") or "").strip()
-                        if not re.match(r"^[a-zA-Z0-9]{15,18}$", raw_c_id):
-                            if default_parent_cycle_id:
-                                clean_rec["Cycle__c"] = default_parent_cycle_id
-                    elif obj_api == "Cycle_Plan_Target__c":
-                        clean_rec["Name"] = clean_rec.get("Name") or "Cycle Plan Target"
-                        if clean_rec.get("Status__c") not in ["Activate", "Completed"]:
-                            clean_rec["Status__c"] = "Activate"
 
                     # Sanitize reference fields: if value is not an 18/15 char SFDC ID, attempt dynamic parent resolution before omitting
                     for ref_f in list(clean_rec.keys()):
@@ -1180,12 +1139,36 @@ class SalesforceService:
                         rec_payload = dict(clean_rec)
                         if upsert_field and upsert_field in rec_payload:
                             ext_id_val = rec_payload.pop(upsert_field)
-                            res = sf_obj.upsert(f"{upsert_field}/{ext_id_val}", rec_payload)
-                            rec_id = res.get("id") or f"upserted-{ext_id_val}"
-                            return rec_id, "upsert"
+                            try:
+                                res = sf_obj.upsert(f"{upsert_field}/{ext_id_val}", rec_payload)
+                                rec_id = None
+                                if isinstance(res, dict):
+                                    rec_id = res.get("id")
+                                elif isinstance(res, str) and re.match(r"^[a-zA-Z0-9]{15,18}$", res):
+                                    rec_id = res
+                                
+                                # If 204 No Content returned (or rec_id not extracted), query SF for 15/18-char ID
+                                if not rec_id and self.sf and self._connected:
+                                    try:
+                                        q_res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {upsert_field} = '{ext_id_val}' LIMIT 1")
+                                        if q_res.get("records"):
+                                            rec_id = q_res["records"][0]["Id"]
+                                    except Exception as q_err:
+                                        logger.warning(f"Could not query ID for {obj_api} {ext_id_val}: {q_err}")
+
+                                if not rec_id:
+                                    rec_id = f"upserted-{ext_id_val}"
+                                return rec_id, "upsert"
+                            except Exception as u_ex:
+                                if "Provided external ID field does not exist" in str(u_ex) or "NOT_FOUND" in str(u_ex):
+                                    rec_payload[upsert_field] = ext_id_val
+                                    res = sf_obj.create(rec_payload)
+                                    rec_id = res.get("id") if isinstance(res, dict) else str(res)
+                                    return rec_id, "insert"
+                                raise u_ex
                         else:
                             res = sf_obj.create(rec_payload)
-                            rec_id = res.get("id")
+                            rec_id = res.get("id") if isinstance(res, dict) else str(res)
                             return rec_id, "insert"
 
                     try:

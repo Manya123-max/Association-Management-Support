@@ -315,6 +315,38 @@ class CoordinatorAgent:
         from app.services.approval_store import approval_store
         approval_store.stage_pending_plan(issue_key, plan_data)
 
+        # Generate per-sheet dry run workload breakdown for spreadsheet attachments
+        sheet_breakdown_md = ""
+        try:
+            from app.services.sheet_parser_service import sheet_parser_service
+            from app.services.topological_data_planner import topological_data_planner
+            raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
+            attachments = raw_fields.get("attachment", [])
+            att = next((a for a in attachments if isinstance(a, dict) and a.get("filename", "").lower().endswith((".xlsx", ".xls", ".csv"))), None)
+            if att and att.get("content"):
+                headers = jira_service._get_headers()
+                import httpx
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    res = await client.get(att.get("content"), headers=headers, follow_redirects=True)
+                    if res.status_code == 200:
+                        parsed = sheet_parser_service.parse_sheet_bytes(res.content, att.get("filename"))
+                        sheet_dict = parsed.get("sheet_data", {})
+                        if sheet_dict:
+                            rows = []
+                            total_w = 0
+                            for s_name, s_info in sheet_dict.items():
+                                sobj = topological_data_planner.map_sheet_to_sobject(s_name)
+                                r_cnt = len(s_info.get("records", []))
+                                total_w += r_cnt
+                                rows.append(f"| `{s_name}` | `{sobj}` | {r_cnt} |")
+                            sheet_breakdown_md = (
+                                f"\n📋 **Per-Sheet Dry Run Workload Breakdown ({total_w} total records across {len(rows)} sheet(s)):**\n"
+                                f"| Sheet Name | Target SObject | Record Count |\n"
+                                f"| :--- | :--- | :--- |\n" + "\n".join(rows) + "\n"
+                            )
+        except Exception as e:
+            logger.info(f"Dry run breakdown generation note: {e}")
+
         # Notify Jira
         set_execution_context(actor="coordinator", env="sandbox")
         await jira_service.update_status(issue_key, "Pending Approval")
@@ -324,7 +356,8 @@ class CoordinatorAgent:
             f"**Project Context:** `{project_id}`\n"
             f"**Security Risk Score:** `{classification.security_eval.security_risk_score}/10` (Medium/High)\n"
             f"**Agent Effort Score:** `{classification.agent_effort_eval.agent_effort_score}/10` ({len(proposed_steps_dict)} Steps)\n\n"
-            f"⚠️ **Security Warning:** {classification.security_eval.security_warning_notes}\n\n"
+            f"⚠️ **Security Warning:** {classification.security_eval.security_warning_notes}\n"
+            f"{sheet_breakdown_md}\n"
             f"👉 *Action Required: Review warning details and grant permission in the Resolution Workspace Pop-Up Modal to initiate Salesforce execution.*"
         )
 
