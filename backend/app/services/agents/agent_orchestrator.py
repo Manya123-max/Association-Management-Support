@@ -338,19 +338,44 @@ class AgentOrchestrator:
                                 primary_sf_id = res["sf_id"]
                             if res.get("url"):
                                 primary_url = res.get("url")
-                    else:
+                    elif action in ["DIAGNOSE_FEATURE", "FEATURE_TOGGLE"]:
                         from app.services.agents.app_feature_agent import app_feature_agent
                         res = await app_feature_agent.execute_feature_task(action, payload, project_id)
+                    else:
+                        res = {
+                            "success": False,
+                            "error": f"Unsupported or unrecognized plan action: '{action}'"
+                        }
                         step_res["result"] = res
-                        if not primary_sf_id and res.get("log_id"):
-                            primary_sf_id = res["log_id"]
-                            primary_url = res.get("url")
+                    # Check step result success flag
+                    if isinstance(res, dict) and res.get("success") is False:
+                        err_msg = res.get("error") or f"Step {step_num} ({action}) returned failure"
+                        step_res["status"] = "failed"
+                        step_res["error"] = err_msg
+                        executed_results.append(step_res)
+                        return {
+                            "success": False,
+                            "verified": False,
+                            "status": "failed",
+                            "issue_key": issue_key,
+                            "error": err_msg,
+                            "failed_step": step_res,
+                            "results": executed_results
+                        }
                 except Exception as ex:
                     logger.error(f"Error executing step {step_num} for {issue_key}: {ex}")
                     step_res["status"] = "failed"
-                    step_res["error_note"] = str(ex)
-                    if not primary_url:
-                        primary_url = f"{salesforce_service.base_lightning_url}/lightning/o/{obj_name}/home"
+                    step_res["error"] = str(ex)
+                    executed_results.append(step_res)
+                    return {
+                        "success": False,
+                        "verified": False,
+                        "status": "failed",
+                        "issue_key": issue_key,
+                        "error": str(ex),
+                        "failed_step": step_res,
+                        "results": executed_results
+                    }
 
             executed_results.append(step_res)
 
@@ -372,6 +397,8 @@ class AgentOrchestrator:
         )
 
         return {
+            "success": True,
+            "verified": True,
             "status": "success",
             "issue_key": issue_key,
             "sf_id": primary_sf_id,

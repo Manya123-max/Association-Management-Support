@@ -74,9 +74,18 @@ async def run_hierarchical_loader_tests():
         }
     }
 
+    def mock_bulk_upsert(obj_name, records, upsert_field=None):
+        succ = []
+        for idx, r in enumerate(records):
+            mock_id = f"a00MOCK00000{idx+1:03d}{abs(hash(obj_name)) % 100:02d}"
+            succ.append({"index": idx + 1, "salesforce_id": mock_id, "action": "insert", "url": f"https://mock/{mock_id}"})
+        return {"inserted_count": len(records), "failed_count": 0, "success_records": succ, "failed_records": []}
+
     with patch("app.services.jira_service.jira_service.get_issue", return_value=mock_ticket), \
          patch("httpx.AsyncClient.get") as mock_get, \
-         patch("app.services.sheet_parser_service.sheet_parser_service.parse_sheet_bytes") as mock_parser:
+         patch("app.services.sheet_parser_service.sheet_parser_service.parse_sheet_bytes") as mock_parser, \
+         patch.object(salesforce_service, "bulk_insert_or_upsert", side_effect=mock_bulk_upsert), \
+         patch.object(salesforce_service, "_connected", False):
 
         mock_resp = MagicMock()
         mock_resp.status_code = 200
@@ -85,7 +94,7 @@ async def run_hierarchical_loader_tests():
 
         mock_parser.return_value = {
             "success": True,
-            "total_rows": 10,
+            "total_rows": 7,
             "columns": ["Name", "External_Id__c"],
             "sample_preview": [{"Name": "Q4 Plan"}],
             "records": [{"Name": "Q4 Plan", "External_Id__c": "PLAN-101"}],

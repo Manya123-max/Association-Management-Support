@@ -105,7 +105,7 @@ async def get_current_user(
         if user:
             return user
 
-    if str(settings.environment).lower() == "development":
+    if getattr(settings, "allow_dev_auth_fallback", False):
         return {
             "id": "usr_admin_01",
             "username": "admin_user",

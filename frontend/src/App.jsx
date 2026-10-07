@@ -8,6 +8,8 @@ import { ResolutionWorkspacePage } from './pages/ResolutionWorkspacePage';
 import { AgentOperationsPage } from './pages/AgentOperationsPage';
 import { NotificationCenterPage } from './pages/NotificationCenterPage';
 import { RaiseIncidentPage } from './pages/RaiseIncidentPage';
+import { ResolutionHistoryPage } from './pages/ResolutionHistoryPage';
+import { SpecialistProfilePage } from './pages/SpecialistProfilePage';
 import { apiService } from './services/apiService';
 
 export function App() {
@@ -27,6 +29,8 @@ export function App() {
             <Route path="/agent-operations" element={<AgentOperationsPage />} />
             <Route path="/notifications" element={<NotificationCenterPage />} />
             <Route path="/raise-incident" element={<RaiseIncidentPage />} />
+            <Route path="/history" element={<ResolutionHistoryPage />} />
+            <Route path="/profile" element={<SpecialistProfilePage />} />
           </Routes>
         </MainLayout>
       </Router>

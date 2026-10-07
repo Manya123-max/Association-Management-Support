@@ -337,6 +337,7 @@ class JiraService:
 
     async def create_issue(self, request: JiraIssueCreateRequest) -> Dict[str, Any]:
         """Create a new Jira issue via REST API v3 and invalidate search cache."""
+        self._guard("jira_create_issue", {"summary": getattr(request, "summary", ""), "project_key": getattr(request, "project_key", "")})
         self.invalidate_cache()
         if not self.is_configured():
             if not settings.is_mock_allowed:
@@ -386,7 +387,7 @@ class JiraService:
                 "priority": {"name": target_priority}
             }
         }
-        
+
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 response = await client.post(url, headers=self._get_headers(), json=payload)
@@ -403,6 +404,7 @@ class JiraService:
 
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""
+        self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})
         self.invalidate_cache(issue_key)
         if not self.is_configured():
             if not settings.is_mock_allowed:
@@ -656,6 +658,26 @@ class JiraService:
             except Exception as e:
                 logger.error(f"Failed to add attachment to Jira {clean_key}: {e}")
                 return {"success": False, "error": str(e)}
+
+    async def get_subtasks(self, parent_key: str) -> List[Dict[str, Any]]:
+        """Retrieves all child subtasks for a parent Jira issue key."""
+        clean_key = parent_key.upper().strip()
+        try:
+            parent_issue = await self.get_issue(clean_key)
+            fields = parent_issue.get("fields", {}) if isinstance(parent_issue, dict) else {}
+            subtasks = fields.get("subtasks", [])
+            if subtasks:
+                return subtasks
+        except Exception as e:
+            logger.warning(f"Could not fetch subtasks from issue fields for {clean_key}: {e}")
+
+        # Fallback JQL query for child subtasks linked via parent reference
+        try:
+            jql = f"parent = '{clean_key}' ORDER BY created ASC"
+            return await self.search_issues(jql=jql)
+        except Exception as search_err:
+            logger.warning(f"JQL subtask query failed for {clean_key}: {search_err}")
+            return []
 
 jira_service = JiraService()
 

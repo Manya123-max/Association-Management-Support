@@ -115,6 +115,67 @@ class RelationalValidator:
                         except Exception as e:
                             errors.append(f"Sheet '{obj}' row {idx}: Failed to verify raw ID '{raw_id}' via SOQL: {e}")
 
+        # Step 3: Business Rule A & Business Rule B validation for Cycle Planning domain
+        cycle_chan_to_cycle = {}
+        if "Cycle_Channel__c" in sheet_data:
+            for r in sheet_data["Cycle_Channel__c"].get("records", []):
+                ext_id = str(r.get("External_Id__c") or "").strip()
+                cyc = str(r.get("Cycle__r.External_Id__c") or r.get("Cycle__c") or "").strip()
+                if ext_id and cyc:
+                    cycle_chan_to_cycle[ext_id] = cyc
+
+        cycle_plan_to_cycle = {}
+        if "Cycle_Plan__c" in sheet_data:
+            for r in sheet_data["Cycle_Plan__c"].get("records", []):
+                ext_id = str(r.get("External_Id__c") or "").strip()
+                cyc = str(r.get("Cycle__r.External_Id__c") or r.get("Cycle__c") or "").strip()
+                if ext_id and cyc:
+                    cycle_plan_to_cycle[ext_id] = cyc
+
+        cycle_prod_to_channel = {}
+        if "Cycle_Product__c" in sheet_data:
+            for r in sheet_data["Cycle_Product__c"].get("records", []):
+                ext_id = str(r.get("External_Id__c") or "").strip()
+                chan = str(r.get("Cycle_Channel__r.External_Id__c") or r.get("Cycle_Channel__c") or "").strip()
+                if ext_id and chan:
+                    cycle_prod_to_channel[ext_id] = chan
+
+        cycle_plan_chan_to_channel = {}
+        if "Cycle_Plan_Channel__c" in sheet_data:
+            for idx, r in enumerate(sheet_data["Cycle_Plan_Channel__c"].get("records", []), start=2):
+                ext_id = str(r.get("External_Id__c") or "").strip()
+                plan_ext = str(r.get("Cycle_Plan__r.External_Id__c") or r.get("Cycle_Plan__c") or "").strip()
+                chan_ext = str(r.get("Cycle_Channel__r.External_Id__c") or r.get("Cycle_Channel__c") or "").strip()
+                if ext_id and chan_ext:
+                    cycle_plan_chan_to_channel[ext_id] = chan_ext
+
+                # Business Rule A check: Plan channel's cycle channel must be in the plan's cycle
+                if plan_ext and chan_ext:
+                    plan_cycle = cycle_plan_to_cycle.get(plan_ext)
+                    chan_cycle = cycle_chan_to_cycle.get(chan_ext)
+                    if plan_cycle and chan_cycle and plan_cycle != chan_cycle:
+                        errors.append(
+                            f"Rule A Violation: Sheet 'Cycle_Plan_Channel__c' row {idx}: "
+                            f"Cycle Channel '{chan_ext}' belongs to cycle '{chan_cycle}', "
+                            f"which does not match Cycle Plan '{plan_ext}' cycle '{plan_cycle}'."
+                        )
+
+        if "Cycle_Plan_Product__c" in sheet_data:
+            for idx, r in enumerate(sheet_data["Cycle_Plan_Product__c"].get("records", []), start=2):
+                plan_chan_ext = str(r.get("Cycle_Plan_Channel__r.External_Id__c") or r.get("Cycle_Plan_Channel__c") or "").strip()
+                prod_ext = str(r.get("Cycle_Product__r.External_Id__c") or r.get("Cycle_Product__c") or "").strip()
+
+                # Business Rule B check: Plan product's cycle product must be on the plan channel's cycle channel
+                if plan_chan_ext and prod_ext:
+                    plan_chan_channel = cycle_plan_chan_to_channel.get(plan_chan_ext)
+                    prod_channel = cycle_prod_to_channel.get(prod_ext)
+                    if plan_chan_channel and prod_channel and plan_chan_channel != prod_channel:
+                        errors.append(
+                            f"Rule B Violation: Sheet 'Cycle_Plan_Product__c' row {idx}: "
+                            f"Cycle Product '{prod_ext}' belongs to cycle channel '{prod_channel}', "
+                            f"which does not match Cycle Plan Channel '{plan_chan_ext}' channel '{plan_chan_channel}'."
+                        )
+
         return {
             "valid": len(errors) == 0,
             "errors": errors,

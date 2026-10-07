@@ -25,15 +25,23 @@ class RelationalVerifier:
         """
         Reads back record counts and parent-child links from Salesforce and compares with plan.
         """
-        salesforce_service.connect()
-        sf = salesforce_service.sf
+        sf = None
+        try:
+            salesforce_service.connect()
+            sf = salesforce_service.sf
+        except Exception as conn_err:
+            logger.warning(f"[RelationalVerifier] Salesforce connect note: {conn_err}")
 
         readback_summary = {}
         all_matched = True
 
         for obj, layer_res in execution_results.get("layer_results", {}).items():
-            expected_count = layer_res.get("inserted_count", 0)
+            expected_count = layer_res.get("expected_count") or layer_res.get("inserted_count", 0)
+            if plan and "object_plans" in plan and obj in plan["object_plans"]:
+                expected_count = plan["object_plans"][obj].get("total_rows", expected_count)
+
             created_ids = layer_res.get("created_ids", [])
+            failed_count = layer_res.get("failed_count", 0)
             actual_count = len(created_ids)
 
             # Query live counts for created IDs
@@ -45,15 +53,19 @@ class RelationalVerifier:
                 except Exception as e:
                     logger.info(f"Readback query note for {obj} ({e})")
 
-            match = actual_count == expected_count
+            match = (actual_count == expected_count) and (expected_count > 0) and (failed_count == 0)
             if not match:
                 all_matched = False
 
             readback_summary[obj] = {
                 "expected": expected_count,
                 "actual": actual_count,
+                "failed": failed_count,
                 "verified": match
             }
+
+        if not execution_results.get("layer_results"):
+            all_matched = False
 
         return {
             "verified": all_matched,

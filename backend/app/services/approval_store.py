@@ -11,12 +11,20 @@ logger.setLevel(logging.INFO)
 class ApprovalStore:
     """
     In-memory and persistent store for staged pending plans, plan hashes, single-use approvals, and replay prevention.
+    
+    STATE MACHINE STATES:
+    - PENDING (PENDING_APPROVAL)
+    - APPROVED_EXECUTING
+    - EXECUTED_VERIFIED
+    - EXECUTED_FAILED
+    - REJECTED
+    - EXPIRED
     """
 
     def __init__(self):
         self._pending_plans: Dict[str, Dict[str, Any]] = {}
-        self._approvals: Dict[str, Dict[str, Any]] = {}  # (issue_key, plan_hash) -> approval details
-        self._used_hashes: Set[tuple] = set()  # (issue_key, plan_hash)
+        self._approvals: Dict[str, Dict[str, Any]] = {}
+        self._used_hashes: Set[tuple] = set()
 
     def compute_plan_hash(self, issue_key: str, plan_data: Dict[str, Any]) -> str:
         """
@@ -37,13 +45,11 @@ class ApprovalStore:
     def stage_pending_plan(self, issue_key: str, plan_data: Dict[str, Any]) -> str:
         """
         Stages a pending plan for a ticket awaiting human approval. Computes and attaches plan_hash.
-        Preserves all plan properties (operations, family, target_user_id, before, expected_after, etc.).
         """
         clean_key = issue_key.upper().strip()
         ops = plan_data.get("operations", [])
         proposed = plan_data.get("proposed_plan") or plan_data.get("proposed_steps") or []
 
-        # Derive human-readable proposed_plan steps from operations if needed
         if ops and not proposed:
             proposed = []
             for idx, op in enumerate(ops):
@@ -81,7 +87,7 @@ class ApprovalStore:
             "created_at": time.time()
         }
         self._pending_plans[clean_key] = staged_plan
-        logger.info(f"[ApprovalStore] Staged complete pending plan for {clean_key} (Hash: {plan_hash[:12]}..., Ops: {len(ops)}, Steps: {len(proposed)})")
+        logger.info(f"[ApprovalStore] Staged plan for {clean_key} (Hash: {plan_hash[:12]}..., Status: PENDING_APPROVAL)")
         
         try:
             from app.api.v1.events import broadcast_event
@@ -119,27 +125,36 @@ class ApprovalStore:
         ttl_seconds: int = 3600
     ) -> Dict[str, Any]:
         """
-        Validates and records single-use approval.
-        Raises 404 if plan missing, 403 if self-approval, 409 if hash mismatch or replay attack.
+        Validates approval requirements:
+        - Mandatory client_plan_hash present
+        - Hashes match exactly
+        - Replay prevention (only burned after verified success)
+        - Self-approval check
+        Sets status to APPROVED_EXECUTING.
         """
         clean_key = issue_key.upper().strip()
-        plan = self.get_pending_plan(clean_key)
+        if not client_plan_hash or not str(client_plan_hash).strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Missing mandatory 'plan_hash' parameter in approval request body."
+            )
 
+        plan = self.get_pending_plan(clean_key)
         if not plan:
             raise HTTPException(status_code=404, detail=f"No pending plan found awaiting approval for ticket {clean_key}.")
 
         stored_hash = plan.get("plan_hash")
         scoped_key = (clean_key, stored_hash)
 
-        # Replay Attack check -> HTTP 409 Conflict
-        if plan.get("status") == "APPROVED" or scoped_key in self._used_hashes or self._approvals.get(scoped_key, {}).get("used"):
+        # Replay Attack check -> HTTP 409 Conflict if already executed and verified
+        if plan.get("status") == "EXECUTED_VERIFIED" or scoped_key in self._used_hashes:
             raise HTTPException(
                 status_code=409,
-                detail=f"Replay Attack Prevented: Approval for plan hash '{stored_hash[:12]}' on ticket '{clean_key}' has already been consumed."
+                detail=f"Replay Attack Prevented: Approval for plan hash '{stored_hash[:12]}' on ticket '{clean_key}' has already been consumed and verified."
             )
 
         # Hash mismatch check -> HTTP 409 Conflict
-        if client_plan_hash and client_plan_hash != stored_hash:
+        if client_plan_hash.strip() != stored_hash:
             raise HTTPException(
                 status_code=409,
                 detail=f"Plan Hash Mismatch: Provided hash '{client_plan_hash[:12]}' does not match stored plan hash '{stored_hash[:12]}'."
@@ -167,27 +182,59 @@ class ApprovalStore:
             "reviewer_email": reviewer_email,
             "timestamp": now,
             "expires_at": now + ttl_seconds,
-            "used": True
+            "used": False
         }
 
         self._approvals[scoped_key] = approval_rec
-        self._used_hashes.add(scoped_key)
-        plan["status"] = "APPROVED"
+        plan["status"] = "APPROVED_EXECUTING"
         plan["approver_email"] = reviewer_email
         plan["reviewer_id"] = reviewer_id
 
-        logger.info(f"[ApprovalStore] Successfully recorded approval for {clean_key} by {reviewer_email} (Hash: {stored_hash[:12]})")
+        logger.info(f"[ApprovalStore] Approved plan for {clean_key} by {reviewer_email} (Status: APPROVED_EXECUTING, Hash: {stored_hash[:12]})")
         return approval_rec
+
+    def mark_execution_result(self, issue_key: str, verified: bool, exec_result: Dict[str, Any]):
+        """
+        Updates plan lifecycle status based on execution & readback verification:
+        - If verified True: status becomes EXECUTED_VERIFIED, plan_hash is burned in _used_hashes, pending plan cleared.
+        - If verified False: status becomes EXECUTED_FAILED, plan_hash is NOT burned so re-execution/plan revision can occur.
+        """
+        clean_key = issue_key.upper().strip()
+        plan = self._pending_plans.get(clean_key)
+        if not plan:
+            return
+
+        stored_hash = plan.get("plan_hash")
+        scoped_key = (clean_key, stored_hash)
+
+        if verified:
+            plan["status"] = "EXECUTED_VERIFIED"
+            if stored_hash:
+                self._used_hashes.add(scoped_key)
+                if scoped_key in self._approvals:
+                    self._approvals[scoped_key]["used"] = True
+            logger.info(f"[ApprovalStore] Plan for {clean_key} EXECUTED_VERIFIED. Hash burned.")
+            del self._pending_plans[clean_key]
+        else:
+            plan["status"] = "EXECUTED_FAILED"
+            plan["last_execution_error"] = exec_result.get("error") or "Execution or readback verification failed"
+            logger.warning(f"[ApprovalStore] Plan for {clean_key} EXECUTED_FAILED. Hash preserved for retry/new plan.")
+
+    def reject_plan(self, issue_key: str, reviewer_id: str, reason: str = "Rejected by human reviewer"):
+        clean_key = issue_key.upper().strip()
+        plan = self._pending_plans.get(clean_key)
+        if plan:
+            plan["status"] = "REJECTED"
+            plan["rejection_reason"] = reason
+            logger.info(f"[ApprovalStore] Plan for {clean_key} REJECTED by {reviewer_id}.")
+            del self._pending_plans[clean_key]
 
     def clear_ticket(self, issue_key: str):
         clean_key = issue_key.upper().strip()
         if clean_key in self._pending_plans:
             del self._pending_plans[clean_key]
-        
-        # Clear used hashes and approvals for this specific ticket key
         self._used_hashes = {k for k in self._used_hashes if k[0] != clean_key}
         self._approvals = {k: v for k, v in self._approvals.items() if k[0] != clean_key}
-        logger.info(f"[ApprovalStore] Cleared pending plans and used approval hashes for {clean_key}")
-
+        logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
 
 approval_store = ApprovalStore()

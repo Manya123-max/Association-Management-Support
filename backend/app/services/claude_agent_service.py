@@ -984,7 +984,7 @@ class ClaudeAgentService:
         elif "cycle" in combined_lower or "excel" in combined_lower or "target" in combined_lower or clean_key.startswith("DEEP"):
             tool_used = "ingest_excel_cycle_plans"
             from app.services.agents.data_loader_agent import data_loader_agent
-            loader_res = await data_loader_agent.load_from_jira_ticket(clean_key, override_object="Cycle_Plan__c")
+            loader_res = await data_loader_agent.load_from_jira_ticket(clean_key)
             sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
             sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
             sf_result = {
