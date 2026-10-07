@@ -69,9 +69,7 @@ class RelationalGraphBuilder:
 
         if len(order) != len(objects):
             missing = set(objects) - set(order)
-            logger.warning(f"Cycle or unresolved dependencies detected in objects: {missing}. Appending remaining.")
-            for m in missing:
-                order.append(m)
+            raise ValueError(f"Cycle or unresolved dependencies detected in objects: {missing}")
 
         return order
 

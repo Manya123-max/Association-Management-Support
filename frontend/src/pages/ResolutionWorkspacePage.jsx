@@ -114,20 +114,11 @@ export function ResolutionWorkspacePage() {
   }
 
 
-  // Determine Pending Approval & Resolution state
-  const isPendingApproval = 
-    planData?.status === 'PENDING_APPROVAL' || 
-    liveRun?.status === 'PENDING_APPROVAL' ||
-    liveRun?.status === 'awaiting_approval' ||
-    (ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval' || ticket?.requiresApproval);
-
-  const isResolved = 
-    !isPendingApproval && (
-      activeAgentStep >= 5 || 
-      liveRun?.status === 'completed' ||
-      planData?.status === 'RESOLVED' ||
-      (['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase()) && liveRun?.status !== 'awaiting_approval')
-    );
+  // Single Source of Truth for Approval and Resolution states based on plan & ticket status:
+  const isJiraResolved = ['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase());
+  const isPlanVerified = planData?.status === 'EXECUTED_VERIFIED' || planData?.status === 'RESOLVED' || liveRun?.status === 'completed';
+  const isResolved = isJiraResolved || isPlanVerified || activeAgentStep >= 5;
+  const isPendingApproval = !isResolved && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
 
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
   const titleLower = (ticket.title || "").toLowerCase();
@@ -414,7 +405,7 @@ export function ResolutionWorkspacePage() {
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <a 
             className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-bold transition-colors border border-outline-variant/20 cursor-pointer" 
-            href={ticket.jiraUrl || `https://forcecloudlabs-team.atlassian.net/browse/${ticket.id}`}
+            href={ticket.jiraUrl || `/browse/${ticket.id}`}
             target="_blank" 
             rel="noopener noreferrer"
           >

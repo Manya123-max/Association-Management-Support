@@ -105,9 +105,9 @@ async def get_current_user(
         if user:
             return user
 
-    # Explicit opt-in development bypass (disabled by default; restricted to dev/test environments)
+    allow_fallback = getattr(settings, "dev_auth_bypass", False) or getattr(settings, "allow_dev_auth_fallback", False)
     env_lower = str(settings.environment).lower()
-    if env_lower in ("development", "test") and getattr(settings, "dev_auth_bypass", False):
+    if env_lower in ("development", "test") and allow_fallback:
         dev_role = getattr(settings, "dev_user_role", "viewer")
         dev_id = getattr(settings, "dev_user_id", f"usr_{dev_role}_01")
         return {

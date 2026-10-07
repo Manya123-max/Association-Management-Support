@@ -12,7 +12,7 @@ from app.services.relational_verifier import relational_verifier
 logger = logging.getLogger("tickets_api")
 logger.setLevel(logging.INFO)
 
-router = APIRouter(prefix="/tickets", tags=["Tickets Queue"])
+router = APIRouter(prefix="/tickets", tags=["Tickets Queue"], dependencies=[Depends(get_current_user)])
 
 from sqlalchemy import select, or_
 from app.db.session import AsyncSessionLocal
@@ -144,7 +144,6 @@ async def get_ticket_resolution_plan(
 ):
     """
     Fetches the staged pending resolution plan for a ticket awaiting human approval.
-    Raises 404 if no plan exists, or 410 Gone if expired. Never classifies on the fly.
     """
     clean_key = issue_key.upper().strip()
     plan = approval_store.get_pending_plan(clean_key)
@@ -152,7 +151,11 @@ async def get_ticket_resolution_plan(
         raise HTTPException(status_code=404, detail=f"No staged pending plan found for ticket {clean_key}.")
     if plan.get("status") == "expired":
         raise HTTPException(status_code=status.HTTP_410_GONE, detail=f"Resolution plan for ticket {clean_key} has expired. Please re-run orchestration.")
-    return plan
+    if isinstance(plan, dict):
+        plan_copy = dict(plan)
+        plan_copy["plan_exists"] = True
+        return plan_copy
+    return {"plan_exists": True, "plan": plan}
 
 @router.post("/{issue_key}/approve", response_model=Dict[str, Any])
 async def approve_and_execute_plan(
@@ -175,9 +178,21 @@ async def approve_and_execute_plan(
     """
     clean_key = issue_key.upper().strip()
     client_plan_hash = payload.get("plan_hash", "").strip() if isinstance(payload, dict) else ""
+    if not client_plan_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing mandatory 'plan_hash' parameter in approval request body."
+        )
 
     reviewer_id = current_user.get("id")
     reviewer_email = current_user.get("email")
+
+    staged_plan = approval_store.get_pending_plan(clean_key)
+    if not staged_plan:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No staged pending plan found for ticket {clean_key}."
+        )
 
     # Record single-use approval (handles 404 missing, 400 missing hash, 403 self-approval, 409 hash mismatch, 409 replay, 409 expiry)
     approval_rec = approval_store.record_approval(
@@ -193,17 +208,19 @@ async def approve_and_execute_plan(
     # Execute approved plan through orchestrator
     exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
 
-    # Perform Readback Verification
-    is_success = exec_result.get("success", False) or exec_result.get("status") == "success"
-    is_verified = exec_result.get("verified", True)
+    # Perform Readback Verification (must be explicitly True)
+    is_success = bool(exec_result.get("success", False))
+    is_verified = bool(exec_result.get("verified", False))
     if "readback" in exec_result:
-        is_verified = exec_result["readback"].get("verified", False)
+        is_verified = bool(exec_result["readback"].get("verified", False))
 
     from app.services.policy import set_execution_context
     set_execution_context(actor="coordinator", approver=reviewer_email)
 
+    # Update lifecycle state in approval_store
+    approval_store.mark_execution_result(clean_key, verified=(is_success and is_verified), exec_result=exec_result)
+
     if is_success and is_verified:
-        # Success path: Transition ticket to Resolved
         await jira_service.update_status(clean_key, "Resolved")
         sanitized_summary = (
             f"✅ **[NexusOps] Resolution Plan Approved & Executed**\n\n"

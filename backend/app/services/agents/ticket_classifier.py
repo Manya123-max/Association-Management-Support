@@ -287,7 +287,7 @@ class TicketClassifier:
                         target_system="Salesforce",
                         action="ASSIGN_PERM_SET",
                         object_name="PermissionSetAssignment",
-                        payload={"permission_set": "Sales_Manager", "project_id": project_id},
+                        payload={"permission_set": None, "project_id": project_id},
                         risk_level="MEDIUM"
                     ),
                     ResolutionStep(
@@ -322,24 +322,28 @@ class TicketClassifier:
                     )
                 ]
             elif has_cycle_plan or has_bulk:
-                proposed_steps = [
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="PARSE_EXCEL_SHEET",
-                        object_name="Cycle_Plan__c, Cycle_Plan_Target__c",
-                        payload={"source": "Attached Excel Data", "owner": "manya.m@forcecloudlabs.com"},
-                        risk_level="MEDIUM"
-                    ),
-                    ResolutionStep(
-                        step_number=2,
-                        target_system="Salesforce",
-                        action="CREATE_RECORD",
-                        object_name="Cycle_Plan_Target__c",
-                        payload={"owner": "manya.m@forcecloudlabs.com", "mode": "batch_create"},
-                        risk_level="LOW"
-                    )
-                ]
+                dyn_steps = self._build_spreadsheet_plan(issue_key, ticket)
+                if dyn_steps:
+                    proposed_steps = dyn_steps
+                else:
+                    proposed_steps = [
+                        ResolutionStep(
+                            step_number=1,
+                            target_system="Salesforce",
+                            action="PARSE_EXCEL_SHEET",
+                            object_name="Cycle_Plan__c, Cycle_Plan_Target__c",
+                            payload={"source": "Attached Excel Data"},
+                            risk_level="MEDIUM"
+                        ),
+                        ResolutionStep(
+                            step_number=2,
+                            target_system="Salesforce",
+                            action="CREATE_RECORD",
+                            object_name="Cycle_Plan_Target__c",
+                            payload={"mode": "batch_create"},
+                            risk_level="LOW"
+                        )
+                    ]
             else:
                 proposed_steps = [
                     ResolutionStep(
@@ -457,5 +461,55 @@ class TicketClassifier:
                 )
             ]
         )
+
+    def _build_spreadsheet_plan(self, issue_key: str, ticket: Dict[str, Any]) -> List[ResolutionStep]:
+        import os
+        try:
+            from app.services.document_reader_service import document_reader_service
+            from app.services.sheet_parser_service import sheet_parser_service
+            from app.services.topological_data_planner import topological_data_planner
+
+            raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) and "fields" in ticket else (ticket if isinstance(ticket, dict) else {})
+            summary = raw_fields.get("summary", "")
+            desc = raw_fields.get("description", "")
+            combined = f"{summary} {desc}"
+
+            raw_bytes = None
+            filename = None
+
+            local_docs = document_reader_service.find_attached_documents(issue_key, combined)
+            table_doc = next((d for d in local_docs if d.get("filename", "").lower().endswith((".csv", ".xlsx", ".xls", ".tsv"))), None)
+            if table_doc and os.path.exists(table_doc.get("filepath", "")):
+                filename = table_doc["filename"]
+                with open(table_doc["filepath"], "rb") as f:
+                    raw_bytes = f.read()
+
+            if raw_bytes and filename:
+                parsed = sheet_parser_service.parse_sheet_bytes(raw_bytes, filename)
+                sheet_data = parsed.get("sheet_data", {})
+                if sheet_data:
+                    stages = topological_data_planner.plan_execution_stages(sheet_data)
+                    if stages:
+                        steps = []
+                        for idx, stg in enumerate(stages, 1):
+                            steps.append(
+                                ResolutionStep(
+                                    step_number=idx,
+                                    target_system="Salesforce",
+                                    action="PARSE_EXCEL_SHEET" if idx == 1 else "BULK_INSERT",
+                                    object_name=stg["object_name"],
+                                    payload={
+                                        "sheet_name": stg["sheet_name"],
+                                        "record_count": stg["total_records"],
+                                        "stage": stg["stage_number"],
+                                        "filename": filename
+                                    },
+                                    risk_level="MEDIUM"
+                                )
+                            )
+                        return steps
+        except Exception as e:
+            logger.warning(f"Dynamic spreadsheet plan creation note: {e}")
+        return []
 
 ticket_classifier = TicketClassifier()

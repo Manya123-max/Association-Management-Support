@@ -27,3 +27,9 @@ backend/data/undo_logs/
 describe_results.json
 scratch_*
 _archive/
+
+# Data & Asset Attachments
+*.xlsx
+analyzed data/
+Ticket_level/
+download_assets.py

@@ -45,19 +45,56 @@ class AccessExtractorService:
             role = role.split('\n')[0].split('\r')[0].strip()
 
 
-        if not first_name and not last_name and full_name:
-            parts = full_name.strip().split()
-            if len(parts) >= 2:
-                first_name, last_name = parts[0], " ".join(parts[1:])
-            elif len(parts) == 1:
-                first_name = parts[0]
+        # Free-text user name fallback extraction
+        if not first_name and not last_name and not email:
+            m_user = re.search(r"(?:access to|grant access to|assigned to|given to|for|to)\s+([A-Z][a-z]+\s+[A-Z][a-z]+)", clean_text, re.IGNORECASE)
+            if not m_user:
+                m_user = re.search(r"(?:–|-)\s*([A-Z][a-z]+\s+[A-Z][a-z]+)", clean_text)
+            if not m_user:
+                m_user = re.search(r"(?:grant|assign)\s+([A-Z][a-z]+\s+[A-Z][a-z]+)\s+(?:the|a|permission|set|access)", clean_text, re.IGNORECASE)
+            if not m_user:
+                m_user = re.search(r"^([A-Z][a-z]+\s+[A-Z][a-z]+)\s+(?:needs|requires)", clean_text, re.IGNORECASE)
+
+            if m_user:
+                u_name = m_user.group(1).strip()
+                parts = u_name.split()
+                if len(parts) >= 2:
+                    first_name, last_name = parts[0], " ".join(parts[1:])
+                elif len(parts) == 1:
+                    first_name = parts[0]
 
         perm_add_matches = re.findall(r"(?:add permission set|assign permission set|permission set)\s*[\"\':]?\s*([A-Za-z0-9\-_ ]+?)\s*[\"\']?\s*(?:–|-|\n|$)", clean_text, re.IGNORECASE)
         perm_rem_matches = re.findall(r"(?:remove permission set|revoke permission set)\s*[\"\':]?\s*([A-Za-z0-9\-_ ]+?)\s*[\"\']?\s*(?:–|-|\n|$)", clean_text, re.IGNORECASE)
 
         # Clean permset names
-        perms_add = [p.strip() for p in perm_add_matches if p.strip() and p.strip().lower() not in ["to", "for", "request"]]
-        perms_rem = [p.strip() for p in perm_rem_matches if p.strip() and p.strip().lower() not in ["from", "for", "request"]]
+        noise_words = {"to", "for", "request", "added", "removed", "granted", "assigned", "access"}
+        cleaned_add = []
+        for p in perm_add_matches:
+            p_clean = re.sub(r"\s+(?:added|removed|granted|assigned|access|to|for|request)$", "", p.strip(), flags=re.IGNORECASE).strip()
+            if p_clean and p_clean.lower() not in noise_words:
+                cleaned_add.append(p_clean)
+        perms_add = cleaned_add
+
+        cleaned_rem = []
+        for p in perm_rem_matches:
+            p_clean = re.sub(r"\s+(?:added|removed|granted|assigned|access|to|for|request)$", "", p.strip(), flags=re.IGNORECASE).strip()
+            if p_clean and p_clean.lower() not in noise_words:
+                cleaned_rem.append(p_clean)
+        perms_rem = cleaned_rem
+
+        if not perms_add:
+            m_ps = re.search(r"grant\s+([A-Za-z0-9\-_ ]+?)\s+access", clean_text, re.IGNORECASE)
+            if not m_ps:
+                m_ps = re.search(r"the\s+([A-Za-z0-9\-_ ]+?)\s+permission set", clean_text, re.IGNORECASE)
+            if not m_ps:
+                m_ps = re.search(r"needs\s+([A-Za-z0-9\-_ ]+?)\s+permission set", clean_text, re.IGNORECASE)
+            if not m_ps:
+                m_ps = re.search(r"permission set\s*['\"]?([A-Za-z0-9\-_ ]+?)['\"]?\s*(?:–|-|\n|$)", clean_text, re.IGNORECASE)
+
+            if m_ps:
+                ps_cand = m_ps.group(1).strip("'\" ")
+                if ps_cand and ps_cand.lower() not in ["to", "for", "request"]:
+                    perms_add = [ps_cand]
 
         # Classify family
         text_lower = clean_text.lower()
@@ -68,7 +105,7 @@ class AccessExtractorService:
             family = "deactivate_user"
         elif "remove permission set" in text_lower or "revoke permission set" in text_lower or len(perms_rem) > 0:
             family = "remove_permission_set"
-        elif "add permission set" in text_lower or "assign permission set" in text_lower or len(perms_add) > 0:
+        elif "permission set" in text_lower or "assign permission" in text_lower or "add permission" in text_lower or "grant" in text_lower or len(perms_add) > 0:
             family = "add_permission_set"
 
         if family != "other":

@@ -1,8 +1,10 @@
-from fastapi import APIRouter, HTTPException, Query, Body
+from fastapi import APIRouter, HTTPException, Query, Body, Depends
 from typing import Optional, Dict, Any
+from pydantic import BaseModel, Field
+from app.core.auth import get_current_user, require_role
 from app.services.salesforce_service import salesforce_service
 
-router = APIRouter(prefix="/salesforce", tags=["Salesforce Integration"])
+router = APIRouter(prefix="/salesforce", tags=["Salesforce Integration"], dependencies=[Depends(get_current_user)])
 
 @router.get("/status")
 async def get_salesforce_status():
@@ -13,7 +15,7 @@ async def get_salesforce_status():
     return health
 
 @router.post("/test-connection")
-async def test_salesforce_connection():
+async def test_salesforce_connection(current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"]))):
     """
     Attempt to connect/reconnect to Salesforce REST API.
     """
@@ -23,8 +25,6 @@ async def test_salesforce_connection():
         "success": connected,
         "health": health
     }
-
-from pydantic import BaseModel, Field
 
 class HealthcareDemoVisitRequest(BaseModel):
     doctor_name: str = Field(..., description="Doctor / HCP Name e.g. Dr. Priya Raman")
@@ -39,17 +39,23 @@ class CreateRecordRequest(BaseModel):
     record_data: Dict[str, Any] = Field(..., description="Field API name to value mapping to insert into the target Salesforce object")
 
 @router.post("/records")
-async def create_salesforce_record(request: CreateRecordRequest):
+async def create_salesforce_record(
+    request: CreateRecordRequest,
+    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"]))
+):
     """
-    Create a record directly in any targeted Salesforce standard or custom object (e.g. Cycle_Plan_Target__c, Cycle_Plan__c, Account, Lead).
+    Create a record directly in any targeted Salesforce standard or custom object.
     """
     result = salesforce_service.create_generic_record(request.object_name, request.record_data)
     return result
 
 @router.post("/create-visit")
-async def create_healthcare_demo_visit(request: HealthcareDemoVisitRequest):
+async def create_healthcare_demo_visit(
+    request: HealthcareDemoVisitRequest,
+    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"]))
+):
     """
-    Create a Healthcare Product Demo Visit record directly in targeted Salesforce objects (Cycle_Plan_Target__c / Case).
+    Create a Healthcare Product Demo Visit record directly in targeted Salesforce objects.
     """
     result = salesforce_service.create_drug_demo_visit_record(
         doctor_name=request.doctor_name,
@@ -60,45 +66,3 @@ async def create_healthcare_demo_visit(request: HealthcareDemoVisitRequest):
         notes=request.notes
     )
     return result
-
-class OpenUrlRequest(BaseModel):
-    url: str = Field(default="http://localhost:3001", description="Target web URL to launch in browser e.g. Jira, Salesforce, or local app")
-    browser: Optional[str] = Field(default="edge", description="Preferred browser: 'edge' or 'chrome'")
-
-@router.post("/open-url")
-async def open_url_in_browser(request: OpenUrlRequest):
-    """
-    Launches browser (Microsoft Edge or Chrome) on Windows with the provided URL.
-    Ensures Salesforce, Jira, and local web app links open directly in the user's preferred browser.
-    """
-    import os
-    import subprocess
-    url = request.url
-    if not url:
-        raise HTTPException(status_code=400, detail="URL is required")
-
-    preferred = (request.browser or "edge").lower()
-
-    edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-    chrome_candidates = [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
-    ]
-    chrome_path = next((c for c in chrome_candidates if os.path.exists(c)), None)
-
-    try:
-        if preferred == "edge" and os.path.exists(edge_path):
-            subprocess.Popen([edge_path, url])
-            return {"success": True, "browser": "edge", "url": url}
-        elif chrome_path:
-            subprocess.Popen([chrome_path, url])
-            return {"success": True, "browser": "chrome", "url": url}
-        elif os.path.exists(edge_path):
-            subprocess.Popen([edge_path, url])
-            return {"success": True, "browser": "edge", "url": url}
-        else:
-            subprocess.Popen(f'start msedge "{url}"', shell=True)
-            return {"success": True, "browser": "edge", "url": url}
-    except Exception as e:
-        return {"success": False, "error": str(e)}

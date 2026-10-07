@@ -151,7 +151,8 @@ class PolicyEngine:
         is_delete_op = (
             tool in tier3_deletion_tools or 
             any(k in tool for k in ["delete", "drop", "truncate", "deactivate"]) or
-            any(k in args_str for k in ["delete", "drop", "truncate", "deactivate_user"])
+            args.get("action") in ["delete", "drop", "truncate", "deactivate"] or
+            args.get("op") in ["delete", "drop", "truncate", "deactivate"]
         )
         if is_delete_op and not has_approver:
             return {
@@ -183,7 +184,7 @@ class PolicyEngine:
                 }
 
         # Guardrail 5: DDL Schema Mutations
-        if tool in ["salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record"]:
+        if tool in ["salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record"] and not has_approver:
             return {
                 "decision": PolicyDecision.REQUIRE_APPROVAL,
                 "code": "DDL_MUTATION_REQUIRES_APPROVAL",

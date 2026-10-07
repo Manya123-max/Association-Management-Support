@@ -15,13 +15,14 @@ received_webhooks: list = []
 def verify_jira_signature(raw_body: bytes, signature_header: Optional[str]) -> bool:
     """
     Verifies HMAC-SHA256 signature over raw request body using JIRA_WEBHOOK_SECRET.
-    In development/local environment, if secret is not set, allows manual testing without signature header.
+    Fails closed if secret or signature is missing unless allow_unsigned_webhooks is True.
     """
-    if not settings.jira_webhook_secret:
-        env_str = str(getattr(settings, "environment", "development")).lower()
-        if env_str in ["development", "local", "dev", "test"]:
-            return True
-        logger.error("[Jira Webhook Security] JIRA_WEBHOOK_SECRET is empty in non-development environment.")
+    if getattr(settings, "allow_unsigned_webhooks", False):
+        return True
+
+    secret = getattr(settings, "jira_webhook_secret", "")
+    if not secret:
+        logger.error("[Jira Webhook Security] JIRA_WEBHOOK_SECRET is empty. Access denied.")
         return False
 
     if not signature_header:

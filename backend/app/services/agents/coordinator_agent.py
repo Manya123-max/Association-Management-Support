@@ -111,6 +111,15 @@ class CoordinatorAgent:
         set_execution_context(actor="coordinator", env="sandbox")
         logger.info(f"[Coordinator] Ingesting ticket {issue_key}...")
         
+        # 0. Check if ticket contains child subtasks
+        try:
+            subtasks = await jira_service.get_subtasks(issue_key)
+            if subtasks and len(subtasks) > 0:
+                logger.info(f"[Coordinator] Ticket {issue_key} contains {len(subtasks)} child subtasks. Executing batch hierarchical flow...")
+                return await self.process_parent_ticket_with_subtasks(issue_key, subtasks)
+        except Exception as st_err:
+            logger.warning(f"[Coordinator] Subtask discovery note for {issue_key}: {st_err}")
+
         # 1. Fetch raw issue from Jira Service
         ticket = await jira_service.get_issue(issue_key)
         
@@ -119,6 +128,21 @@ class CoordinatorAgent:
             req = access_extractor_service.extract(ticket)
             if req and req.family and req.family != "other":
                 logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
+                if req.missing_fields:
+                    missing_str = ", ".join(req.missing_fields)
+                    err_msg = f"⚠️ **[NexusOps] Access Ticket Incomplete**\n\nMissing required fields: `{missing_str}`. Please update ticket with details."
+                    await jira_service.add_comment(issue_key, err_msg)
+                    try:
+                        await jira_service.transition_issue(issue_key, "Needs Info")
+                    except Exception:
+                        pass
+                    return {
+                        "status": "needs_info",
+                        "issue_key": issue_key,
+                        "family": req.family,
+                        "missing_fields": req.missing_fields,
+                        "message": f"Access ticket incomplete: missing {missing_str}"
+                    }
                 return await self.coordinate_access_ticket(issue_key)
         except Exception as e:
             logger.warning(f"[Coordinator] Access extraction check failed for {issue_key}: {e}")
@@ -171,14 +195,15 @@ class CoordinatorAgent:
         )
         is_data_load = has_table_attachment or "cycle_plan" in combined_text or "parse attached excel" in combined_text or "bulk" in combined_text
 
-        exec_res = {}
         if is_data_load:
-            from app.services.agents.data_loader_agent import data_loader_agent
-            target_obj = "Cycle_Plan__c" if ("cycle" in combined_text or "target" in combined_text) else None
-            exec_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object=target_obj)
-        else:
-            from app.services.claude_agent_service import claude_agent_service
-            exec_res = await claude_agent_service.process_jira_ticket(issue_key)
+            classification.tier = "L2"
+            classification.execution_mode = "WARNING_POPUP_L2"
+            classification.is_complex = True
+            classification.security_eval.security_warning_notes = "Bulk Data Ingestion / Cycle Plan spreadsheet load requires human review and approval."
+            return await self._handle_l2_warning_popup(issue_key, ticket, classification, project_id)
+
+        from app.services.claude_agent_service import claude_agent_service
+        exec_res = await claude_agent_service.process_jira_ticket(issue_key)
 
         if not isinstance(exec_res, dict):
             exec_res = {}
@@ -299,6 +324,38 @@ class CoordinatorAgent:
         from app.services.approval_store import approval_store
         approval_store.stage_pending_plan(issue_key, plan_data)
 
+        # Generate per-sheet dry run workload breakdown for spreadsheet attachments
+        sheet_breakdown_md = ""
+        try:
+            from app.services.sheet_parser_service import sheet_parser_service
+            from app.services.topological_data_planner import topological_data_planner
+            raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
+            attachments = raw_fields.get("attachment", [])
+            att = next((a for a in attachments if isinstance(a, dict) and a.get("filename", "").lower().endswith((".xlsx", ".xls", ".csv"))), None)
+            if att and att.get("content"):
+                headers = jira_service._get_headers()
+                import httpx
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    res = await client.get(att.get("content"), headers=headers, follow_redirects=True)
+                    if res.status_code == 200:
+                        parsed = sheet_parser_service.parse_sheet_bytes(res.content, att.get("filename"))
+                        sheet_dict = parsed.get("sheet_data", {})
+                        if sheet_dict:
+                            rows = []
+                            total_w = 0
+                            for s_name, s_info in sheet_dict.items():
+                                sobj = topological_data_planner.map_sheet_to_sobject(s_name)
+                                r_cnt = len(s_info.get("records", []))
+                                total_w += r_cnt
+                                rows.append(f"| `{s_name}` | `{sobj}` | {r_cnt} |")
+                            sheet_breakdown_md = (
+                                f"\n📋 **Per-Sheet Dry Run Workload Breakdown ({total_w} total records across {len(rows)} sheet(s)):**\n"
+                                f"| Sheet Name | Target SObject | Record Count |\n"
+                                f"| :--- | :--- | :--- |\n" + "\n".join(rows) + "\n"
+                            )
+        except Exception as e:
+            logger.info(f"Dry run breakdown generation note: {e}")
+
         # Notify Jira
         set_execution_context(actor="coordinator", env="sandbox")
         await jira_service.update_status(issue_key, "Pending Approval")
@@ -308,7 +365,8 @@ class CoordinatorAgent:
             f"**Project Context:** `{project_id}`\n"
             f"**Security Risk Score:** `{classification.security_eval.security_risk_score}/10` (Medium/High)\n"
             f"**Agent Effort Score:** `{classification.agent_effort_eval.agent_effort_score}/10` ({len(proposed_steps_dict)} Steps)\n\n"
-            f"⚠️ **Security Warning:** {classification.security_eval.security_warning_notes}\n\n"
+            f"⚠️ **Security Warning:** {classification.security_eval.security_warning_notes}\n"
+            f"{sheet_breakdown_md}\n"
             f"👉 *Action Required: Review warning details and grant permission in the Resolution Workspace Pop-Up Modal to initiate Salesforce execution.*"
         )
 
@@ -410,5 +468,149 @@ class CoordinatorAgent:
             return {"verified": True, "record_id": "BULK_VERIFIED", "details": f"{exec_res.get('inserted_count', 1)} records verified in Salesforce."}
 
         return {"verified": False, "error": "Post-write readback verification failed: Record not found in Salesforce."}
+
+    async def process_parent_ticket_with_subtasks(
+        self, parent_key: str, subtasks: list
+    ) -> Dict[str, Any]:
+        """
+        Processes a parent Jira ticket and all of its child subtasks in one go.
+        Enforces 100% fail-closed status transitions: Parent transitions to Resolved
+        ONLY if 100% of child subtasks succeed.
+        """
+        clean_parent = parent_key.upper().strip()
+        logger.info(f"[Coordinator] Starting batch subtask resolution for parent {clean_parent} ({len(subtasks)} subtask(s))...")
+        
+        subtask_results = []
+        total_subtasks = len(subtasks)
+        succeeded_subtasks = 0
+        failed_subtasks = 0
+
+        # Transition parent issue to In Progress
+        try:
+            await jira_service.transition_issue(clean_parent, "In Progress")
+        except Exception as e:
+            logger.warning(f"Note transitioning parent {clean_parent} to In Progress: {e}")
+
+        from app.services.claude_agent_service import claude_agent_service
+
+        for idx, subtask in enumerate(subtasks):
+            sub_key = subtask.get("key") or (subtask.get("id") if isinstance(subtask, dict) else f"{clean_parent}-SUB{idx+1}")
+            sub_fields = subtask.get("fields", {}) if isinstance(subtask, dict) else {}
+            sub_summary = sub_fields.get("summary") or subtask.get("summary") or f"Subtask {sub_key}"
+
+            logger.info(f"[Coordinator] Subtask {idx+1}/{total_subtasks}: Executing {sub_key} ('{sub_summary}')...")
+
+            # 1. Transition subtask to In Progress
+            try:
+                await jira_service.transition_issue(sub_key, "In Progress")
+            except Exception as e:
+                logger.warning(f"Note transitioning subtask {sub_key}: {e}")
+
+            # 2. Execute subtask payload via Claude Agent Engine
+            try:
+                sub_res = await claude_agent_service.process_jira_ticket(sub_key)
+                if not isinstance(sub_res, dict):
+                    sub_res = {}
+
+                # Verify subtask execution
+                is_sub_success = (
+                    sub_res.get("status") in ["completed", "resolved"]
+                    or sub_res.get("inserted_count", 0) > 0
+                    or sub_res.get("verified")
+                    or bool(sub_res.get("salesforce_result", {}).get("salesforce_id"))
+                    or bool(sub_res.get("user_id"))
+                )
+
+                if is_sub_success:
+                    succeeded_subtasks += 1
+                    try:
+                        await jira_service.transition_issue(sub_key, "Resolved")
+                    except Exception:
+                        pass
+                    subtask_results.append({
+                        "key": sub_key,
+                        "summary": sub_summary,
+                        "status": "Resolved",
+                        "detail": sub_res.get("message") or f"Inserted {sub_res.get('inserted_count', 1)} record(s) cleanly"
+                    })
+                else:
+                    failed_subtasks += 1
+                    try:
+                        await jira_service.transition_issue(sub_key, "Needs Human")
+                    except Exception:
+                        pass
+                    subtask_results.append({
+                        "key": sub_key,
+                        "summary": sub_summary,
+                        "status": "Needs Human",
+                        "detail": sub_res.get("error") or "Subtask execution unverified / incomplete"
+                    })
+            except Exception as sub_err:
+                logger.error(f"[Coordinator] Error executing subtask {sub_key}: {sub_err}")
+                failed_subtasks += 1
+                try:
+                    await jira_service.transition_issue(sub_key, "Needs Human")
+                except Exception:
+                    pass
+                subtask_results.append({
+                    "key": sub_key,
+                    "summary": sub_summary,
+                    "status": "Needs Human",
+                    "detail": str(sub_err)
+                })
+
+        # 3. Post Audit Summary Table to Parent Ticket Jira Comment
+        table_rows = "\n".join([
+            f"| `{r['key']}` | {r['summary'][:60]} | **{r['status']}** | {r['detail'][:80]} |"
+            for r in subtask_results
+        ])
+
+        summary_comment = (
+            f"🤖 **[Agent 00: Multi-Subtask Hierarchical Execution Report]**\n"
+            f"Processed **{total_subtasks} child subtask(s)** for parent issue `{clean_parent}` in a single execution batch:\n\n"
+            f"| Subtask Key | Subtask Summary | Execution Status | Details |\n"
+            f"| :--- | :--- | :--- | :--- |\n"
+            f"{table_rows}\n\n"
+            f"📊 **Hierarchical Ingestion Metrics**:\n"
+            f"- **Total Subtasks Processed**: {total_subtasks}\n"
+            f"- **Successfully Resolved**: **{succeeded_subtasks}**\n"
+            f"- **Failed / Escalated**: {failed_subtasks}\n\n"
+            f"*Automated via Agent 00 Coordinator Hierarchical Resolution Engine*"
+        )
+
+        try:
+            await jira_service.add_comment(clean_parent, summary_comment)
+        except Exception as j_err:
+            logger.warning(f"Could not post parent comment to {clean_parent}: {j_err}")
+
+        # 4. Fail-closed parent transition logic: Resolve parent ONLY if 100% of subtasks succeeded
+        if succeeded_subtasks == total_subtasks and failed_subtasks == 0:
+            try:
+                await jira_service.transition_issue(clean_parent, "Resolved")
+            except Exception as t_err:
+                logger.info(f"Transition parent note for {clean_parent}: {t_err}")
+
+            return {
+                "status": "resolved",
+                "parent_key": clean_parent,
+                "total_subtasks": total_subtasks,
+                "succeeded_subtasks": succeeded_subtasks,
+                "failed_subtasks": 0,
+                "subtask_results": subtask_results
+            }
+        else:
+            try:
+                await jira_service.transition_issue(clean_parent, "Needs Human")
+            except Exception:
+                pass
+
+            return {
+                "status": "needs_human",
+                "parent_key": clean_parent,
+                "total_subtasks": total_subtasks,
+                "succeeded_subtasks": succeeded_subtasks,
+                "failed_subtasks": failed_subtasks,
+                "subtask_results": subtask_results
+            }
 
 coordinator_agent = CoordinatorAgent()

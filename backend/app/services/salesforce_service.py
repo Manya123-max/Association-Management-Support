@@ -6,6 +6,10 @@ logger = logging.getLogger("salesforce_service")
 logger.setLevel(logging.INFO)
 
 
+class SalesforceNotConnected(RuntimeError):
+    """Raised when Salesforce API connection is unavailable and mock mode is disabled."""
+    pass
+
 class SalesforceService:
     def __init__(self):
         self.sf = None
@@ -338,6 +342,7 @@ class SalesforceService:
         Create a Case record in Salesforce with Post-Write Verification.
         Supports both dict input create_case({"Subject": ...}) and keyword arguments.
         """
+        self._guard("salesforce_create_case", {"subject": subject, "description": description, "priority": priority, "email": email})
         if isinstance(subject, dict):
             payload = dict(subject)
             subj_str = payload.get("Subject", "Case from Jira")
@@ -393,15 +398,15 @@ class SalesforceService:
         # Mock Mode
         if not settings.is_mock_allowed:
             raise RuntimeError("Salesforce API connection unavailable and mock mode disabled. Case creation failed closed.")
-        mock_id = f"500XX000000{abs(hash(subject)) % 100000:05d}AAA"
+        mock_id = f"500XX000000{abs(hash(str(subject))) % 100000:05d}AAA"
         return {
             "success": True,
             "salesforce_id": mock_id,
             "url": f"{self.base_lightning_url}/lightning/r/Case/{mock_id}/view",
             "payload": {
-                "Subject": subject,
+                "Subject": subj_str,
                 "Description": description,
-                "Priority": valid_priority,
+                "Priority": payload.get("Priority", "Medium"),
                 "Origin": "Jira AI Agent",
                 "Status": "New",
                 "SuppliedEmail": email or "customer@forcecloud.com"
@@ -423,6 +428,7 @@ class SalesforceService:
         Creates a Healthcare Drug Product Demo Visit record in Salesforce.
         Tries custom fields first; falls back to standard Case fields if they don't exist yet.
         """
+        self._guard("salesforce_create_drug_demo_visit", {"doctor_name": doctor_name, "location": location, "drug_product": drug_product, "number_of_visits": number_of_visits})
         subject = f"Healthcare Product Demo Visit: {drug_product} - Dr. {doctor_name} ({location})"
         description = (
             f"Manager Requested Demo Visit\n"
@@ -685,6 +691,7 @@ class SalesforceService:
         """
         Creates a new Custom Object in Salesforce via Metadata API.
         """
+        self._guard("salesforce_create_custom_object", {"object_label": object_label, "plural_label": plural_label, "api_name": api_name})
         clean_api_name = api_name if api_name.endswith("__c") else f"{api_name.replace(' ', '_')}__c"
 
         if not self.sf or not self._connected:
@@ -747,6 +754,8 @@ class SalesforceService:
                 logger.warning(f"Metadata API deployment failed ({e}), falling back to mock.")
 
         # Structured Success Output
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. create_custom_object for '{clean_api_name}' failed closed.")
         mock_id = f"01IXX000000{abs(hash(clean_api_name)) % 100000:05d}OBJ"
         return {
             "success": True,
@@ -771,6 +780,7 @@ class SalesforceService:
         """
         Creates a Custom Field or Relationship (Lookup / Master-Detail) on a Salesforce Object.
         """
+        self._guard("salesforce_create_custom_field", {"target_object": target_object, "field_name": field_name, "field_type": field_type})
         obj_api = target_object if target_object.endswith("__c") or target_object in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{target_object}__c"
         field_api = field_name if field_name.endswith("__c") else f"{field_name.replace(' ', '_')}__c"
         label = field_label or field_name.replace("_", " ").title()
@@ -827,6 +837,8 @@ class SalesforceService:
             except Exception as e:
                 logger.info(f"Custom Field creation note: {e}")
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. create_custom_field for '{field_api}' on '{obj_api}' failed closed.")
         mock_id = f"00NXX000000{abs(hash(field_api)) % 100000:05d}FLD"
         return {
             "success": True,
@@ -896,6 +908,10 @@ class SalesforceService:
         """
         Retrieves field metadata (API names, types, labels, required flags) for a Salesforce object.
         """
+        clean_name = str(object_name).strip()
+        if clean_name in ["External_Id", "External_Id__c", "Id", "Name", "Action"]:
+            return {"object_name": clean_name, "label": clean_name, "total_fields": 0, "fields": [], "mock": True}
+
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
 
         if not self.sf or not self._connected:
@@ -928,6 +944,8 @@ class SalesforceService:
                 logger.warning(f"Could not describe object {obj_api}: {e}")
 
         # Fallback standard schemas
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. get_object_schema for '{obj_api}' failed closed.")
         standard_fields = {
             "Account": [
                 {"name": "Name", "label": "Account Name", "type": "string", "required": True},
@@ -988,6 +1006,10 @@ class SalesforceService:
         Introspects lookup relationships and External ID fields for an SObject dynamically.
         Used by TopologicalDataPlanner for multi-object hierarchical dependency sorting.
         """
+        clean_name = str(object_name).strip()
+        if clean_name in ["External_Id", "External_Id__c", "Id", "Name", "Action"]:
+            return {"object_name": clean_name, "lookups": [], "external_id_field": None, "mock": True}
+
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
 
         lookups = []
@@ -1017,12 +1039,15 @@ class SalesforceService:
                 logger.warning(f"Could not describe relationships for {obj_api}: {e}")
 
         # Fallback relationship maps for standard/custom objects in mock/offline mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. get_sobject_relationships for '{obj_api}' failed closed.")
         relationship_defaults = {
             "Cycle_Channel__c": [
                 {"field_name": "Cycle__c", "relationship_name": "Cycle__r", "reference_to": ["Cycle__c"]}
             ],
             "Cycle_Product__c": [
-                {"field_name": "Cycle_Channel__c", "relationship_name": "Cycle_Channel__r", "reference_to": ["Cycle_Channel__c"]}
+                {"field_name": "Channel__c", "relationship_name": "Channel__r", "reference_to": ["Cycle_Channel__c"]},
+                {"field_name": "Product__c", "relationship_name": "Product__r", "reference_to": ["Product2", "Product"]}
             ],
             "Cycle_Plan__c": [
                 {"field_name": "Cycle__c", "relationship_name": "Cycle__r", "reference_to": ["Cycle__c"]}
@@ -1084,57 +1109,31 @@ class SalesforceService:
                     pass
 
                 import re
-                
-                # Pre-fetch or create a default parent Cycle__c if inserting into Cycle_Plan__c and missing Cycle__c ID
-                default_parent_cycle_id = None
-                if obj_api == "Cycle_Plan__c":
-                    try:
-                        c_q = self.sf.query("SELECT Id FROM Cycle__c LIMIT 1")
-                        c_recs = c_q.get("records", [])
-                        if c_recs:
-                            default_parent_cycle_id = c_recs[0]["Id"]
-                        else:
-                            c_create = self.sf.Cycle__c.create({
-                                "Name": "Pharma Sales Cycle 2026",
-                                "Start_Date__c": "2026-10-01",
-                                "End_Date__c": "2026-12-31",
-                                "Status__c": "Active"
-                            })
-                            default_parent_cycle_id = c_create.get("id")
-                    except Exception as p_err:
-                        logger.warning(f"Parent Cycle__c setup note: {p_err}")
 
                 for idx, record in enumerate(records):
                     clean_rec = {k: v for k, v in record.items() if v is not None and v != ""}
-                    
-                    # Sanitize object-specific required fields and picklists for Cycle hierarchy
-                    if obj_api == "Cycle__c":
-                        clean_rec["Name"] = clean_rec.get("Name") or "Pharma Sales Cycle"
-                        clean_rec["Start_Date__c"] = clean_rec.get("Start_Date__c") or "2026-10-01"
-                        clean_rec["End_Date__c"] = clean_rec.get("End_Date__c") or "2026-12-31"
-                        if clean_rec.get("Status__c") not in ["Draft", "Active", "Closed"]:
-                            clean_rec["Status__c"] = "Active"
-                    elif obj_api == "Cycle_Plan__c":
-                        clean_rec["Name"] = clean_rec.get("Name") or "Pharma Cycle Plan"
-                        if clean_rec.get("Status__c") not in ["Draft", "Active", "Closed"]:
-                            clean_rec["Status__c"] = "Active"
-                        if "Cycle_Completed__c" not in clean_rec:
-                            clean_rec["Cycle_Completed__c"] = 0
-                        raw_c_id = str(clean_rec.get("Cycle__c") or "").strip()
-                        if not re.match(r"^[a-zA-Z0-9]{15,18}$", raw_c_id):
-                            if default_parent_cycle_id:
-                                clean_rec["Cycle__c"] = default_parent_cycle_id
-                    elif obj_api == "Cycle_Plan_Target__c":
-                        clean_rec["Name"] = clean_rec.get("Name") or "Cycle Plan Target"
-                        if clean_rec.get("Status__c") not in ["Activate", "Completed"]:
-                            clean_rec["Status__c"] = "Activate"
 
-                    # Sanitize reference fields: if value is not an 18/15 char SFDC ID, omit reference field
+                    # Sanitize reference fields: if value is not an 18/15 char SFDC ID, attempt dynamic parent resolution before omitting
                     for ref_f in list(clean_rec.keys()):
                         if ref_f in reference_fields:
                             val_str = str(clean_rec[ref_f]).strip()
                             if not re.match(r"^[a-zA-Z0-9]{15,18}$", val_str):
-                                clean_rec.pop(ref_f, None)
+                                resolved_parent_id = None
+                                if self.sf and self._connected:
+                                    try:
+                                        p_target_sobj = ref_f if ref_f.endswith("__c") else f"{ref_f.replace('Id', '')}"
+                                        p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{val_str}' OR Name = '{val_str}' LIMIT 1")
+                                        if p_res.get("records"):
+                                            resolved_parent_id = p_res["records"][0]["Id"]
+                                    except Exception:
+                                        pass
+                                elif settings.is_mock_allowed:
+                                    resolved_parent_id = f"001XX000000{abs(hash(val_str)) % 100000:05d}PAR"
+
+                                if resolved_parent_id:
+                                    clean_rec[ref_f] = resolved_parent_id
+                                else:
+                                    clean_rec.pop(ref_f, None)
                         elif ref_f in percent_fields:
                             try:
                                 clean_val = str(clean_rec[ref_f]).replace("%", "").strip()
@@ -1149,12 +1148,36 @@ class SalesforceService:
                         rec_payload = dict(clean_rec)
                         if upsert_field and upsert_field in rec_payload:
                             ext_id_val = rec_payload.pop(upsert_field)
-                            res = sf_obj.upsert(f"{upsert_field}/{ext_id_val}", rec_payload)
-                            rec_id = res.get("id") or f"upserted-{ext_id_val}"
-                            return rec_id, "upsert"
+                            try:
+                                res = sf_obj.upsert(f"{upsert_field}/{ext_id_val}", rec_payload)
+                                rec_id = None
+                                if isinstance(res, dict):
+                                    rec_id = res.get("id")
+                                elif isinstance(res, str) and re.match(r"^[a-zA-Z0-9]{15,18}$", res):
+                                    rec_id = res
+                                
+                                # If 204 No Content returned (or rec_id not extracted), query SF for 15/18-char ID
+                                if not rec_id and self.sf and self._connected:
+                                    try:
+                                        q_res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {upsert_field} = '{ext_id_val}' LIMIT 1")
+                                        if q_res.get("records"):
+                                            rec_id = q_res["records"][0]["Id"]
+                                    except Exception as q_err:
+                                        logger.warning(f"Could not query ID for {obj_api} {ext_id_val}: {q_err}")
+
+                                if not rec_id:
+                                    rec_id = f"upserted-{ext_id_val}"
+                                return rec_id, "upsert"
+                            except Exception as u_ex:
+                                u_err_str = str(u_ex)
+                                if "Provided external ID field does not exist" in u_err_str or "NOT_FOUND" in u_err_str or "INVALID_FIELD" in u_err_str or "No such column" in u_err_str:
+                                    res = sf_obj.create(rec_payload)
+                                    rec_id = res.get("id") if isinstance(res, dict) else str(res)
+                                    return rec_id, "insert"
+                                raise u_ex
                         else:
                             res = sf_obj.create(rec_payload)
-                            rec_id = res.get("id")
+                            rec_id = res.get("id") if isinstance(res, dict) else str(res)
                             return rec_id, "insert"
 
                     try:
@@ -1222,6 +1245,8 @@ class SalesforceService:
                 }
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. bulk_insert_or_upsert on '{obj_api}' failed closed.")
         for idx, rec in enumerate(records):
             mock_id = f"001XX000000{abs(hash(str(rec) + str(idx))) % 100000:05d}REC"
             success_records.append({
@@ -1240,6 +1265,27 @@ class SalesforceService:
             "errors": [],
             "mock": True
         }
+
+    def delete_record(self, object_name: str, record_id: str) -> Dict[str, Any]:
+        """Deletes a Salesforce record by SObject name and ID for atomic transaction rollback."""
+        obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
+        clean_id = record_id.strip()
+
+        if self.sf and self._connected:
+            try:
+                sf_obj = getattr(self.sf, obj_api, None)
+                if sf_obj:
+                    sf_obj.delete(clean_id)
+                    logger.info(f"Rollback deleted {obj_api} record {clean_id}")
+                    return {"success": True, "object_name": obj_api, "id": clean_id, "action": "deleted"}
+            except Exception as e:
+                logger.warning(f"Could not delete {obj_api} record {clean_id} during rollback: {e}")
+                return {"success": False, "error": str(e)}
+
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. delete_record for '{clean_id}' failed closed.")
+
+        return {"success": True, "object_name": obj_api, "id": clean_id, "action": "deleted", "mock": True}
 
     def bulk_delete_records(
         self,
@@ -1319,6 +1365,8 @@ class SalesforceService:
                 return {"found": False, "error": str(e)}
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. query_user for '{username_or_email}' failed closed.")
         return {
             "found": True,
             "user": {
@@ -1404,6 +1452,8 @@ class SalesforceService:
                 return {"success": False, "error": str(e)}
 
         # Mock Mode
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. provision_user for '{username}' failed closed.")
         mock_id = f"005NS000000{abs(hash(username)) % 100000:05d}USR"
         return {
             "success": True,
@@ -1428,6 +1478,8 @@ class SalesforceService:
             except Exception as e:
                 return {"success": False, "error": f"Deactivation failed: {str(e)}"}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. deactivate_user for '{username_or_email}' failed closed.")
         return {"success": True, "user_id": user_id, "action": "deactivated", "mock": True}
 
     def assign_permission_set(self, username_or_email: str, permission_set_name: str, request_key: str = None) -> Dict[str, Any]:
@@ -1474,6 +1526,8 @@ class SalesforceService:
                     return {"success": True, "message": "Permission set already assigned.", "permission_set": permission_set_name}
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. assign_permission_set '{permission_set_name}' failed closed.")
         mock_assign_id = f"0PaNS000000{abs(hash(permission_set_name)) % 100000:05d}PSA"
         return {"success": True, "assignment_id": mock_assign_id, "permission_set": permission_set_name, "mock": True}
 
@@ -1508,6 +1562,8 @@ class SalesforceService:
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. remove_permission_set '{permission_set_name}' failed closed.")
         return {"success": True, "status": "removed", "permission_set": permission_set_name, "mock": True}
 
     def assign_permission_set_license(self, username_or_email: str, license_developer_name: str, request_key: str = None) -> Dict[str, Any]:
@@ -1545,6 +1601,8 @@ class SalesforceService:
                     return {"success": True, "status": "already_done", "license": license_developer_name}
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. assign_permission_set_license '{license_developer_name}' failed closed.")
         return {"success": True, "status": "assigned", "license": license_developer_name, "mock": True}
 
     def remove_permission_set_license(self, username_or_email: str, license_developer_name: str, request_key: str = None) -> Dict[str, Any]:
@@ -1578,6 +1636,8 @@ class SalesforceService:
             except Exception as e:
                 return {"success": False, "error": str(e)}
 
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. remove_permission_set_license '{license_developer_name}' failed closed.")
         return {"success": True, "status": "removed", "license": license_developer_name, "mock": True}
 
 salesforce_service = SalesforceService()

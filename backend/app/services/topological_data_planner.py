@@ -23,30 +23,49 @@ class TopologicalDataPlanner:
 
     @staticmethod
     def map_sheet_to_sobject(sheet_name: str, sample_record: Optional[Dict[str, Any]] = None) -> str:
-        """Dynamically maps Excel sheet name to target Salesforce SObject API name."""
-        s_clean = sheet_name.strip().lower()
+        """
+        Dynamically maps Excel sheet name to target Salesforce SObject API name.
+        Uses exact matching first. Never uses substring matching.
+        Fails closed with ValueError if unmappable.
+        """
+        if not sheet_name:
+            raise ValueError("Sheet name cannot be empty")
 
+        s_clean = sheet_name.strip()
+
+        # 1. Exact match if it already looks like an API name
+        if s_clean.endswith("__c") or s_clean in ["Account", "Contact", "Lead", "Case", "User", "Opportunity", "Product2"]:
+            return s_clean
+
+        # 2. Exact lookup table match (case-insensitive)
         sheet_sobject_map = {
             "cycle": "Cycle__c",
             "cycles": "Cycle__c",
+            "cycle_c": "Cycle__c",
             "cycle plan": "Cycle_Plan__c",
             "cycle plans": "Cycle_Plan__c",
+            "cycle_plan__c": "Cycle_Plan__c",
             "plans": "Cycle_Plan__c",
             "cycle channel": "Cycle_Channel__c",
             "cycle channels": "Cycle_Channel__c",
+            "cycle_channel__c": "Cycle_Channel__c",
             "channels": "Cycle_Channel__c",
             "cycle product": "Cycle_Product__c",
             "cycle products": "Cycle_Product__c",
+            "cycle_product__c": "Cycle_Product__c",
             "products": "Cycle_Product__c",
             "cycle plan target": "Cycle_Plan_Target__c",
             "cycle plan targets": "Cycle_Plan_Target__c",
+            "cycle_plan_target__c": "Cycle_Plan_Target__c",
             "targets": "Cycle_Plan_Target__c",
             "doctor targets": "Cycle_Plan_Target__c",
             "cycle plan channel": "Cycle_Plan_Channel__c",
             "cycle plan channels": "Cycle_Plan_Channel__c",
+            "cycle_plan_channel__c": "Cycle_Plan_Channel__c",
             "plan channels": "Cycle_Plan_Channel__c",
             "cycle plan product": "Cycle_Plan_Product__c",
             "cycle plan products": "Cycle_Plan_Product__c",
+            "cycle_plan_product__c": "Cycle_Plan_Product__c",
             "plan products": "Cycle_Plan_Product__c",
             "account": "Account",
             "accounts": "Account",
@@ -58,27 +77,25 @@ class TopologicalDataPlanner:
             "cases": "Case"
         }
 
-        if s_clean in sheet_sobject_map:
-            return sheet_sobject_map[s_clean]
+        s_lower = s_clean.lower()
+        if s_lower in sheet_sobject_map:
+            return sheet_sobject_map[s_lower]
 
-        for k, v in sheet_sobject_map.items():
-            if k in s_clean:
-                return v
+        # 3. Exact match after replacing spaces with underscores
+        formatted = s_clean.replace(" ", "_")
+        if formatted.endswith("__c"):
+            return formatted
+        if f"{formatted}__c".lower() in sheet_sobject_map:
+            return sheet_sobject_map[f"{formatted}__c".lower()]
 
-        if sample_record and isinstance(sample_record, dict):
-            keys_str = " ".join(sample_record.keys()).lower()
-            for k, v in sheet_sobject_map.items():
-                if k in keys_str:
-                    return v
-
-        clean_name = sheet_name.replace(" ", "_").strip()
-        return clean_name if clean_name.endswith("__c") else f"{clean_name}__c"
+        raise ValueError(f"Unable to map sheet '{sheet_name}' to a valid Salesforce SObject API name.")
 
     @classmethod
     def plan_execution_stages(cls, sheet_data: Dict[str, Any]) -> List[Dict[str, Any]]:
         """
         Takes dictionary of sheets (from sheet_parser_service) and computes a
         topologically sorted list of execution stages.
+        Raises ValueError if cycle or missing parent detected.
         """
         if not sheet_data:
             return []
@@ -120,9 +137,10 @@ class TopologicalDataPlanner:
         stage_num = 1
         while len(processed) < len(sheet_obj_map):
             current_batch = [obj for obj, deg in in_degree.items() if deg == 0 and obj not in processed]
-            
+
             if not current_batch:
-                current_batch = [obj for obj in sheet_obj_map if obj not in processed]
+                unprocessed = set(sheet_obj_map.keys()) - processed
+                raise ValueError(f"Cycle or circular dependency detected among SObjects: {unprocessed}")
 
             for sobj in current_batch:
                 processed.add(sobj)

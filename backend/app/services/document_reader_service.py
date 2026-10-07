@@ -20,15 +20,16 @@ class DocumentReaderService:
 
     def __init__(self):
         # Base workspace paths to search for attachments & documents
-        self.workspace_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-        parent_dir = os.path.dirname(self.workspace_root)
+        self.app_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        self.workspace_root = os.path.abspath(os.path.join(self.app_dir, ".."))
         self.search_dirs = [
+            self.app_dir,
+            os.path.join(self.app_dir, "data"),
             os.path.join(self.workspace_root, "backend", "data"),
             os.path.join(self.workspace_root, "downloads"),
             os.path.join(self.workspace_root, "Ticket_level"),
             os.path.join(self.workspace_root, "analyzed data"),
             os.path.join(self.workspace_root, "uploads"),
-            parent_dir,
             self.workspace_root
         ]
 
@@ -217,9 +218,9 @@ class DocumentReaderService:
         full_text = "\n".join(combined_text_parts)
         text_lower = full_text.lower()
 
-        # Extract Owner Email if present (e.g. manya.m@forcecloudlabs.com)
+        # Extract Owner Email if present
         email_match = re.search(r"\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b", full_text)
-        owner_email = email_match.group(1) if email_match else "manya.m@forcecloudlabs.com"
+        owner_email = email_match.group(1) if email_match else None
 
         # ── Dynamic Healthcare Demo Visit Extraction ─────────────────────────────
         doc_name_match = (
