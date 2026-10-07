@@ -1,0 +1,29 @@
+{
+  "jira": [
+    "jira_list_projects",
+    "jira_add_comment",
+    "jira_create_issue",
+    "jira_get_issue",
+    "jira_search_issues",
+    "jira_add_attachment",
+    "jira_list_attachments",
+    "jira_get_attachment",
+    "jira_transition_issue"
+  ],
+  "salesforce": [
+    "salesforce_resolve_missing_field_and_create_record",
+    "salesforce_query_records",
+    "salesforce_create_custom_object",
+    "salesforce_create_custom_field",
+    "salesforce_verify_connection",
+    "salesforce_bulk_upsert_records",
+    "salesforce_create_record",
+    "salesforce_get_schema"
+  ],
+  "ops": [
+    "ops_load_cycle_plan_excel",
+    "ops_provision_user",
+    "ops_deactivate_user",
+    "ops_assign_permission_set"
+  ]
+}

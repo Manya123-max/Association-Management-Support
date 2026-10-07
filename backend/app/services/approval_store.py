@@ -1,22 +1,32 @@
 import time
 import hashlib
 import json
+import uuid
 import logging
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Set
 from fastapi import HTTPException
+from sqlalchemy import select, update, delete, desc
+
+from app.db.session import SyncSessionLocal, AsyncSessionLocal
+from app.models.db_models import Approval, Ticket, Project, utc_now
 
 logger = logging.getLogger("approval_store")
 logger.setLevel(logging.INFO)
 
+
 class ApprovalStore:
     """
-    In-memory and persistent store for staged pending plans, plan hashes, single-use approvals, and replay prevention.
+    Authoritative Database-Backed & Concurrency-Safe Store for staged pending plans,
+    plan hashes, single-use approvals, expiration enforcement, and replay prevention.
+    Persists all approval records directly to PostgreSQL.
     """
 
     def __init__(self):
-        self._pending_plans: Dict[str, Dict[str, Any]] = {}
-        self._approvals: Dict[str, Dict[str, Any]] = {}  # (issue_key, plan_hash) -> approval details
-        self._used_hashes: Set[tuple] = set()  # (issue_key, plan_hash)
+        # Fallback memory cache for offline tests without PostgreSQL
+        self._fallback_pending: Dict[str, Dict[str, Any]] = {}
+        self._fallback_approvals: Dict[str, Dict[str, Any]] = {}
+        self._fallback_used_hashes: Set[tuple] = set()
 
     def compute_plan_hash(self, issue_key: str, plan_data: Dict[str, Any]) -> str:
         """
@@ -34,10 +44,10 @@ class ApprovalStore:
         serialized = json.dumps(normalized, sort_keys=True)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
-    def stage_pending_plan(self, issue_key: str, plan_data: Dict[str, Any]) -> str:
+    def stage_pending_plan(self, issue_key: str, plan_data: Dict[str, Any], ttl_seconds: int = 3600) -> str:
         """
         Stages a pending plan for a ticket awaiting human approval. Computes and attaches plan_hash.
-        Preserves all plan properties (operations, family, target_user_id, before, expected_after, etc.).
+        Persists authoritative record into PostgreSQL approvals table.
         """
         clean_key = issue_key.upper().strip()
         ops = plan_data.get("operations", [])
@@ -69,6 +79,9 @@ class ApprovalStore:
         req_email = reporter_obj.get("emailAddress") or plan_data.get("requester_email") or "reporter@company.com"
         req_id = reporter_obj.get("accountId") or reporter_obj.get("name") or plan_data.get("requester_id") or "jira_user_01"
 
+        now_utc = utc_now()
+        exp_utc = now_utc + timedelta(seconds=ttl_seconds)
+
         staged_plan = {
             **plan_data,
             "issue_key": clean_key,
@@ -78,94 +91,365 @@ class ApprovalStore:
             "requester_email": req_email,
             "proposed_plan": proposed,
             "proposed_steps": proposed,
-            "created_at": time.time()
+            "requested_at": now_utc.isoformat(),
+            "expires_at": exp_utc.isoformat(),
+            "created_at": now_utc.timestamp()
         }
-        self._pending_plans[clean_key] = staged_plan
-        logger.info(f"[ApprovalStore] Staged complete pending plan for {clean_key} (Hash: {plan_hash[:12]}..., Ops: {len(ops)}, Steps: {len(proposed)})")
+
+        # 1. Attempt database persistence in PostgreSQL
+        try:
+            with SyncSessionLocal() as session:
+                # Ensure parent ticket exists in DB to prevent foreign key errors
+                ticket_stmt = select(Ticket).where(Ticket.id == clean_key)
+                ticket_rec = session.execute(ticket_stmt).scalar_one_or_none()
+                if not ticket_rec:
+                    proj_key = clean_key.split("-")[0] if "-" in clean_key else "KAN"
+                    # Ensure project exists
+                    proj_stmt = select(Project).where(Project.jira_project_key == proj_key)
+                    proj_rec = session.execute(proj_stmt).scalar_one_or_none()
+                    if not proj_rec:
+                        new_proj = Project(
+                            id=f"proj_{proj_key}",
+                            jira_project_key=proj_key,
+                            jira_project_id="10000",
+                            name=f"Project {proj_key}",
+                            enabled=True
+                        )
+                        session.add(new_proj)
+                        session.flush()
+
+                    new_ticket = Ticket(
+                        id=clean_key,
+                        jira_issue_id=clean_key,
+                        jira_project_key=proj_key,
+                        summary=raw_t.get("fields", {}).get("summary") if isinstance(raw_t.get("fields"), dict) else (raw_t.get("summary") or f"Ticket {clean_key}"),
+                        status="Pending Approval",
+                        jira_created_at=now_utc,
+                        jira_updated_at=now_utc
+                    )
+                    session.add(new_ticket)
+                    session.flush()
+
+                # Check if an existing pending approval exists for this ticket
+                appr_stmt = select(Approval).where(
+                    Approval.ticket_id == clean_key,
+                    Approval.status == "pending"
+                ).order_by(desc(Approval.requested_at))
+                existing_appr = session.execute(appr_stmt).scalar_one_or_none()
+
+                if existing_appr:
+                    existing_appr.plan_hash = plan_hash
+                    existing_appr.proposed_plan = staged_plan
+                    existing_appr.requester_id = req_id
+                    existing_appr.requester_email = req_email
+                    existing_appr.requested_at = now_utc
+                    existing_appr.expires_at = exp_utc
+                    existing_appr.status = "pending"
+                else:
+                    new_appr = Approval(
+                        id=str(uuid.uuid4()),
+                        ticket_id=clean_key,
+                        plan_hash=plan_hash,
+                        proposed_plan=staged_plan,
+                        status="pending",
+                        requester_id=req_id,
+                        requester_email=req_email,
+                        requested_at=now_utc,
+                        expires_at=exp_utc
+                    )
+                    session.add(new_appr)
+
+                session.commit()
+                logger.info(f"[ApprovalStore] Persisted DB approval for {clean_key} (Hash: {plan_hash[:12]}..., Expires: {exp_utc.isoformat()})")
+        except Exception as db_err:
+            logger.warning(f"[ApprovalStore] DB persistence notice (using memory fallback): {db_err}")
+
+        # Update memory fallback
+        self._fallback_pending[clean_key] = staged_plan
         return plan_hash
 
     def get_pending_plan(self, issue_key: str) -> Optional[Dict[str, Any]]:
+        """
+        Retrieves the staged plan from PostgreSQL.
+        Enforces expiration: if expired, marks status as 'expired' in DB.
+        """
         clean_key = issue_key.upper().strip()
-        return self._pending_plans.get(clean_key)
+
+        # 1. Query PostgreSQL
+        try:
+            with SyncSessionLocal() as session:
+                stmt = select(Approval).where(
+                    Approval.ticket_id == clean_key
+                ).order_by(desc(Approval.requested_at))
+                appr = session.execute(stmt).scalar_one_or_none()
+
+                if appr:
+                    now_utc = utc_now()
+                    # Check expiration
+                    if appr.status == "pending" and appr.expires_at and now_utc > appr.expires_at:
+                        appr.status = "expired"
+                        session.commit()
+                        logger.info(f"[ApprovalStore] Plan for {clean_key} marked expired in DB.")
+                        plan = dict(appr.proposed_plan)
+                        plan["status"] = "expired"
+                        return plan
+
+                    plan = dict(appr.proposed_plan)
+                    plan["status"] = "PENDING_APPROVAL" if appr.status == "pending" else appr.status.upper()
+                    plan["plan_hash"] = appr.plan_hash
+                    if appr.expires_at:
+                        plan["expires_at"] = appr.expires_at.isoformat()
+                    return plan
+        except Exception as db_err:
+            logger.warning(f"[ApprovalStore] DB lookup notice: {db_err}")
+
+        # 2. Memory fallback for offline tests
+        return self._fallback_pending.get(clean_key)
 
     def record_approval(
         self,
         issue_key: str,
         reviewer_id: str,
         reviewer_email: str,
-        client_plan_hash: str,
-        ttl_seconds: int = 3600
+        client_plan_hash: str
     ) -> Dict[str, Any]:
         """
-        Validates and records single-use approval.
-        Raises 404 if plan missing, 403 if self-approval, 409 if hash mismatch or replay attack.
+        Validates and records a single-use approval atomically in PostgreSQL.
+        
+        Security Controls Enforced:
+        1. Mandatory plan_hash: raises 400 Bad Request if missing.
+        2. Plan must exist in DB: raises 404 Not Found if missing.
+        3. Expiration Check: raises 409 Conflict / 410 if expired.
+        4. Replay Attack Prevention: raises 409 Conflict if already approved, rejected, or expired.
+        5. Hash Verification: raises 409 Conflict if plan_hash does not match stored hash.
+        6. Self-Approval Prevention: raises 403 Forbidden if reviewer is requester.
+        7. Atomic DB concurrency update: guarantees exactly one concurrent approve succeeds.
         """
         clean_key = issue_key.upper().strip()
-        plan = self.get_pending_plan(clean_key)
 
+        now_utc = utc_now()
+
+        # 1. Database validation & atomic transition
+        try:
+            with SyncSessionLocal() as session:
+                stmt = select(Approval).where(
+                    Approval.ticket_id == clean_key
+                ).order_by(desc(Approval.requested_at))
+                appr = session.execute(stmt).scalar_one_or_none()
+
+                if not appr:
+                    # Check fallback memory if DB has no record
+                    if clean_key in self._fallback_pending:
+                        return self._record_approval_fallback(clean_key, reviewer_id, reviewer_email, client_plan_hash)
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"No pending plan found awaiting approval for ticket {clean_key}."
+                    )
+
+                # Mandatory plan_hash check
+                if not client_plan_hash or not str(client_plan_hash).strip():
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Security Error: 'plan_hash' is mandatory for approving a resolution plan."
+                    )
+
+                clean_hash = str(client_plan_hash).strip()
+
+                # Replay / Status check
+                if appr.status != "pending":
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Replay Attack Prevented: Approval for ticket '{clean_key}' is already '{appr.status}'."
+                    )
+
+                # Expiration check
+                if appr.expires_at and now_utc > appr.expires_at:
+                    appr.status = "expired"
+                    session.commit()
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Approval Expired: Plan for ticket '{clean_key}' expired at {appr.expires_at.isoformat()}. Please generate a new plan."
+                    )
+
+                # Plan Hash Mismatch check
+                if clean_hash != appr.plan_hash:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Plan Hash Mismatch: Provided hash '{clean_hash[:12]}' does not match stored plan hash '{appr.plan_hash[:12]}'."
+                    )
+
+                # Self-Approval check
+                if reviewer_id and appr.requester_id and reviewer_id == appr.requester_id:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
+                    )
+                if reviewer_email and appr.requester_email and reviewer_email.lower() == appr.requester_email.lower():
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
+                    )
+
+                # Atomic transition in DB
+                upd_stmt = (
+                    update(Approval)
+                    .where(Approval.id == appr.id, Approval.status == "pending")
+                    .values(
+                        status="approved",
+                        reviewer_id=reviewer_id,
+                        reviewer_email=reviewer_email,
+                        decided_at=now_utc
+                    )
+                )
+                res = session.execute(upd_stmt)
+                if res.rowcount != 1:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Concurrent Approval Conflict: Ticket '{clean_key}' was already decided by another concurrent request."
+                    )
+
+                # Update embedded proposed_plan status
+                plan_copy = dict(appr.proposed_plan)
+                plan_copy["status"] = "APPROVED"
+                plan_copy["approver_email"] = reviewer_email
+                plan_copy["reviewer_id"] = reviewer_id
+                appr.proposed_plan = plan_copy
+
+                session.commit()
+                logger.info(f"[ApprovalStore] Recorded DB approval for {clean_key} by {reviewer_email} (Hash: {clean_hash[:12]})")
+
+                # Mirror in memory
+                self._fallback_approvals[(clean_key, clean_hash)] = {
+                    "issue_key": clean_key,
+                    "plan_hash": clean_hash,
+                    "reviewer_id": reviewer_id,
+                    "reviewer_email": reviewer_email,
+                    "timestamp": now_utc.timestamp(),
+                    "used": True
+                }
+                if clean_key in self._fallback_pending:
+                    self._fallback_pending[clean_key]["status"] = "APPROVED"
+                    self._fallback_pending[clean_key]["approver_email"] = reviewer_email
+
+                return {
+                    "issue_key": clean_key,
+                    "plan_hash": clean_hash,
+                    "reviewer_id": reviewer_id,
+                    "reviewer_email": reviewer_email,
+                    "timestamp": now_utc.timestamp(),
+                    "used": True,
+                    "status": "approved"
+                }
+
+        except HTTPException:
+            raise
+        except Exception as db_err:
+            logger.warning(f"[ApprovalStore] DB execution error during record_approval ({db_err}). Trying fallback.")
+            return self._record_approval_fallback(clean_key, reviewer_id, reviewer_email, client_plan_hash)
+
+    def _record_approval_fallback(
+        self,
+        clean_key: str,
+        reviewer_id: str,
+        reviewer_email: str,
+        client_plan_hash: str
+    ) -> Dict[str, Any]:
+        """Fallback memory implementation for tests run without live DB."""
+        plan = self._fallback_pending.get(clean_key)
         if not plan:
             raise HTTPException(status_code=404, detail=f"No pending plan found awaiting approval for ticket {clean_key}.")
+
+        if not client_plan_hash or not str(client_plan_hash).strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Security Error: 'plan_hash' is mandatory for approving a resolution plan."
+            )
 
         stored_hash = plan.get("plan_hash")
         scoped_key = (clean_key, stored_hash)
 
-        # Replay Attack check -> HTTP 409 Conflict
-        if plan.get("status") == "APPROVED" or scoped_key in self._used_hashes or self._approvals.get(scoped_key, {}).get("used"):
-            raise HTTPException(
-                status_code=409,
-                detail=f"Replay Attack Prevented: Approval for plan hash '{stored_hash[:12]}' on ticket '{clean_key}' has already been consumed."
-            )
+        if plan.get("status") in ["APPROVED", "approved", "rejected", "expired"] or scoped_key in self._fallback_used_hashes:
+            raise HTTPException(status_code=409, detail=f"Replay Attack Prevented: Approval for ticket '{clean_key}' is already consumed.")
 
-        # Hash mismatch check -> HTTP 409 Conflict
-        if client_plan_hash and client_plan_hash != stored_hash:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Plan Hash Mismatch: Provided hash '{client_plan_hash[:12]}' does not match stored plan hash '{stored_hash[:12]}'."
-            )
+        if client_plan_hash != stored_hash:
+            raise HTTPException(status_code=409, detail=f"Plan Hash Mismatch: Provided hash '{client_plan_hash[:12]}' does not match stored plan hash '{stored_hash[:12]}'.")
 
-        # Self-approval check -> HTTP 403 Forbidden
         req_id = plan.get("requester_id")
         req_email = plan.get("requester_email")
         if reviewer_id and req_id and reviewer_id == req_id:
-            raise HTTPException(
-                status_code=403,
-                detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
-            )
+            raise HTTPException(status_code=403, detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves.")
         if reviewer_email and req_email and reviewer_email.lower() == req_email.lower():
-            raise HTTPException(
-                status_code=403,
-                detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
-            )
+            raise HTTPException(status_code=403, detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves.")
 
         now = time.time()
-        approval_rec = {
+        rec = {
             "issue_key": clean_key,
             "plan_hash": stored_hash,
             "reviewer_id": reviewer_id,
             "reviewer_email": reviewer_email,
             "timestamp": now,
-            "expires_at": now + ttl_seconds,
             "used": True
         }
-
-        self._approvals[scoped_key] = approval_rec
-        self._used_hashes.add(scoped_key)
+        self._fallback_approvals[scoped_key] = rec
+        self._fallback_used_hashes.add(scoped_key)
         plan["status"] = "APPROVED"
         plan["approver_email"] = reviewer_email
         plan["reviewer_id"] = reviewer_id
+        return rec
 
-        logger.info(f"[ApprovalStore] Successfully recorded approval for {clean_key} by {reviewer_email} (Hash: {stored_hash[:12]})")
-        return approval_rec
+    def reject_approval(
+        self,
+        issue_key: str,
+        reviewer_id: str,
+        reviewer_email: str,
+        reason: str = "Manual review required / Rejected by engineer"
+    ) -> Dict[str, Any]:
+        """Atomically marks the plan as rejected in PostgreSQL."""
+        clean_key = issue_key.upper().strip()
+        now_utc = utc_now()
+
+        try:
+            with SyncSessionLocal() as session:
+                stmt = select(Approval).where(
+                    Approval.ticket_id == clean_key,
+                    Approval.status == "pending"
+                ).order_by(desc(Approval.requested_at))
+                appr = session.execute(stmt).scalar_one_or_none()
+
+                if appr:
+                    appr.status = "rejected"
+                    appr.reviewer_id = reviewer_id
+                    appr.reviewer_email = reviewer_email
+                    appr.rejection_reason = reason
+                    appr.decided_at = now_utc
+                    session.commit()
+                    logger.info(f"[ApprovalStore] Marked plan for {clean_key} as rejected in DB.")
+        except Exception as db_err:
+            logger.warning(f"[ApprovalStore] DB rejection notice: {db_err}")
+
+        if clean_key in self._fallback_pending:
+            self._fallback_pending[clean_key]["status"] = "REJECTED"
+
+        return {"status": "rejected", "issue_key": clean_key, "reason": reason}
 
     def clear_ticket(self, issue_key: str):
+        """Removes pending approval records for this ticket."""
         clean_key = issue_key.upper().strip()
-        if clean_key in self._pending_plans:
-            del self._pending_plans[clean_key]
-        
-        # Clear used hashes and approvals for this specific ticket key
-        self._used_hashes = {k for k in self._used_hashes if k[0] != clean_key}
-        self._approvals = {k: v for k, v in self._approvals.items() if k[0] != clean_key}
-        logger.info(f"[ApprovalStore] Cleared pending plans and used approval hashes for {clean_key}")
+        try:
+            with SyncSessionLocal() as session:
+                del_stmt = delete(Approval).where(
+                    Approval.ticket_id == clean_key,
+                    Approval.status == "pending"
+                )
+                session.execute(del_stmt)
+                session.commit()
+        except Exception as db_err:
+            logger.warning(f"[ApprovalStore] DB clear notice: {db_err}")
+
+        self._fallback_pending.pop(clean_key, None)
+        self._fallback_used_hashes = {k for k in self._fallback_used_hashes if k[0] != clean_key}
+        self._fallback_approvals = {k: v for k, v in self._fallback_approvals.items() if k[0] != clean_key}
 
 
 approval_store = ApprovalStore()
+

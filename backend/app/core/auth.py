@@ -105,12 +105,16 @@ async def get_current_user(
         if user:
             return user
 
-    if str(settings.environment).lower() == "development":
+    # Explicit opt-in development bypass (disabled by default; restricted to dev/test environments)
+    env_lower = str(settings.environment).lower()
+    if env_lower in ("development", "test") and getattr(settings, "dev_auth_bypass", False):
+        dev_role = getattr(settings, "dev_user_role", "viewer")
+        dev_id = getattr(settings, "dev_user_id", f"usr_{dev_role}_01")
         return {
-            "id": "usr_admin_01",
-            "username": "admin_user",
-            "email": "admin@company.com",
-            "role": "admin"
+            "id": dev_id,
+            "username": f"{dev_role}_user",
+            "email": f"{dev_role}@company.com",
+            "role": dev_role
         }
 
     raise HTTPException(

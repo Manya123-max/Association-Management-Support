@@ -136,12 +136,14 @@ async def get_ticket_resolution_plan(
 ):
     """
     Fetches the staged pending resolution plan for a ticket awaiting human approval.
-    Raises 404 if no plan exists. Never classifies on the fly.
+    Raises 404 if no plan exists, or 410 Gone if expired. Never classifies on the fly.
     """
     clean_key = issue_key.upper().strip()
     plan = approval_store.get_pending_plan(clean_key)
     if not plan:
         raise HTTPException(status_code=404, detail=f"No staged pending plan found for ticket {clean_key}.")
+    if plan.get("status") == "expired":
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail=f"Resolution plan for ticket {clean_key} has expired. Please re-run orchestration.")
     return plan
 
 @router.post("/{issue_key}/approve", response_model=Dict[str, Any])
@@ -155,20 +157,21 @@ async def approve_and_execute_plan(
     
     SECURITY CONTROLS:
     - Reviewer identity derived from authenticated principal (`current_user`). No default strings.
-    - Plan MUST exist in `approval_store` with status `PENDING_APPROVAL`. Returns 404 if missing.
+    - Plan MUST exist in database with status `pending`. Returns 404 if missing.
     - Reviewer MUST NOT be the requester (prevents self-approval, returns 403).
-    - Client sends `plan_hash`; must equal stored plan hash (returns 409 on mismatch).
+    - Client MUST send non-empty `plan_hash`; must equal stored plan hash (returns 400 if missing, 409 on mismatch).
+    - Expiration Check: returns 409 if expired.
     - Single-use approval: replay returns 409.
     - Sets Jira status to 'Resolved' ONLY if execution succeeded AND verifier returned `verified=True`.
     - Posts sanitized execution summary to Jira (no raw result JSON).
     """
     clean_key = issue_key.upper().strip()
-    client_plan_hash = payload.get("plan_hash", "").strip()
+    client_plan_hash = payload.get("plan_hash", "").strip() if isinstance(payload, dict) else ""
 
     reviewer_id = current_user.get("id")
     reviewer_email = current_user.get("email")
 
-    # Record single-use approval (handles 404 missing, 403 self-approval, 409 hash mismatch, 409 replay)
+    # Record single-use approval (handles 404 missing, 400 missing hash, 403 self-approval, 409 hash mismatch, 409 replay, 409 expiry)
     approval_rec = approval_store.record_approval(
         issue_key=clean_key,
         reviewer_id=reviewer_id,
@@ -177,6 +180,8 @@ async def approve_and_execute_plan(
     )
 
     staged_plan = approval_store.get_pending_plan(clean_key)
+    if not staged_plan:
+        raise HTTPException(status_code=404, detail=f"Pending plan for ticket {clean_key} not found after approval.")
     
     # Execute approved plan through orchestrator
     exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
@@ -247,10 +252,16 @@ async def reject_plan(
 ):
     """Rejects the plan, cancels execution, and posts sanitized comment."""
     clean_key = issue_key.upper().strip()
-    reason = payload.get("reason", "Manual review required / Rejected by engineer")
+    reason = payload.get("reason", "Manual review required / Rejected by engineer") if isinstance(payload, dict) else "Manual review required"
+    reviewer_id = current_user.get("id")
     reviewer_email = current_user.get("email")
 
-    approval_store.clear_ticket(clean_key)
+    approval_store.reject_approval(
+        issue_key=clean_key,
+        reviewer_id=reviewer_id,
+        reviewer_email=reviewer_email,
+        reason=reason
+    )
     await agent_run_store.mark_plan_rejected(clean_key, reason)
 
     sanitized_comment = (
@@ -263,7 +274,7 @@ async def reject_plan(
 @router.post("/{issue_key}/reset", response_model=Dict[str, Any])
 async def reset_ticket_status(
     issue_key: str,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(require_role(["admin"]))
 ):
     """
     Resets ticket status for development environment.

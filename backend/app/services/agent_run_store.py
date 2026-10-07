@@ -9,6 +9,9 @@ import time
 import uuid
 import logging
 from typing import Dict, Any, List, Optional
+from sqlalchemy import select, update, delete, desc
+from app.db.session import SyncSessionLocal
+from app.models.db_models import AgentRun, RunStep, Ticket, Project, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +150,63 @@ def start_run(ticket_id: str, summary: str, priority: str) -> str:
     while len(_runs) > MAX_RUNS:
         _runs.pop()
     _save_to_disk()
+
+    # Authoritative persistence in PostgreSQL database
+    try:
+        with SyncSessionLocal() as session:
+            if clean_ticket:
+                t_stmt = select(Ticket).where(Ticket.id == clean_ticket)
+                t_rec = session.execute(t_stmt).scalar_one_or_none()
+                if not t_rec:
+                    pk = clean_ticket.split("-")[0] if "-" in clean_ticket else "KAN"
+                    p_stmt = select(Project).where(Project.jira_project_key == pk)
+                    p_rec = session.execute(p_stmt).scalar_one_or_none()
+                    if not p_rec:
+                        session.add(Project(
+                            id=f"proj_{pk}",
+                            jira_project_key=pk,
+                            jira_project_id="10000",
+                            name=f"Project {pk}",
+                            enabled=True
+                        ))
+                        session.flush()
+                    session.add(Ticket(
+                        id=clean_ticket,
+                        jira_issue_id=clean_ticket,
+                        jira_project_key=pk,
+                        summary=summary or f"Ticket {clean_ticket}",
+                        status="In Progress",
+                        jira_created_at=utc_now(),
+                        jira_updated_at=utc_now()
+                    ))
+                    session.flush()
+
+            pk = clean_ticket.split("-")[0] if "-" in clean_ticket else "KAN"
+            run_rec = AgentRun(
+                run_id=run_id,
+                ticket_id=clean_ticket or "KAN-1",
+                project_key=pk,
+                summary=summary,
+                priority=priority,
+                status="running",
+                started_at=utc_now()
+            )
+            session.add(run_rec)
+            session.flush()
+
+            for s in new_run["steps"]:
+                session.add(RunStep(
+                    run_id=run_id,
+                    step_code=s["code"],
+                    step_name=s["step"],
+                    status=s["status"],
+                    detail=s.get("detail"),
+                    executed_at=utc_now()
+                ))
+            session.commit()
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB start_run notice: {db_err}")
+
     return run_id
 
 
@@ -179,6 +239,25 @@ def complete_run(run_id: str, tool_used: str, salesforce_id: Optional[str],
             if not s.get("timestamp"):
                 s["timestamp"] = now
         _save_to_disk()
+
+        try:
+            with SyncSessionLocal() as session:
+                upd_stmt = (
+                    update(AgentRun)
+                    .where(AgentRun.run_id == run_id)
+                    .values(
+                        status="completed",
+                        tool_used=tool_used,
+                        salesforce_id=salesforce_id,
+                        salesforce_url=salesforce_url,
+                        finished_at=utc_now(),
+                        duration_ms=int((now - run["started_at"]) * 1000)
+                    )
+                )
+                session.execute(upd_stmt)
+                session.commit()
+        except Exception as db_err:
+            logger.debug(f"[AgentRunStore] DB complete_run notice: {db_err}")
 
 
 def approval_run(run_id: str, effort: str, risk: str):
@@ -270,6 +349,56 @@ def fail_run(run_id: str, error: str):
 
 
 def get_all_runs(deduplicate_by_ticket: bool = True) -> List[Dict[str, Any]]:
+    # 1. Query authoritative PostgreSQL database first
+    try:
+        with SyncSessionLocal() as session:
+            stmt = select(AgentRun).order_by(desc(AgentRun.started_at)).limit(MAX_RUNS)
+            db_runs = session.execute(stmt).scalars().all()
+            if db_runs:
+                result = []
+                seen_tids = set()
+                for dr in db_runs:
+                    tid = (dr.ticket_id or "").strip().upper()
+                    if is_test_or_obsolete_ticket(tid):
+                        continue
+                    if deduplicate_by_ticket and tid:
+                        if tid in seen_tids:
+                            continue
+                        seen_tids.add(tid)
+                    
+                    steps_stmt = select(RunStep).where(RunStep.run_id == dr.run_id).order_by(RunStep.executed_at)
+                    db_steps = session.execute(steps_stmt).scalars().all()
+                    step_list = [
+                        {
+                            "step": ds.step_name,
+                            "code": ds.step_code,
+                            "status": ds.status,
+                            "detail": ds.detail,
+                            "timestamp": ds.executed_at.timestamp() if ds.executed_at else None
+                        }
+                        for ds in db_steps
+                    ]
+                    result.append({
+                        "run_id": dr.run_id,
+                        "ticket_id": dr.ticket_id,
+                        "summary": dr.summary,
+                        "priority": dr.priority,
+                        "status": dr.status,
+                        "tool_used": dr.tool_used,
+                        "salesforce_id": dr.salesforce_id,
+                        "salesforce_url": dr.salesforce_url,
+                        "error": dr.error_message,
+                        "started_at": dr.started_at.timestamp() if dr.started_at else None,
+                        "finished_at": dr.finished_at.timestamp() if dr.finished_at else None,
+                        "duration_ms": dr.duration_ms,
+                        "steps": step_list
+                    })
+                if result:
+                    return result
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB get_all_runs notice: {db_err}")
+
+    # 2. Memory / disk fallback
     _load_from_disk()
     if not deduplicate_by_ticket:
         return [r for r in _runs if not is_test_or_obsolete_ticket(r.get("ticket_id"))]

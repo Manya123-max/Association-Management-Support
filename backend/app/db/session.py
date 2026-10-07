@@ -4,21 +4,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-POSTGRES_USER = os.getenv("POSTGRES_USER", "cms_user")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "cms_password")
-POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
-POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5434")
-POSTGRES_DB = os.getenv("POSTGRES_DB", "cms_db")
+from app.config import settings
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    f"postgresql+asyncpg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
-)
-
-SYNC_DATABASE_URL = os.getenv(
-    "SYNC_DATABASE_URL",
-    f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
-)
+DATABASE_URL = settings.async_db_url
+SYNC_DATABASE_URL = settings.sync_db_url
 
 async_engine = create_async_engine(
     DATABASE_URL,

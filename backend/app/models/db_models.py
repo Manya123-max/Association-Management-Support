@@ -122,13 +122,18 @@ class Approval(Base):
     __tablename__ = "approvals"
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    run_id = Column(String(64), ForeignKey("agent_runs.run_id", ondelete="CASCADE"), unique=True, nullable=False)
-    ticket_id = Column(String(64), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False)
+    run_id = Column(String(64), ForeignKey("agent_runs.run_id", ondelete="CASCADE"), unique=True, nullable=True)
+    ticket_id = Column(String(64), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    plan_hash = Column(String(64), nullable=False, default="", index=True)
     proposed_plan = Column(JSON, nullable=False)
-    status = Column(String(32), default="pending", nullable=False, index=True) # "pending", "approved", "rejected"
+    status = Column(String(32), default="pending", nullable=False, index=True) # "pending", "approved", "rejected", "expired"
+    requester_id = Column(String(128), nullable=True)
+    requester_email = Column(String(255), nullable=True)
     reviewer_id = Column(String(128), nullable=True)
+    reviewer_email = Column(String(255), nullable=True)
     rejection_reason = Column(Text, nullable=True)
     requested_at = Column(DateTime(timezone=True), default=utc_now)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
     decided_at = Column(DateTime(timezone=True), nullable=True)
 
     agent_run = relationship("AgentRun", back_populates="approval")

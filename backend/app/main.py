@@ -30,13 +30,15 @@ async def lifespan(app: FastAPI):
         logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
 
-    # Auto-initialize database tables if not existing
-    try:
-        async with async_engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("[Database] Auto-verified PostgreSQL schema tables.")
-    except Exception as e:
-        logger.warning(f"[Database] Notice: Table auto-creation check skipped: {e}")
+    # Database schema is managed authoritatively by Alembic migrations.
+    # Optional auto-creation is only permitted if explicitly opted in for local development.
+    if str(settings.environment).lower() == "development" and getattr(settings, "dev_auto_create_tables", False):
+        try:
+            async with async_engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            logger.info("[Database] Explicit dev table auto-creation executed.")
+        except Exception as e:
+            logger.warning(f"[Database] Dev table auto-creation notice: {e}")
 
     autonomous_scheduler.start()
     yield
@@ -51,10 +53,10 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS Origins Middleware (Permits all localhost and client origins with credentials)
+# CORS Origins Middleware (Restricted to configured frontend origins)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"https?://.*",
+    allow_origins=settings.allowed_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -80,8 +82,61 @@ app.include_router(mcp.router, prefix="/api/v1")
 app.include_router(events.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
+@app.get("/health/live", tags=["Health"])
 async def health_check():
+    """Process Liveness Probe: returns 200 OK if process is running."""
     return {"status": "healthy", "service": "NexusOps API Gateway"}
+
+@app.get("/health/ready", tags=["Health"])
+async def readiness_check():
+    """
+    Readiness Probe: verifies connectivity to critical backing infrastructure.
+    Returns 200 OK when ready, 503 Service Unavailable when required dependencies fail.
+    Never exposes passwords, tokens, or raw connection strings.
+    """
+    checks: dict = {}
+    is_ready = True
+
+    # 1. PostgreSQL Database Check
+    try:
+        from sqlalchemy import text
+        from app.db.session import AsyncSessionLocal
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        checks["database"] = "healthy"
+    except Exception as db_err:
+        logger.warning(f"[Health] Database readiness check failed: {db_err}")
+        checks["database"] = "unhealthy"
+        is_ready = False
+
+    # 2. Redis Check (if host configured)
+    if settings.redis_host:
+        try:
+            import socket
+            with socket.create_connection((settings.redis_host, int(settings.redis_port)), timeout=1.0):
+                checks["redis"] = "healthy"
+        except Exception:
+            checks["redis"] = "unreachable"
+
+    # 3. Qdrant Check (if host configured)
+    if settings.qdrant_host:
+        try:
+            import socket
+            with socket.create_connection((settings.qdrant_host, int(settings.qdrant_port)), timeout=1.0):
+                checks["qdrant"] = "healthy"
+        except Exception:
+            checks["qdrant"] = "unreachable"
+
+    status_code = status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "healthy" if is_ready else "unhealthy",
+            "ready": is_ready,
+            "environment": settings.environment,
+            "checks": checks
+        }
+    )
 
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():

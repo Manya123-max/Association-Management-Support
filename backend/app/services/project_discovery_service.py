@@ -25,7 +25,19 @@ class ProjectDiscoveryService:
         upsert them into PostgreSQL database, and return project list.
         """
         logger.info("Executing Jira Project Discovery via Jira API / MCP...")
-        live_jira_projects = await jira_service.get_projects()
+        live_jira_projects = []
+        try:
+            live_jira_projects = await jira_service.get_projects()
+        except Exception as e:
+            logger.warning(f"Live Jira project discovery failed (offline or unconfigured Jira): {e}. Falling back to local project configs.")
+            avail = project_context_service.list_available_projects()
+            for k in avail:
+                live_jira_projects.append({
+                    "jira_project_key": k,
+                    "name": k,
+                    "project_id": k,
+                    "project_type": "software"
+                })
         
         # Fetch existing projects from database
         stmt = select(Project)

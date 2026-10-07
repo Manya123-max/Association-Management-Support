@@ -18,37 +18,69 @@ class SheetParserService:
         """
         Parses raw bytes of a tabular file, sanitizes columns and values,
         replaces NaNs with None, and returns records and preview rows.
+        Guarantees that sheets and sheet_data structures are always initialized
+        and returned for all formats (CSV, TSV, XLSX, XLS).
         """
-        if not raw_bytes or len(raw_bytes) == 0:
+        fname_lower = filename.lower() if filename else "data.csv"
+        
+        # 1. Handle empty / zero-byte raw bytes
+        if not raw_bytes or len(raw_bytes) == 0 or len(raw_bytes.strip()) == 0:
             return {
                 "success": False,
-                "error": "Spreadsheet file is empty (0 bytes).",
+                "error": f"Spreadsheet file '{filename}' is empty (0 bytes).",
+                "filename": filename,
+                "sheets": [],
+                "sheet_data": {},
                 "total_rows": 0,
                 "columns": [],
-                "records": []
+                "sample_preview": [],
+                "records": [],
+                "chunks": []
             }
 
-        fname_lower = filename.lower()
+        sheets_found: List[str] = []
+        sheet_data_dict: Dict[str, Any] = {}
+        df: Optional[pd.DataFrame] = None
+
         try:
             if fname_lower.endswith(".csv"):
-                # Try UTF-8 first, fall back to latin1 if encoding issues
                 try:
-                    df = pd.read_csv(io.BytesIO(raw_bytes))
-                except UnicodeDecodeError:
-                    df = pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1")
+                    # Try utf-8-sig (handles UTF-8 with BOM), then utf-8, then latin1
+                    try:
+                        df = pd.read_csv(io.BytesIO(raw_bytes), encoding="utf-8-sig")
+                    except UnicodeDecodeError:
+                        df = pd.read_csv(io.BytesIO(raw_bytes), encoding="latin1")
+                except pd.errors.EmptyDataError:
+                    df = pd.DataFrame()
+                except Exception as csv_err:
+                    logger.warning(f"Error parsing CSV '{filename}': {csv_err}")
+                    df = pd.DataFrame()
+
             elif fname_lower.endswith(".tsv"):
-                df = pd.read_csv(io.BytesIO(raw_bytes), sep="\t")
-                sheet_data_dict = {}
-                sheets_found = []
+                try:
+                    try:
+                        df = pd.read_csv(io.BytesIO(raw_bytes), sep="\t", encoding="utf-8-sig")
+                    except UnicodeDecodeError:
+                        df = pd.read_csv(io.BytesIO(raw_bytes), sep="\t", encoding="latin1")
+                except pd.errors.EmptyDataError:
+                    df = pd.DataFrame()
+                except Exception as tsv_err:
+                    logger.warning(f"Error parsing TSV '{filename}': {tsv_err}")
+                    df = pd.DataFrame()
+
             elif fname_lower.endswith((".xlsx", ".xls")):
                 excel_file = pd.ExcelFile(io.BytesIO(raw_bytes))
-                sheets_found = excel_file.sheet_names
-                sheet_data_dict = {}
+                sheets_found = excel_file.sheet_names or []
                 all_combined_records = []
                 primary_df = None
                 
                 for s_name in sheets_found:
-                    s_df = pd.read_excel(excel_file, sheet_name=s_name)
+                    try:
+                        s_df = pd.read_excel(excel_file, sheet_name=s_name)
+                    except Exception as s_err:
+                        logger.warning(f"Could not read sheet '{s_name}' in '{filename}': {s_err}")
+                        s_df = pd.DataFrame()
+
                     s_cols = [str(c).strip() for c in s_df.columns]
                     s_df.columns = s_cols
                     for c in s_df.select_dtypes(include=["object"]).columns:
@@ -72,18 +104,26 @@ class SheetParserService:
                         "total_rows": len(s_clean)
                     }
                     all_combined_records.extend(s_clean)
-                    if primary_df is None:
+                    if primary_df is None and not s_df.empty:
                         primary_df = s_df
 
-                df = primary_df if primary_df is not None else pd.DataFrame()
+                df = primary_df if primary_df is not None else (pd.DataFrame() if not sheets_found else pd.read_excel(excel_file, sheet_name=sheets_found[0]))
             else:
                 return {
                     "success": False,
                     "error": f"Unsupported file format '{filename}'. Expected .csv, .xlsx, .xls, or .tsv",
+                    "filename": filename,
+                    "sheets": [],
+                    "sheet_data": {},
                     "total_rows": 0,
                     "columns": [],
-                    "records": []
+                    "sample_preview": [],
+                    "records": [],
+                    "chunks": []
                 }
+
+            if df is None:
+                df = pd.DataFrame()
 
             # 1. Clean Column Names
             cleaned_columns = []
@@ -113,6 +153,18 @@ class SheetParserService:
                         clean_row[k] = v
                 clean_records.append(clean_row)
 
+            # 5. Populate sheets_found and sheet_data_dict for single-sheet formats (CSV/TSV)
+            if not sheets_found:
+                sheet_name = filename.rsplit(".", 1)[0] if "." in filename else filename
+                sheets_found = [sheet_name]
+                sheet_data_dict = {
+                    sheet_name: {
+                        "columns": cleaned_columns,
+                        "records": clean_records,
+                        "total_rows": len(clean_records)
+                    }
+                }
+
             sample_preview = clean_records[:3]
             chunk_size = 50
             chunks = [clean_records[i:i + chunk_size] for i in range(0, len(clean_records), chunk_size)]
@@ -135,9 +187,14 @@ class SheetParserService:
             return {
                 "success": False,
                 "error": f"Failed to parse spreadsheet '{filename}': {str(e)}",
+                "filename": filename,
+                "sheets": [],
+                "sheet_data": {},
                 "total_rows": 0,
                 "columns": [],
-                "records": []
+                "sample_preview": [],
+                "records": [],
+                "chunks": []
             }
 
 
