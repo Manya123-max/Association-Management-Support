@@ -659,5 +659,25 @@ class JiraService:
                 logger.error(f"Failed to add attachment to Jira {clean_key}: {e}")
                 return {"success": False, "error": str(e)}
 
+    async def get_subtasks(self, parent_key: str) -> List[Dict[str, Any]]:
+        """Retrieves all child subtasks for a parent Jira issue key."""
+        clean_key = parent_key.upper().strip()
+        try:
+            parent_issue = await self.get_issue(clean_key)
+            fields = parent_issue.get("fields", {}) if isinstance(parent_issue, dict) else {}
+            subtasks = fields.get("subtasks", [])
+            if subtasks:
+                return subtasks
+        except Exception as e:
+            logger.warning(f"Could not fetch subtasks from issue fields for {clean_key}: {e}")
+
+        # Fallback JQL query for child subtasks linked via parent reference
+        try:
+            jql = f"parent = '{clean_key}' ORDER BY created ASC"
+            return await self.search_issues(jql=jql)
+        except Exception as search_err:
+            logger.warning(f"JQL subtask query failed for {clean_key}: {search_err}")
+            return []
+
 jira_service = JiraService()
 
