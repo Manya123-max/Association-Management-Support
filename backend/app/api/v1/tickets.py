@@ -55,6 +55,7 @@ async def list_tickets(
         db_tickets = res.scalars().all()
 
         if not db_tickets:
+            await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
             res = await session.execute(stmt)
             db_tickets = res.scalars().all()

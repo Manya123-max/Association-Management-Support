@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import Project, ProjectConfig, SyncState, Ticket, utc_now
 from app.services.jira_service import jira_service
@@ -67,14 +68,16 @@ class ProjectDiscoveryService:
                 db_p.last_discovered_at = utc_now()
                 updated_projects.append(db_p)
             else:
-                # Discovered NEW project from Jira -> set enabled=False (Hard Rule)
+                # Discovered NEW project from Jira -> enabled if configured in JIRA_PROJECT_KEY, otherwise read-only (Hard Rule)
+                configured_keys = {k.strip().upper() for k in (settings.jira_project_key or "").split(",") if k.strip()}
+                is_initially_enabled = (key in configured_keys) if configured_keys else False
                 new_p = Project(
                     id=f"proj_{key}",
                     jira_project_key=key,
                     jira_project_id=proj_id,
                     name=name,
                     project_type=proj_type,
-                    enabled=False, # Read-only until admin enables
+                    enabled=is_initially_enabled,
                     last_discovered_at=utc_now()
                 )
                 session.add(new_p)
@@ -84,7 +87,7 @@ class ProjectDiscoveryService:
                 # Initialize sync_state
                 sync_st = SyncState(
                     jira_project_key=key,
-                    last_sync_status="uninitialized",
+                    last_sync_status="enabled" if is_initially_enabled else "uninitialized",
                     total_tickets_synced=0
                 )
                 session.add(sync_st)

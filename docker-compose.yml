@@ -55,7 +55,7 @@ services:
       - redis
       - cms-db
     env_file:
-      - ./backend/.env
+      - .env
     environment:
       - DEV_AUTH_BYPASS=true
       - DEV_USER_ROLE=admin
