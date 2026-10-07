@@ -1038,7 +1038,8 @@ class SalesforceService:
                 {"field_name": "Cycle__c", "relationship_name": "Cycle__r", "reference_to": ["Cycle__c"]}
             ],
             "Cycle_Product__c": [
-                {"field_name": "Cycle_Channel__c", "relationship_name": "Cycle_Channel__r", "reference_to": ["Cycle_Channel__c"]}
+                {"field_name": "Channel__c", "relationship_name": "Channel__r", "reference_to": ["Cycle_Channel__c"]},
+                {"field_name": "Product__c", "relationship_name": "Product__r", "reference_to": ["Product2", "Product"]}
             ],
             "Cycle_Plan__c": [
                 {"field_name": "Cycle__c", "relationship_name": "Cycle__r", "reference_to": ["Cycle__c"]}
@@ -1256,6 +1257,27 @@ class SalesforceService:
             "errors": [],
             "mock": True
         }
+
+    def delete_record(self, object_name: str, record_id: str) -> Dict[str, Any]:
+        """Deletes a Salesforce record by SObject name and ID for atomic transaction rollback."""
+        obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
+        clean_id = record_id.strip()
+
+        if self.sf and self._connected:
+            try:
+                sf_obj = getattr(self.sf, obj_api, None)
+                if sf_obj:
+                    sf_obj.delete(clean_id)
+                    logger.info(f"Rollback deleted {obj_api} record {clean_id}")
+                    return {"success": True, "object_name": obj_api, "id": clean_id, "action": "deleted"}
+            except Exception as e:
+                logger.warning(f"Could not delete {obj_api} record {clean_id} during rollback: {e}")
+                return {"success": False, "error": str(e)}
+
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. delete_record for '{clean_id}' failed closed.")
+
+        return {"success": True, "object_name": obj_api, "id": clean_id, "action": "deleted", "mock": True}
 
     def bulk_delete_records(
         self,
