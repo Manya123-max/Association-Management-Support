@@ -371,11 +371,23 @@ class DataLoaderAgent:
             # Dynamic Multi-Sheet Topological Execution Engine for Hierarchical Data Load Category
             child_target_links = []
             sheet_dict = parsed.get("sheet_data", {})
-            if sheet_dict and len(sheet_dict) > 1:
+            if sheet_dict and len(sheet_dict) >= 1:
                 try:
                     from app.services.topological_data_planner import topological_data_planner
                     logger.info(f"TopologicalDataPlanner analyzing {len(sheet_dict)} sheets for universal multi-object ingestion...")
                     stages = topological_data_planner.plan_execution_stages(sheet_dict)
+                    
+                    # Maintain in-memory mapping of SObject -> External ID -> Created Salesforce ID
+                    ext_to_sf_id: Dict[str, Dict[str, str]] = {}
+                    
+                    # Store target_object success records in ext_to_sf_id
+                    ext_to_sf_id[target_object] = {}
+                    for idx, rec in enumerate(success_records):
+                        sf_id = rec.get("salesforce_id")
+                        if idx < len(mapped_records):
+                            raw_eid = mapped_records[idx].get("External_Id__c") or mapped_records[idx].get("ExternalId") or mapped_records[idx].get("Name")
+                            if raw_eid and sf_id:
+                                ext_to_sf_id[target_object][str(raw_eid).strip()] = sf_id
 
                     for stg in stages:
                         stg_obj = stg["object_name"]
@@ -404,16 +416,23 @@ class DataLoaderAgent:
                                     k_clean = k.lower().replace(" ", "_")
                                     val_str = str(val).strip()
 
-                                    # A. Org User Lookup by Email (e.g. OwnerId, User, Owner_Email__c)
+                                    # 1. Wire in-memory resolved parent Salesforce ID from prior stages
+                                    for p_obj in parent_objs:
+                                        if p_obj in ext_to_sf_id and val_str in ext_to_sf_id[p_obj]:
+                                            m_row[lk_field] = ext_to_sf_id[p_obj][val_str]
+
+                                    # 2. Org User Lookup by Email (e.g. OwnerId, User, Owner_Email__c)
                                     if ("user" in k_clean or "owner" in k_clean or "email" in k_clean or lk_field == "OwnerId") and "@" in val_str:
                                         try:
                                             usr_id = salesforce_service.query_user(val_str)
-                                            if usr_id:
+                                            if isinstance(usr_id, dict) and usr_id.get("found"):
+                                                m_row[lk_field] = usr_id["user"]["Id"]
+                                            elif isinstance(usr_id, str):
                                                 m_row[lk_field] = usr_id
                                         except Exception as u_err:
                                             logger.warning(f"Org user resolution note for {val_str}: {u_err}")
 
-                                    # B. Org Account Lookup by Name (if referencing pre-existing Org Account)
+                                    # 3. Org Account Lookup by Name (if referencing pre-existing Org Account)
                                     elif ("account" in k_clean or "company" in k_clean) and "Account" in parent_objs and not val_str.startswith("001"):
                                         try:
                                             acc_res = salesforce_service.query(f"SELECT Id FROM Account WHERE Name = '{val_str}' LIMIT 1")
@@ -423,19 +442,30 @@ class DataLoaderAgent:
                                         except Exception as a_err:
                                             logger.warning(f"Org account resolution note for {val_str}: {a_err}")
 
-                                    # C. External ID Relationship payload (<Relationship>__r: { "External_Id__c": "..." })
+                                    # 4. External ID Relationship payload (<Relationship>__r: { "External_Id__c": "..." })
                                     elif lk_field.lower() in k_clean or any(p.lower() in k_clean for p in parent_objs) or "external_id" in k_clean:
                                         if rel_name:
                                             m_row[rel_name] = {"External_Id__c": val_str}
                             
                             # Ensure Name field exists
                             if "Name" not in m_row:
-                                name_val = m_row.get("Name") or m_row.get("Title") or m_row.get("Label") or list(m_row.values())[0] if m_row else f"{stg_obj} Record"
+                                name_val = m_row.get("Name") or m_row.get("Title") or m_row.get("Label") or (list(m_row.values())[0] if m_row else f"{stg_obj} Record")
                                 m_row["Name"] = str(name_val)[:80]
 
                             mapped_stg_records.append(m_row)
 
                         stg_res = salesforce_service.bulk_insert_or_upsert(stg_obj, mapped_stg_records, upsert_field="External_Id__c")
+                        
+                        # Populate created IDs into ext_to_sf_id map for downstream stages
+                        if stg_obj not in ext_to_sf_id:
+                            ext_to_sf_id[stg_obj] = {}
+                        for idx, c_rec in enumerate(stg_res.get("success_records", [])):
+                            sf_id = c_rec.get("salesforce_id")
+                            if idx < len(stg_records):
+                                raw_ext = stg_records[idx].get("External_Id__c") or stg_records[idx].get("ExternalId") or stg_records[idx].get("Name")
+                                if raw_ext and sf_id:
+                                    ext_to_sf_id[stg_obj][str(raw_ext).strip()] = sf_id
+
                         inserted_count += stg_res.get("inserted_count", 0)
                         for c_rec in stg_res.get("success_records", [])[:3]:
                             child_target_links.append(f"- Stage {stg['stage_number']} (`{stg_obj}`) `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")

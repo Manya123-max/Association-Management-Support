@@ -1145,12 +1145,27 @@ class SalesforceService:
                         if clean_rec.get("Status__c") not in ["Activate", "Completed"]:
                             clean_rec["Status__c"] = "Activate"
 
-                    # Sanitize reference fields: if value is not an 18/15 char SFDC ID, omit reference field
+                    # Sanitize reference fields: if value is not an 18/15 char SFDC ID, attempt dynamic parent resolution before omitting
                     for ref_f in list(clean_rec.keys()):
                         if ref_f in reference_fields:
                             val_str = str(clean_rec[ref_f]).strip()
                             if not re.match(r"^[a-zA-Z0-9]{15,18}$", val_str):
-                                clean_rec.pop(ref_f, None)
+                                resolved_parent_id = None
+                                if self.sf and self._connected:
+                                    try:
+                                        p_target_sobj = ref_f if ref_f.endswith("__c") else f"{ref_f.replace('Id', '')}"
+                                        p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{val_str}' OR Name = '{val_str}' LIMIT 1")
+                                        if p_res.get("records"):
+                                            resolved_parent_id = p_res["records"][0]["Id"]
+                                    except Exception:
+                                        pass
+                                elif settings.is_mock_allowed:
+                                    resolved_parent_id = f"001XX000000{abs(hash(val_str)) % 100000:05d}PAR"
+
+                                if resolved_parent_id:
+                                    clean_rec[ref_f] = resolved_parent_id
+                                else:
+                                    clean_rec.pop(ref_f, None)
                         elif ref_f in percent_fields:
                             try:
                                 clean_val = str(clean_rec[ref_f]).replace("%", "").strip()
