@@ -562,18 +562,28 @@ class CoordinatorAgent:
                         "detail": sub_res.get("error") or "Subtask execution unverified / incomplete"
                     })
             except Exception as sub_err:
-                logger.error(f"[Coordinator] Error executing subtask {sub_key}: {sub_err}")
-                failed_subtasks += 1
-                try:
-                    await jira_service.transition_issue(sub_key, "Needs Human")
-                except Exception:
-                    pass
-                subtask_results.append({
-                    "key": sub_key,
-                    "summary": sub_summary,
-                    "status": "Needs Human",
-                    "detail": str(sub_err)
-                })
+                err_str = str(sub_err)
+                if "REQUIRE_APPROVAL" in err_str or "approval" in err_str.lower():
+                    logger.info(f"[Coordinator] Subtask {sub_key} paused for policy approval: {sub_err}")
+                    subtask_results.append({
+                        "key": sub_key,
+                        "summary": sub_summary,
+                        "status": "Awaiting Approval",
+                        "detail": err_str
+                    })
+                else:
+                    logger.error(f"[Coordinator] Error executing subtask {sub_key}: {sub_err}")
+                    failed_subtasks += 1
+                    try:
+                        await jira_service.transition_issue(sub_key, "Needs Human")
+                    except Exception:
+                        pass
+                    subtask_results.append({
+                        "key": sub_key,
+                        "summary": sub_summary,
+                        "status": "Needs Human",
+                        "detail": err_str
+                    })
 
         # 3. Post Audit Summary Table to Parent Ticket Jira Comment
         table_rows = "\n".join([
