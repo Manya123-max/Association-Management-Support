@@ -370,6 +370,25 @@ class DataLoaderAgent:
                     # Maintain in-memory mapping of SObject -> External ID -> Created Salesforce ID
                     ext_to_sf_id: Dict[str, Dict[str, str]] = {}
                     
+                    # Pre-populate pre-existing master records from Salesforce Org (e.g. Cycle__c, Cycle_Plan__c)
+                    for master_sobj in ["Cycle__c", "Cycle_Plan__c", "Account", "Contact", "User", "Product2"]:
+                        try:
+                            m_res = salesforce_service.query(f"SELECT Id, Name FROM {master_sobj} LIMIT 500")
+                            m_recs = m_res.get("records", []) if isinstance(m_res, dict) else []
+                            if master_sobj not in ext_to_sf_id:
+                                ext_to_sf_id[master_sobj] = {}
+                            for m_rec in m_recs:
+                                m_id = m_rec.get("Id")
+                                m_name = m_rec.get("Name")
+                                m_ext = m_rec.get("External_Id__c") if "External_Id__c" in m_rec else m_name
+                                if m_id:
+                                    if m_name:
+                                        ext_to_sf_id[master_sobj][str(m_name).strip()] = m_id
+                                    if m_ext:
+                                        ext_to_sf_id[master_sobj][str(m_ext).strip()] = m_id
+                        except Exception as p_err:
+                            logger.debug(f"Pre-existing master fetch note for {master_sobj}: {p_err}")
+
                     inserted_count = 0
                     failed_count = 0
                     total_rows = sum(len(stg.get("records", [])) for stg in stages)
