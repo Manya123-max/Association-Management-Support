@@ -647,6 +647,25 @@ class CoordinatorAgent:
             except Exception:
                 pass
 
+            # Emit a consolidated Notification to Notification Center for parent approval requirement
+            try:
+                from app.services.notification_service import notification_service
+                pending_keys = [r["key"] for r in subtask_results if r.get("status") != "Resolved"]
+                pending_str = ", ".join(pending_keys[:5])
+                notification_service.add_notification(
+                    ticket_id=clean_parent,
+                    notif_type="approval-required",
+                    title=f"Parent Ticket {clean_parent} Requires Human Approval",
+                    message=f"Partial subtask resolution ({succeeded_subtasks}/{total_subtasks} resolved). Subtasks requiring approval: {pending_str}.",
+                    severity="warning",
+                    operational_priority="P1",
+                    effort_level="High",
+                    security_risk="Sensitive",
+                    summary=p_summary
+                )
+            except Exception as n_err:
+                logger.warning(f"Could not emit parent notification for {clean_parent}: {n_err}")
+
             return {
                 "status": "needs_human",
                 "parent_key": clean_parent,
