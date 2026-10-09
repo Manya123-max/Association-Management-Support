@@ -161,7 +161,7 @@ class AgentOrchestrator:
             elif "cycle" in target_obj.lower() or "target" in target_obj.lower() or "cycle" in summary.lower() or "excel" in summary.lower():
                 target_obj = "Cycle_Plan__c"
                 from app.services.agents.data_loader_agent import data_loader_agent
-                loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object="Cycle_Plan__c")
+                loader_res = await data_loader_agent.load_from_jira_ticket(issue_key)
                 sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
                 sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
                 res = {

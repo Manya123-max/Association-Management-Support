@@ -48,7 +48,7 @@ export function DashboardPage() {
       {/* Operational Header Section */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-2 border-b border-outline-variant/15">
         <div className="space-y-1 min-w-0">
-          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">AI Managed Services Dashboard</h1>
+          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">OmniCycle AI Dashboard</h1>
           <p className="text-sm font-normal text-on-surface-variant">
             Monitor live tickets, autonomous reasoning loops, automated resolutions, and human approval queues.
           </p>

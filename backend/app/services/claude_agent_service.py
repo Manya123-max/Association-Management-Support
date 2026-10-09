@@ -520,14 +520,14 @@ class ClaudeAgentService:
             )
         elif tool_used == "ingest_excel_cycle_plans":
             from app.services.agents.data_loader_agent import data_loader_agent
-            loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object="Cycle_Plan__c")
+            loader_res = await data_loader_agent.load_from_jira_ticket(issue_key)
             sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
             sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
             sf_result = {
                 "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
                 "salesforce_id": sf_id,
                 "url": sf_url,
-                "action_performed": f"Ingested {loader_res.get('inserted_count', 0)} records from attached spreadsheet into Cycle_Plan__c"
+                "action_performed": loader_res.get("summary_notes") or f"Ingested {loader_res.get('inserted_count', 0)} child records across 5 dependent target/channel/product objects using pre-existing Cycle__c and Cycle_Plan__c master lookups"
             }
         else:
             sf_result = salesforce_service.create_case(
@@ -1070,7 +1070,7 @@ class ClaudeAgentService:
                 "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
                 "salesforce_id": sf_id,
                 "url": sf_url,
-                "action_performed": f"Ingested {loader_res.get('inserted_count', 0)} records from attached spreadsheet into Cycle_Plan__c"
+                "action_performed": loader_res.get("summary_notes") or f"Ingested {loader_res.get('inserted_count', 0)} child records across 5 dependent target/channel/product objects using pre-existing Cycle__c and Cycle_Plan__c master lookups"
             }
         else:
             tool_used = "create_salesforce_case"
@@ -1210,14 +1210,14 @@ class ClaudeAgentService:
         elif "cycle" in combined_lower or "excel" in combined_lower or "target" in combined_lower:
             tool_used = "ingest_excel_cycle_plans"
             from app.services.agents.data_loader_agent import data_loader_agent
-            loader_res = await data_loader_agent.load_from_jira_ticket(clean_key, override_object="Cycle_Plan__c")
+            loader_res = await data_loader_agent.load_from_jira_ticket(clean_key)
             sf_id = loader_res.get("first_record_id") or ""
             sf_url = loader_res.get("first_record_url") or (f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view" if sf_id else salesforce_service.base_lightning_url)
             sf_result = {
                 "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
                 "salesforce_id": sf_id,
                 "url": sf_url,
-                "action_performed": f"Ingested {loader_res.get('inserted_count', 0)} records from attached spreadsheet into Cycle_Plan__c"
+                "action_performed": loader_res.get("summary_notes") or f"Ingested {loader_res.get('inserted_count', 0)} child records across 5 dependent target/channel/product objects using pre-existing Cycle__c and Cycle_Plan__c master lookups"
             }
         else:
             tool_used = "create_salesforce_case"

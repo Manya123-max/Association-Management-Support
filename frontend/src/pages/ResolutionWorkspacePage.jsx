@@ -330,32 +330,33 @@ export function ResolutionWorkspacePage() {
       return 'pending';
     }
 
-    if (stepNumber === 1) return 'completed';
+    if (activeAgentStep === 0) return 'pending';
+    if (stepNumber === 1) return 'active';
     return 'pending';
   };
 
   const workflowSteps = [
     {
       num: 1,
-      title: '1. INGESTION AGENT',
+      title: 'INGESTION AGENT',
       desc: 'Captures & parses Jira support ticket',
       status: getStepStatus(1)
     },
     {
       num: 2,
-      title: '2. AI REASONER',
+      title: 'AI REASONER',
       desc: 'Plans resolution & evaluates security risk',
       status: getStepStatus(2)
     },
     {
       num: 3,
-      title: `3. ${specialistName.toUpperCase()}`,
+      title: specialistName.toUpperCase(),
       desc: step3Action,
       status: getStepStatus(3)
     },
     {
       num: 4,
-      title: '4. SALESFORCE SYNC AGENT',
+      title: 'SALESFORCE SYNC AGENT',
       desc: step4Action,
       status: getStepStatus(4)
     }

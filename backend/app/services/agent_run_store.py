@@ -21,16 +21,15 @@ MAX_RUNS = 200
 _runs: List[Dict[str, Any]] = []
 _pending_plans: Dict[str, Dict[str, Any]] = {}
 
-TEST_TICKET_PREFIXES = ("TEST-", "DEMO-", "MOCK-")
-OBSOLETE_TICKETS = {"KAN-99"}
+TEST_TICKET_PREFIXES = ("TEST-", "DEMO-", "MOCK-", "PARENT-")
 
 
 def is_test_or_obsolete_ticket(ticket_id: Optional[str]) -> bool:
-    """Returns True if the ticket is a test mock, dummy, or obsolete artifact."""
+    """Returns True if the ticket is a synthetic test mock or dummy artifact."""
     if not ticket_id:
         return False
     t = str(ticket_id).strip().upper()
-    return t in OBSOLETE_TICKETS or any(t.startswith(p) for p in TEST_TICKET_PREFIXES)
+    return any(t.startswith(p) for p in TEST_TICKET_PREFIXES)
 
 
 def _load_from_disk():
@@ -350,13 +349,48 @@ def fallback_run(
 
 
 def clear_run_for_ticket(ticket_id: str):
-    """Removes historical run data for a deleted Jira ticket."""
+    """Resets historical run data for a reset Jira ticket."""
     global _runs, _pending_plans
     clean_ticket = (ticket_id or "").strip().upper()
     if not clean_ticket:
         return
-    _runs = [r for r in _runs if (r.get("ticket_id") or "").strip().upper() != clean_ticket]
     _pending_plans.pop(clean_ticket, None)
+    now = time.time()
+    found = False
+    for r in _runs:
+        if (r.get("ticket_id") or "").strip().upper() == clean_ticket:
+            found = True
+            r["status"] = "pending"
+            r["current_step"] = 0
+            r["finished_at"] = None
+            r["error"] = None
+            r["salesforce_id"] = None
+            r["salesforce_url"] = None
+            r["tool_used"] = None
+            for idx, s in enumerate(r.get("steps", [])):
+                s["status"] = "running" if idx == 0 else "pending"
+                s["detail"] = None
+            break
+    if not found:
+        run_id = uuid.uuid4().hex[:8].upper()
+        _runs.insert(0, {
+            "run_id": run_id,
+            "ticket_id": clean_ticket,
+            "status": "pending",
+            "current_step": 0,
+            "started_at": now,
+            "summary": f"Ticket {clean_ticket} reset to In Progress",
+            "steps": [
+                {"step_index": 0, "step_name": "COLLECT_TICKET", "status": "running", "detail": "Waiting to execute agent"},
+                {"step_index": 1, "step_name": "UNDERSTAND_CONTEXT", "status": "pending", "detail": None},
+                {"step_index": 2, "step_name": "AI_REASONING", "status": "pending", "detail": None},
+                {"step_index": 3, "step_name": "MAKE_PLAN", "status": "pending", "detail": None},
+                {"step_index": 4, "step_name": "CONNECT_SALESFORCE", "status": "pending", "detail": None},
+                {"step_index": 5, "step_name": "PERFORM_SOLUTION", "status": "pending", "detail": None},
+                {"step_index": 6, "step_name": "VERIFY_SOLUTION", "status": "pending", "detail": None},
+                {"step_index": 7, "step_name": "OUTPUT_RESULT", "status": "pending", "detail": None}
+            ]
+        })
     _save_to_disk()
 
 def clear_all_runs():
