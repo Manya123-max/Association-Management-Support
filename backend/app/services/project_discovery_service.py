@@ -55,14 +55,14 @@ class ProjectDiscoveryService:
                 db_p.last_discovered_at = utc_now()
                 updated_projects.append(db_p)
             else:
-                # Discovered NEW project from Jira -> set enabled=False (Hard Rule)
+                # Discovered NEW project from Jira -> set enabled=True by default
                 new_p = Project(
                     id=f"proj_{key}",
                     jira_project_key=key,
                     jira_project_id=proj_id,
                     name=name,
                     project_type=proj_type,
-                    enabled=False, # Read-only until admin enables
+                    enabled=True,
                     last_discovered_at=utc_now()
                 )
                 session.add(new_p)

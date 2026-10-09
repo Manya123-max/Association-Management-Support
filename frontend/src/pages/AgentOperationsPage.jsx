@@ -161,7 +161,7 @@ export function AgentOperationsPage() {
   // Helper to calculate step status for each node in the 8-step pipeline
   const getStepStatus = (stepIdx) => {
     if (!latestRun) {
-      return stepIdx === 1 ? 'active' : 'completed';
+      return stepIdx === 1 ? 'executing' : 'pending';
     }
     const status = latestRun.status;
     if (status === 'completed') return 'completed';
@@ -171,8 +171,15 @@ export function AgentOperationsPage() {
       return 'pending';
     }
     if (status === 'running') {
-      if (stepIdx <= 4) return 'completed';
-      if (stepIdx === 5 || stepIdx === 6) return 'executing';
+      const activeStep = latestRun.current_step !== undefined ? latestRun.current_step + 1 : 5;
+      if (stepIdx < activeStep) return 'completed';
+      if (stepIdx === activeStep) return 'executing';
+      return 'pending';
+    }
+    if (status === 'error' || status === 'failed') {
+      const errStep = latestRun.failed_step !== undefined ? latestRun.failed_step : 6;
+      if (stepIdx < errStep) return 'completed';
+      if (stepIdx === errStep) return 'failed';
       return 'pending';
     }
     return 'completed';
@@ -185,12 +192,6 @@ export function AgentOperationsPage() {
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="text-2xl lg:text-3xl font-extrabold text-on-surface tracking-tight">Agent Operations &amp; Orchestration</h1>
-            {runningRuns > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-300 animate-pulse">
-                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                {runningRuns} Active Run{runningRuns > 1 ? 's' : ''}
-              </span>
-            )}
           </div>
           <p className="text-sm font-normal text-on-surface-variant">
             Monitor autonomous agent topology, execution lifecycle, and multi-project Salesforce operations in real time.
@@ -355,6 +356,10 @@ export function AgentOperationsPage() {
                 statusBadgeClass = "bg-amber-500/20 text-amber-400 border-amber-500/30 animate-pulse";
                 statusText = "Warning Gate";
                 cardBorderClass = "border-amber-500 ring-2 ring-amber-500/20 bg-amber-500/5";
+              } else if (stepStatus === 'failed') {
+                statusBadgeClass = "bg-red-500/20 text-red-600 border-red-500/30 font-bold";
+                statusText = "Failed";
+                cardBorderClass = "border-red-500/50 bg-red-500/5 ring-1 ring-red-400/30";
               } else if (stepStatus === 'pending') {
                 statusBadgeClass = "bg-surface-container-high text-on-surface-variant";
                 statusText = "Pending";
