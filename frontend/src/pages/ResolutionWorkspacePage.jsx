@@ -194,9 +194,14 @@ export function ResolutionWorkspacePage() {
     setExecutionError(null);
     setActiveAgentStep(3);
 
+    const pollInterval = setInterval(() => {
+      refreshWorkspaceData(true);
+    }, 400);
+
     try {
       const payload = planData?.plan_hash ? { plan_hash: planData.plan_hash } : {};
       const res = await apiService.approvePlan(targetId, payload);
+      clearInterval(pollInterval);
 
       if ((res.status !== 'success' && res.status !== 'resolved' && res.status !== 'completed') || res.verified === false) {
         throw new Error(res.error || res.message || `Approval unverified (Status: ${res.status})`);
@@ -215,6 +220,7 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (e) {
+      clearInterval(pollInterval);
       console.error("Failed to approve plan:", e);
       setExecutionError(e.message || "Failed to approve plan on backend");
       setIsExecuting(false);
@@ -260,8 +266,13 @@ export function ResolutionWorkspacePage() {
     setExecutionError(null);
     setActiveAgentStep(1);
 
+    const pollInterval = setInterval(() => {
+      refreshWorkspaceData(true);
+    }, 400);
+
     try {
       const res = await apiService.processTicket(targetId);
+      clearInterval(pollInterval);
       if (res.plan) {
         setPlanData(res.plan);
       }
@@ -294,6 +305,7 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (err) {
+      clearInterval(pollInterval);
       console.error("Agent execution failed:", err);
       setExecutionError(err.message || "Failed to execute agent resolution");
       setIsExecuting(false);
@@ -302,36 +314,24 @@ export function ResolutionWorkspacePage() {
 
   // Determine completion state for each workflow step matching real-time agent processing
   const getStepStatus = (stepNumber) => {
-    if (isResolved) {
+    if (isResolved && !isExecuting) {
       return 'completed';
     }
 
-    if (isExecuting) {
-      if (stepNumber < activeAgentStep) return 'completed';
-      if (stepNumber === activeAgentStep) return 'active';
-      return 'pending';
+    let currentActiveStep = activeAgentStep;
+    if (liveRun && liveRun.steps) {
+      const runningIdx = liveRun.steps.findIndex(s => s.status === 'running');
+      if (runningIdx !== -1) {
+        currentActiveStep = Math.min(4, Math.floor(runningIdx / 2) + 1);
+      } else if (liveRun.status === 'completed') {
+        return 'completed';
+      } else if (liveRun.current_step !== undefined) {
+        currentActiveStep = Math.min(4, Math.floor(liveRun.current_step / 2) + 1);
+      }
     }
 
-    if (liveRun && liveRun.status === 'completed') {
-      return 'completed';
-    }
-
-    if (liveRun && liveRun.current_step !== undefined) {
-      const liveStep = liveRun.current_step + 1;
-      if (stepNumber < liveStep) return 'completed';
-      if (stepNumber === liveStep && liveRun.status === 'running') return 'active';
-      return 'pending';
-    }
-
-    if (isPendingApproval) {
-      if (stepNumber === 1) return 'completed';
-      if (stepNumber === 2) return 'completed';
-      if (stepNumber === 3) return 'active';
-      return 'pending';
-    }
-
-    if (activeAgentStep === 0) return 'pending';
-    if (stepNumber === 1) return 'active';
+    if (stepNumber < currentActiveStep) return 'completed';
+    if (stepNumber === currentActiveStep) return 'active';
     return 'pending';
   };
 

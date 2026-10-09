@@ -512,7 +512,9 @@ class CoordinatorAgent:
             sub_fields = subtask.get("fields", {}) if isinstance(subtask, dict) else {}
             sub_summary = sub_fields.get("summary") or subtask.get("summary") or f"Subtask {sub_key}"
 
-            logger.info(f"[Coordinator] Subtask {idx+1}/{total_subtasks}: Executing {sub_key} ('{sub_summary}')...")
+            sub_msg = f"Executing Subtask {idx+1}/{total_subtasks} ({sub_key}): '{sub_summary[:45]}'"
+            logger.info(f"[Coordinator] {sub_msg}...")
+            agent_run_store.update_step(run_id, 5, "running", sub_msg)
 
             # 1. Transition subtask to In Progress
             try:

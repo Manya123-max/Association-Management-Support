@@ -415,9 +415,12 @@ class DataLoaderAgent:
                         # Skip master foundation objects that pre-exist in Salesforce Org (e.g. Cycle__c, Cycle_Plan__c)
                         if stg_obj in ["Cycle__c", "Cycle_Plan__c"]:
                             logger.info(f"Skipping stage for master foundation object '{stg_obj}' as master records pre-exist in Salesforce Org.")
+                            run_store.update_step(run_id, 2, "running", f"Stage {stg['stage_number']}: Linked pre-existing master object '{stg_obj}'.")
                             continue
 
-                        logger.info(f"Executing Stage {stg['stage_number']}: Ingesting {len(stg_records)} records into {stg_obj} (Sheet: '{stg_sheet}')...")
+                        stg_msg = f"Stage {stg['stage_number']}/{len(stages)}: Ingesting {len(stg_records)} records into {stg_obj} (Sheet: '{stg_sheet}')..."
+                        logger.info(stg_msg)
+                        run_store.update_step(run_id, 5, "running", stg_msg)
                         
                         # Map relationship fields dynamically
                         mapped_stg_records = []

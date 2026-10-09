@@ -119,12 +119,13 @@ def start_run(ticket_id: str, summary: str, priority: str) -> str:
         "summary": summary,
         "priority": priority,
         "status": "running",
+        "current_step": 0,
         "steps": [
-            {"step": "Collecting Jira Ticket",          "code": "COLLECT_TICKET",       "status": "completed", "detail": f"Captured issue {ticket_id}: {summary[:30]}...", "timestamp": now},
-            {"step": "Understanding Ticket Context",   "code": "UNDERSTAND_CONTEXT",   "status": "completed", "detail": "Resolved project context & extracted SFDC IDs",    "timestamp": now},
-            {"step": "AI Reasoning & Tier Scoring",     "code": "AI_REASONING",         "status": "completed", "detail": "Evaluated 3-basis security risk & effort",        "timestamp": now},
-            {"step": "Making Resolution Plan",          "code": "MAKE_PLAN",            "status": "completed", "detail": "Generated execution DAG & Golden KB check",      "timestamp": now},
-            {"step": "Connecting to Salesforce Org",    "code": "CONNECT_SALESFORCE",   "status": "running",   "detail": "Authenticating with target project org...",       "timestamp": now},
+            {"step": "Collecting Jira Ticket",          "code": "COLLECT_TICKET",       "status": "running",   "detail": f"Captured issue {ticket_id}: {summary[:30]}...", "timestamp": now},
+            {"step": "Understanding Ticket Context",   "code": "UNDERSTAND_CONTEXT",   "status": "pending",   "detail": "Resolving project context & extracting metadata", "timestamp": None},
+            {"step": "AI Reasoning & Tier Scoring",     "code": "AI_REASONING",         "status": "pending",   "detail": "Evaluating security risk & policy rules",        "timestamp": None},
+            {"step": "Making Resolution Plan",          "code": "MAKE_PLAN",            "status": "pending",   "detail": "Generating resolution plan DAG & KB check",      "timestamp": None},
+            {"step": "Connecting to Salesforce Org",    "code": "CONNECT_SALESFORCE",   "status": "pending",   "detail": "Authenticating with target project org...",       "timestamp": None},
             {"step": "Performing Solution Steps",       "code": "PERFORM_SOLUTION",      "status": "pending",   "detail": "Specialist Agent executing mutations...",         "timestamp": None},
             {"step": "Verifying Solution & Org Changes","code": "VERIFY_SOLUTION",      "status": "pending",   "detail": "Querying Salesforce API for verification...",     "timestamp": None},
             {"step": "Process Completed & Output Result","code": "OUTPUT_RESULT",       "status": "pending",   "detail": "Syncing Chatter note & Jira resolution...",       "timestamp": None},
@@ -150,11 +151,20 @@ def start_run(ticket_id: str, summary: str, priority: str) -> str:
 
 
 def update_step(run_id: str, step_index: int, status: str, detail: str = ""):
-    """Update a single step's status inside a run."""
+    """Update a single step's status inside a run, marking previous steps completed."""
     run = _find(run_id)
     if run and step_index < len(run["steps"]):
+        now = time.time()
+        run["current_step"] = step_index
+        # Mark all prior steps as completed if they were running/pending
+        for i in range(step_index):
+            if run["steps"][i]["status"] in ("running", "pending"):
+                run["steps"][i]["status"] = "completed"
+                if not run["steps"][i].get("timestamp"):
+                    run["steps"][i]["timestamp"] = now
+
         run["steps"][step_index]["status"] = status
-        run["steps"][step_index]["timestamp"] = time.time()
+        run["steps"][step_index]["timestamp"] = now
         if detail:
             run["steps"][step_index]["detail"] = detail
         _save_to_disk()
