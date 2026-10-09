@@ -611,7 +611,8 @@ class DataLoaderAgent:
             first_id = child_target_links[0].split("`")[3] if child_target_links and "`" in child_target_links[0] else None
             first_url = child_target_links[0].split(": ")[1] if child_target_links and ": " in child_target_links[0] else f"{salesforce_service.base_lightning_url}"
 
-            if inserted_count == total_rows and failed_count == 0:
+            expected_target_rows = sum(s["total_rows"] for s in stage_metrics) if stage_metrics else total_rows
+            if (inserted_count == expected_target_rows or inserted_count == total_rows) and failed_count == 0:
                 try:
                     await jira_service.transition_issue(clean_key, "Resolved")
                 except Exception as t_err:

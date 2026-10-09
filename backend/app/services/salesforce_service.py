@@ -331,6 +331,18 @@ class SalesforceService:
                 "error": str(e)
             }
 
+    def query(self, soql: str) -> Dict[str, Any]:
+        """Executes a SOQL query against Salesforce using active connection."""
+        if not self.sf or not self._connected:
+            self.connect()
+        if self.sf and self._connected:
+            try:
+                return self._exec_sf(lambda: self.sf.query(soql))
+            except Exception as e:
+                logger.warning(f"SOQL query failed for '{soql}': {e}")
+                return {"totalSize": 0, "done": True, "records": []}
+        return {"totalSize": 0, "done": True, "records": []}
+
     def create_case(
         self,
         subject: Any,
