@@ -70,8 +70,9 @@ class DocumentReaderService:
                     for filepath in glob.glob(shallow_pattern):
                         fname = os.path.basename(filepath).lower()
                         if filepath not in seen_paths and os.path.isfile(filepath) and fname not in excluded_files:
-                            # Match if filename or keywords are mentioned in text_context or standard data files
-                            if (fname in text_lower or "cycle_planning" in fname or "cycle" in fname or "data" in fname or "upload" in fname or "attachment" in fname):
+                            # Match if filename is explicitly mentioned in ticket text OR if ticket is a data ingestion task
+                            is_data_task = any(kw in text_lower for kw in ["ingest", "xlsx", "excel", "data load", "attachment", "workbook", "cycle planning", "hierarchical load"])
+                            if (fname in text_lower or (is_data_task and ("cycle_planning" in fname or "cycle" in fname))):
                                 seen_paths.add(filepath)
                                 found_docs.append({
                                     "filepath": filepath,

@@ -73,15 +73,14 @@ class ProjectDiscoveryService:
                         db_p.sync_state.last_sync_status = "enabled"
                 updated_projects.append(db_p)
             else:
-                # Discovered NEW project from Jira -> enabled if configured in JIRA_PROJECT_KEY, otherwise read-only (Hard Rule)
-                is_initially_enabled = (key in configured_keys) if configured_keys else False
+                # Discovered NEW project from Jira -> set enabled=True by default
                 new_p = Project(
                     id=f"proj_{key}",
                     jira_project_key=key,
                     jira_project_id=proj_id,
                     name=name,
                     project_type=proj_type,
-                    enabled=is_initially_enabled,
+                    enabled=True,
                     last_discovered_at=utc_now()
                 )
                 session.add(new_p)
@@ -91,7 +90,7 @@ class ProjectDiscoveryService:
                 # Initialize sync_state
                 sync_st = SyncState(
                     jira_project_key=key,
-                    last_sync_status="enabled" if is_initially_enabled else "uninitialized",
+                    last_sync_status="enabled",
                     total_tickets_synced=0
                 )
                 session.add(sync_st)

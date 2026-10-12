@@ -331,6 +331,18 @@ class SalesforceService:
                 "error": str(e)
             }
 
+    def query(self, soql: str) -> Dict[str, Any]:
+        """Executes a SOQL query against Salesforce using active connection."""
+        if not self.sf or not self._connected:
+            self.connect()
+        if self.sf and self._connected:
+            try:
+                return self._exec_sf(lambda: self.sf.query(soql))
+            except Exception as e:
+                logger.warning(f"SOQL query failed for '{soql}': {e}")
+                return {"totalSize": 0, "done": True, "records": []}
+        return {"totalSize": 0, "done": True, "records": []}
+
     def create_case(
         self,
         subject: Any,
@@ -1076,7 +1088,8 @@ class SalesforceService:
         self,
         object_name: str,
         records: List[Dict[str, Any]],
-        upsert_field: Optional[str] = None
+        upsert_field: Optional[str] = None,
+        skip_prequery: bool = False
     ) -> Dict[str, Any]:
         """
         Inserts or upserts a list of records into Salesforce.
@@ -1119,7 +1132,7 @@ class SalesforceService:
                             val_str = str(clean_rec[ref_f]).strip()
                             if not re.match(r"^[a-zA-Z0-9]{15,18}$", val_str):
                                 resolved_parent_id = None
-                                if self.sf and self._connected:
+                                if not skip_prequery and self.sf and self._connected:
                                     try:
                                         p_target_sobj = ref_f if ref_f.endswith("__c") else f"{ref_f.replace('Id', '')}"
                                         p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{val_str}' OR Name = '{val_str}' LIMIT 1")
@@ -1146,8 +1159,39 @@ class SalesforceService:
                         if not sf_obj:
                             raise Exception(f"Salesforce object '{obj_api}' does not exist or is not accessible in this org.")
                         rec_payload = dict(clean_rec)
+                        
+                        existing_id = None
+                        if not skip_prequery and self.sf and self._connected:
+                            ext_val = record.get("External_Id__c") or record.get("External_Id") or clean_rec.get("External_Id__c")
+                            name_val = record.get("Name") or clean_rec.get("Name")
+                            try:
+                                if name_val:
+                                    escaped_name = str(name_val).replace("'", "\\'")
+                                    q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE Name = '{escaped_name}' LIMIT 1")
+                                    if q.get("records"):
+                                        existing_id = q["records"][0]["Id"]
+                            except Exception:
+                                pass
+                            
+                            if not existing_id and ext_val:
+                                try:
+                                    escaped_ext = str(ext_val).replace("'", "\\'")
+                                    q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE External_Id__c = '{escaped_ext}' LIMIT 1")
+                                    if q.get("records"):
+                                        existing_id = q["records"][0]["Id"]
+                                except Exception:
+                                    pass
+
+                        # If record already exists in Salesforce, update it idempotently instead of creating a duplicate
+                        if existing_id:
+                            try:
+                                sf_obj.update(existing_id, rec_payload)
+                                return existing_id, "update"
+                            except Exception as upd_err:
+                                logger.warning(f"Update fallback note for {obj_api} ({existing_id}): {upd_err}")
+
                         if upsert_field and upsert_field in rec_payload:
-                            ext_id_val = rec_payload.pop(upsert_field)
+                            ext_id_val = rec_payload[upsert_field]
                             try:
                                 res = sf_obj.upsert(f"{upsert_field}/{ext_id_val}", rec_payload)
                                 rec_id = None
