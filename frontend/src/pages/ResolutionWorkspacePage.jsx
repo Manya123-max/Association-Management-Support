@@ -39,7 +39,7 @@ export function ResolutionWorkspacePage() {
         setFetchError(true);
       }
 
-      if (plan) setPlanData(plan);
+      if (plan && plan.plan_exists !== false && plan.status !== 'NO_PLAN') setPlanData(plan);
       else setPlanData(null);
 
       if (run && run.found) setLiveRun(run);
@@ -203,11 +203,23 @@ export function ResolutionWorkspacePage() {
       const res = await apiService.approvePlan(targetId, payload);
       clearInterval(pollInterval);
 
+      if (res.status === 'needs_human') {
+        setFetchedTicket(prev => prev ? { ...prev, status: 'Needs Human' } : null);
+        setPlanData(null);
+        await refreshWorkspaceData(true);
+        setActiveAgentStep(4);
+        setIsExecuting(false);
+        if (refreshTickets) refreshTickets();
+        setExecutionError(res.error || "Execution unverified; escalated to Needs Human.");
+        return;
+      }
+
       if ((res.status !== 'success' && res.status !== 'resolved' && res.status !== 'completed') || res.verified === false) {
         throw new Error(res.error || res.message || `Approval unverified (Status: ${res.status})`);
       }
 
       setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
+      setPlanData(null);
       await refreshWorkspaceData(true);
       setActiveAgentStep(5);
       setIsExecuting(false);
@@ -250,9 +262,16 @@ export function ResolutionWorkspacePage() {
       setLiveRun(null);
       setPlanData(null);
       setIsExecuting(false);
-      setFetchedTicket(prev => prev ? { ...prev, status: 'In Progress', requiresApproval: false } : null);
+      setFetchedTicket(prev => prev ? {
+        ...prev,
+        status: 'In Progress',
+        requiresApproval: false,
+        isResolvedByClaude: false,
+        sfdcCaseId: '',
+        sfdcUrl: ''
+      } : null);
       await refreshWorkspaceData(true);
-      if (refreshTickets) refreshTickets();
+      if (refreshTickets) refreshTickets(true);
     } catch (e) {
       console.error("Failed to reset ticket:", e);
       setExecutionError(e.message || "Failed to reset ticket");
@@ -288,11 +307,18 @@ export function ResolutionWorkspacePage() {
       if (res.status === 'resolved' || res.status === 'success') {
         setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved' } : null);
         setActiveAgentStep(5);
+        setExecutionError(null);
       } else if (res.status === 'pending_approval' || res.status === 'requires_approval') {
         setFetchedTicket(prev => prev ? { ...prev, status: 'Pending Approval' } : null);
         setActiveAgentStep(3);
+        setExecutionError(null);
       } else {
-        setActiveAgentStep(4);
+        setActiveAgentStep(3);
+        const errMsg = res.error || res.message || (res.status === 'execution_failed' ? 'Execution failed during automated step.' : `Agent stopped with status: ${res.status}`);
+        setExecutionError(errMsg);
+        if (res.status === 'needs_human' || res.status === 'execution_failed') {
+          setFetchedTicket(prev => prev ? { ...prev, status: 'Needs Human' } : null);
+        }
       }
       await refreshWorkspaceData(true);
       setIsExecuting(false);
@@ -465,6 +491,40 @@ export function ResolutionWorkspacePage() {
           )}
         </div>
       </div>
+
+      {/* Execution Blocker / Error Reason Alert Banner */}
+      {executionError && (
+        <div className="bg-rose-50 border-2 border-rose-300 text-rose-950 p-5 rounded-xl shadow-xs flex items-start justify-between gap-4 animate-in fade-in duration-200">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-lg bg-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-2xl">report</span>
+            </div>
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-black uppercase tracking-wider text-rose-900">
+                  AI Execution Blocker &amp; Reason Summary
+                </span>
+                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-200 text-rose-800 uppercase">
+                  Action Blocked
+                </span>
+              </div>
+              <p className="text-xs font-bold leading-relaxed text-rose-950 font-mono break-all whitespace-pre-wrap bg-white/80 p-3 rounded-lg border border-rose-200">
+                {executionError}
+              </p>
+              <p className="text-xs text-rose-800 font-medium">
+                The agent stopped execution to protect tenant state. Review the error details above or check Jira comments for manual remediation guidance.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setExecutionError(null)}
+            className="text-rose-500 hover:text-rose-800 p-1.5 rounded-lg hover:bg-rose-200/50 transition-colors cursor-pointer shrink-0"
+            title="Dismiss error notice"
+          >
+            <span className="material-symbols-outlined text-lg">close</span>
+          </button>
+        </div>
+      )}
 
       {/* FULL-WIDTH ROW: AI AGENT WORKFLOW BRIEF (Sequential Path Chevron Tracker) */}
       <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
@@ -747,6 +807,16 @@ export function ResolutionWorkspacePage() {
                 <span>
                   AI Reasoner generated plan: <strong className="font-mono text-amber-700">{planData?.plan_summary || liveRun?.tool_used || 'Awaiting Approval'}</strong>. Execution paused awaiting authorization.
                 </span>
+              ) : (executionError || liveRun?.error || liveRun?.status === 'error') ? (
+                <div className="space-y-1 text-rose-950">
+                  <span className="font-extrabold text-rose-800 text-[11px] block uppercase tracking-wider flex items-center gap-1">
+                    <span className="material-symbols-outlined text-sm text-rose-700">warning</span>
+                    Execution Blocker Detail:
+                  </span>
+                  <div className="p-2.5 rounded bg-rose-100/90 border border-rose-300 font-mono text-xs whitespace-pre-wrap break-all text-rose-950 font-semibold">
+                    {executionError || liveRun?.error || 'Operation execution encountered a blocker.'}
+                  </div>
+                </div>
               ) : ticket.agentReasoningText ? (
                 ticket.agentReasoningText
               ) : (
@@ -829,6 +899,16 @@ export function ResolutionWorkspacePage() {
               const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || '';
               const rawSfUrl = liveRun?.salesforce_url || ticket.sfdcUrl || '';
               const finalSfUrl = formatSalesforceUrl(recordId, rawSfUrl, liveRun?.salesforce_instance_url);
+              const hasVerifiedLink = isResolved && finalSfUrl && !finalSfUrl.includes('/lightning/o/Case/home');
+
+              if (!hasVerifiedLink) {
+                return (
+                  <div className="w-full py-2 px-3 rounded-lg bg-surface-container text-on-surface-variant text-xs font-medium flex items-center justify-center gap-1.5 border border-outline-variant/30 text-center">
+                    <span className="material-symbols-outlined text-sm">link_off</span>
+                    <span>No verified Salesforce link</span>
+                  </div>
+                );
+              }
 
               return (
                 <a 

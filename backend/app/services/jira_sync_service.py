@@ -27,25 +27,8 @@ def parse_iso_datetime(dt_str: Optional[str]) -> datetime:
         return datetime.now(timezone.utc)
 
 def extract_adf_text(content_obj: Any) -> str:
-    """Extract plain text from Atlassian Document Format (ADF) or return string as-is."""
-    if isinstance(content_obj, str):
-        return content_obj
-    if not isinstance(content_obj, dict):
-        return str(content_obj or "")
-    
-    texts = []
-    def _recurse(node):
-        if isinstance(node, dict):
-            if node.get("type") == "text":
-                texts.append(node.get("text", ""))
-            for child in node.get("content", []):
-                _recurse(child)
-        elif isinstance(node, list):
-            for item in node:
-                _recurse(item)
-
-    _recurse(content_obj)
-    return " ".join(texts).strip()
+    """Extract plain text from Atlassian Document Format (ADF) via centralized parser."""
+    return jira_service.parse_adf_text(content_obj)
 
 def extract_salesforce_refs(text: str, comments: List[Dict[str, Any]]) -> (Optional[str], Optional[str]):
     """Extract Salesforce Case ID (e.g., 500NS...) and URL from text/comments."""
@@ -105,8 +88,9 @@ class JiraSyncService:
         created_at = parse_iso_datetime(fields.get("created"))
         updated_at = parse_iso_datetime(fields.get("updated"))
 
+        is_resolved_status = status_name.lower() in ["resolved", "done", "closed"]
         comments = fields.get("comment", {}).get("comments", []) if isinstance(fields.get("comment"), dict) else []
-        sf_id, sf_url = extract_salesforce_refs(description, comments)
+        sf_id, sf_url = extract_salesforce_refs(description, comments if is_resolved_status else [])
 
         return {
             "id": key,

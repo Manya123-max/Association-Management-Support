@@ -168,22 +168,24 @@ export const apiService = {
         let sfdcUrl = "";
         let isResolvedByClaude = false;
 
-        comments.forEach(c => {
-          const bodyText = extractDescriptionText(c.body);
-          if (bodyText && (
-            bodyText.includes("Salesforce Case ID") || 
-            bodyText.includes("Salesforce ID") || 
-            bodyText.includes("Claude SDK Agent") || 
-            bodyText.includes("AI Agent Resolution") || 
-            bodyText.includes("Resolution Plan Approved")
-          )) {
-            if (isJiraResolved) isResolvedByClaude = true;
-            const match = bodyText.match(/(500[A-Za-z0-9]+|01I[A-Za-z0-9]+|00N[A-Za-z0-9]+|a04[A-Za-z0-9]+|001[A-Za-z0-9]+|00Q[A-Za-z0-9]+)/);
-            if (match) sfdcCaseId = match[0];
-            const urlMatch = bodyText.match(/https:\/\/[^\s\)\n]+/);
-            if (urlMatch) sfdcUrl = urlMatch[0];
-          }
-        });
+        if (isJiraResolved) {
+          comments.forEach(c => {
+            const bodyText = extractDescriptionText(c.body);
+            if (bodyText && (
+              bodyText.includes("Salesforce Case ID") || 
+              bodyText.includes("Salesforce ID") || 
+              bodyText.includes("Claude SDK Agent") || 
+              bodyText.includes("AI Agent Resolution") || 
+              bodyText.includes("Resolution Plan Approved")
+            )) {
+              isResolvedByClaude = true;
+              const match = bodyText.match(/(500[A-Za-z0-9]+|01I[A-Za-z0-9]+|00N[A-Za-z0-9]+|a04[A-Za-z0-9]+|001[A-Za-z0-9]+|00Q[A-Za-z0-9]+)/);
+              if (match) sfdcCaseId = match[0];
+              const urlMatch = bodyText.match(/https:\/\/[^\s\)\n]+/);
+              if (urlMatch) sfdcUrl = urlMatch[0];
+            }
+          });
+        }
 
         const realSfUrl = sfdcUrl || (sfdcCaseId ? formatSalesforceUrl(sfdcCaseId, sfdcUrl) : "");
 
@@ -233,10 +235,46 @@ export const apiService = {
     return null;
   },
 
-  async approveAgentAction(ticketId) {
-    const data = await api(`/tickets/${ticketId}/approve`, {
-      method: 'POST'
+  async approveAgentAction(ticketId, payload = {}) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    let planHash = payload?.plan_hash || payload?.planHash || (typeof payload === 'string' ? payload : null);
+
+    // If plan_hash is missing, proactively fetch staged plan to extract plan_hash
+    if (!planHash) {
+      try {
+        const planRes = await this.getTicketPlan(cleanId);
+        if (planRes?.plan_hash) {
+          planHash = planRes.plan_hash;
+        } else if (planRes?.plan?.plan_hash) {
+          planHash = planRes.plan.plan_hash;
+        }
+      } catch (err) {
+        console.warn(`Could not extract plan_hash for ${cleanId}:`, err);
+      }
+    }
+
+    const body = {
+      ...(typeof payload === 'object' ? payload : {}),
+      plan_hash: planHash || ""
+    };
+
+    const data = await api(`/tickets/${cleanId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body)
     });
+
+    // Treat 'needs_human' as a valid operational escalation, NOT an approval error
+    if (data.status === 'needs_human') {
+      await this.getTickets({ forceRefresh: true }).catch(() => {});
+      return {
+        success: true,
+        escalated: true,
+        status: 'needs_human',
+        ticketId: cleanId,
+        message: data.detail || data.error || 'Execution unverified. Escalated to Needs Human for manual review.',
+        data
+      };
+    }
 
     if (data.status !== 'completed' && data.status !== 'approved' && data.status !== 'success') {
       throw new Error(data.error || data.detail || `Approval failed with status: ${data.status}`);
@@ -245,7 +283,7 @@ export const apiService = {
     const realSfId = data.results?.sf_id || data.results?.salesforce_id || data.salesforce_id || data.salesforce_result?.salesforce_id || data.salesforce_result?.id || "";
     const realSfUrl = realSfId ? formatSalesforceUrl(realSfId, data.results?.url || data.url || data.salesforce_result?.url) : "";
     await this.getTickets({ forceRefresh: true }).catch(() => {});
-    return { success: true, ticketId, sfdcUrl: realSfUrl, sfdcCaseId: realSfId, data };
+    return { success: true, ticketId: cleanId, sfdcUrl: realSfUrl, sfdcCaseId: realSfId, data };
   },
 
   async resolveTicketViaClaude(ticketId) {
@@ -283,7 +321,7 @@ export const apiService = {
 
   async getTicketPlan(issueKey) {
     const data = await api(`/tickets/${issueKey}/plan`).catch(() => null);
-    if (!data) return null;
+    if (!data || data.plan_exists === false || data.status === 'NO_PLAN') return null;
     return {
       ...data,
       proposed_steps: data.proposed_steps || data.proposed_plan || [],
@@ -303,12 +341,21 @@ export const apiService = {
   },
 
   async approvePlan(issueKey, payload = {}) {
-    const body = typeof payload === 'string' ? { plan_hash: payload } : (payload || {});
-    return await api(`/tickets/${issueKey}/approve`, {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    let body = typeof payload === 'string' ? { plan_hash: payload } : { ...(payload || {}) };
+    if (!body.plan_hash) {
+      try {
+        const planRes = await this.getTicketPlan(cleanKey);
+        if (planRes?.plan_hash) body.plan_hash = planRes.plan_hash;
+        else if (planRes?.plan?.plan_hash) body.plan_hash = planRes.plan.plan_hash;
+      } catch (_) {}
+    }
+    return await api(`/tickets/${cleanKey}/approve`, {
       method: "POST",
       body: JSON.stringify(body)
     });
   },
+
 
   async rejectPlan(issueKey, reason = "Manual review required") {
     return await api(`/tickets/${issueKey}/reject`, {
@@ -318,9 +365,13 @@ export const apiService = {
   },
 
   async resetTicket(issueKey) {
-    return await api(`/tickets/${issueKey}/reset`, {
+    const cleanId = String(issueKey).toUpperCase().trim();
+    liveTicketsCache = liveTicketsCache.filter(t => t.id.toUpperCase() !== cleanId);
+    const res = await api(`/tickets/${cleanId}/reset`, {
       method: "POST"
     });
+    await this.getTickets({ forceRefresh: true }).catch(() => {});
+    return res;
   },
 
   async addCustomTicket(ticketData) {
@@ -431,9 +482,7 @@ export const apiService = {
   },
 
   openUrlInBrowser(url) {
-    if (url) {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
+    return this.openInChrome(url);
   }
 };
 

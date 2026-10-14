@@ -32,6 +32,11 @@ class AccessExtractorService:
             return m.group(1).strip() if m else None
 
         email = extract_pattern(r"(?:email|user email|e-mail):\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})", clean_text)
+        if not email:
+            # Standalone email extraction, e.g. for John Doe ( jdoe@company.com )
+            m_email = re.search(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})", clean_text)
+            if m_email:
+                email = m_email.group(1).strip()
         first_name = extract_pattern(r"(?:first name|firstname):\s*([A-Za-z\-]+)", clean_text)
         last_name = extract_pattern(r"(?:last name|lastname):\s*([A-Za-z\-]+)", clean_text)
         full_name = extract_pattern(r"(?:user full name|full name|name):\s*([A-Za-z\-\s]+)", clean_text)
@@ -63,11 +68,11 @@ class AccessExtractorService:
                 elif len(parts) == 1:
                     first_name = parts[0]
 
-        perm_add_matches = re.findall(r"(?:add permission set|assign permission set|permission set)\s*[\"\':]?\s*([A-Za-z0-9\-_ ]+?)\s*[\"\']?\s*(?:–|-|\n|$)", clean_text, re.IGNORECASE)
-        perm_rem_matches = re.findall(r"(?:remove permission set|revoke permission set)\s*[\"\':]?\s*([A-Za-z0-9\-_ ]+?)\s*[\"\']?\s*(?:–|-|\n|$)", clean_text, re.IGNORECASE)
+        perm_add_matches = re.findall(r"(?:add permission set|assign permission set|permission set)\s*[\"\':]?\s*([A-Za-z0-9\-_ ]+?)\s*[\"\']?\s*(?:–|—|-|\n|$)", clean_text, re.IGNORECASE)
+        perm_rem_matches = re.findall(r"(?:remove permission set|revoke permission set)\s*[\"\':]?\s*([A-Za-z0-9\-_ ]+?)\s*[\"\']?\s*(?:–|—|-|\n|$)", clean_text, re.IGNORECASE)
 
         # Clean permset names
-        noise_words = {"to", "for", "request", "added", "removed", "granted", "assigned", "access"}
+        noise_words = {"to", "for", "request", "added", "removed", "granted", "assigned", "access", "following", "the following", "a", "an", "this", "new", "user"}
         cleaned_add = []
         for p in perm_add_matches:
             p_clean = re.sub(r"\s+(?:added|removed|granted|assigned|access|to|for|request)$", "", p.strip(), flags=re.IGNORECASE).strip()
@@ -83,17 +88,24 @@ class AccessExtractorService:
         perms_rem = cleaned_rem
 
         if not perms_add:
+            m_req_ps = re.search(r"(?:requested permission set(?:\(s\))?)\s*[:\-]?\s*([A-Za-z0-9\-_ ]+?)(?:\s*(?:–|—|-|\n|Notes|$))", clean_text, re.IGNORECASE)
+            if m_req_ps and m_req_ps.group(1).strip().lower() not in noise_words:
+                perms_add = [m_req_ps.group(1).strip()]
+
+        if not perms_add:
             m_ps = re.search(r"grant\s+([A-Za-z0-9\-_ ]+?)\s+access", clean_text, re.IGNORECASE)
             if not m_ps:
                 m_ps = re.search(r"the\s+([A-Za-z0-9\-_ ]+?)\s+permission set", clean_text, re.IGNORECASE)
+                if m_ps and m_ps.group(1).strip().lower() in noise_words:
+                    m_ps = None
             if not m_ps:
                 m_ps = re.search(r"needs\s+([A-Za-z0-9\-_ ]+?)\s+permission set", clean_text, re.IGNORECASE)
             if not m_ps:
-                m_ps = re.search(r"permission set\s*['\"]?([A-Za-z0-9\-_ ]+?)['\"]?\s*(?:–|-|\n|$)", clean_text, re.IGNORECASE)
+                m_ps = re.search(r"permission set\s*['\"]?([A-Za-z0-9\-_ ]+?)['\"]?\s*(?:–|—|-|\n|$)", clean_text, re.IGNORECASE)
 
             if m_ps:
                 ps_cand = m_ps.group(1).strip("'\" ")
-                if ps_cand and ps_cand.lower() not in ["to", "for", "request"]:
+                if ps_cand and ps_cand.lower() not in noise_words:
                     perms_add = [ps_cand]
 
         # Classify family
@@ -190,6 +202,8 @@ class AccessExtractorService:
                 missing.append("user_email")
             if not req.last_name:
                 missing.append("last_name")
+            if not req.user_email and req.first_name and req.last_name:
+                req.user_email = f"{req.first_name.lower().strip()}.{req.last_name.lower().strip()}@dev-ed.com"
 
         elif req.family == "deactivate_user":
             if not req.user_email and not req.username and not (req.first_name and req.last_name):

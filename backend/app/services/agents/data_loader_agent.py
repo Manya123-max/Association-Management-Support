@@ -640,7 +640,9 @@ class DataLoaderAgent:
                     "inserted_count": inserted_count,
                     "failed_count": 0,
                     "stage_metrics": stage_metrics,
-                    "summary_notes": summary_msg
+                    "summary_notes": summary_msg,
+                    "first_record_id": first_id,
+                    "first_record_url": first_url
                 }
             else:
                 try:

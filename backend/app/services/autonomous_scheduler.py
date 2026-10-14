@@ -19,7 +19,7 @@ logger.setLevel(logging.INFO)
 
 class AutonomousSchedulerService:
     def __init__(self):
-        self.enabled: bool = True
+        self.enabled: bool = False
         self.poll_interval_seconds: int = 30  # Responsive: 30 seconds for near real-time background processing
         self._task: Optional[asyncio.Task] = None
         self._is_processing: bool = False

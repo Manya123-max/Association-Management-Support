@@ -99,19 +99,18 @@ async def handle_jira_webhook(
         received_webhooks.insert(0, normalized)
         logger.info(f"Successfully verified & processed Jira Webhook event '{event_name}' for ticket {issue_key}")
 
-        labels = fields.get("labels", [])
-        attachments = fields.get("attachment", [])
-        has_sheet = any(
-            str(a.get("filename", "")).lower().endswith((".csv", ".xlsx", ".xls", ".tsv"))
-            for a in attachments
-        ) if isinstance(attachments, list) else False
+        labels = fields.get("labels", []) if isinstance(fields.get("labels"), list) else []
+        user_info = body.get("user", {}) if isinstance(body.get("user"), dict) else {}
+        author = user_info.get("displayName") or user_info.get("name") or user_info.get("emailAddress") or ""
+        is_service_account = any(s in author.lower() for s in ["nexus", "bot", "service", "automation"])
+        has_auto_label = any(str(l).lower() == "nexus-auto" for l in labels)
 
         triggered_action = "none"
-        if issue_key != "UNKNOWN" and event_name in ["jira:issue_created", "jira:issue_updated", "unknown_event"]:
+        if issue_key != "UNKNOWN" and event_name in ["jira:issue_created", "jira:issue_updated"] and has_auto_label and not is_service_account:
             import asyncio
             from app.services.agents.agent_orchestrator import agent_orchestrator
             asyncio.create_task(agent_orchestrator.process_ticket(issue_key))
-            triggered_action = "coordinator"
+            triggered_action = "coordinator_queued"
 
         return {
             "status": "success",

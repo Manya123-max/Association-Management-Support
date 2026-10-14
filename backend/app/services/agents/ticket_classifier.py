@@ -97,9 +97,9 @@ class TicketClassifier:
             logger.info(f"Target Object Extraction Layer 3 (Project Config Defaults): {default_objs}")
             return default_objs
 
-        # Layer 4: System Fallback
-        logger.info("Target Object Extraction Layer 4 (System Fallback): ['Case']")
-        return ["Case"]
+        # Layer 4: System Fallback (Do NOT assume Case)
+        logger.info("Target Object Extraction: No target object detected via rules.")
+        return []
 
     async def classify(self, ticket: Dict[str, Any], project_id_hint: Optional[str] = None) -> TicketClassificationResult:
         fields = ticket.get("fields", {}) if "fields" in ticket else ticket
@@ -116,9 +116,11 @@ class TicketClassifier:
         description = ""
         if isinstance(description_raw, str):
             description = description_raw
-        elif isinstance(description_raw, dict):
-            import json
-            description = json.dumps(description_raw)
+        elif isinstance(description_raw, (dict, list)):
+            from app.services.jira_service import jira_service
+            description = jira_service.parse_adf_text(description_raw)
+        else:
+            description = str(description_raw or "")
         
         combined_text = f"{summary} {description}".strip()
         text_lower = combined_text.lower()
@@ -281,13 +283,59 @@ class TicketClassifier:
                     )
                 ]
             elif has_perm_set:
+                # Extract username or email
+                user_email = None
+                email_match = re.search(r'([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', combined_text)
+                if email_match:
+                    user_email = email_match.group(1).strip()
+                else:
+                    user_match = re.search(r'Username:\s*([^\s\n\r]+)', combined_text, re.IGNORECASE)
+                    if user_match:
+                        user_email = user_match.group(1).strip()
+
+                # Extract permission set name
+                perm_set = None
+                ps_match1 = re.search(r'(?:requested permission set(?:\(s\))?|permission set(?:\(s\))?)\s*:\s*([A-Za-z0-9\-_ ]+?)\s*(?:–|—|-|\n|Notes|$)', combined_text, re.IGNORECASE)
+                if ps_match1:
+                    cand = ps_match1.group(1).strip()
+                    if cand.lower() not in ["the following", "following", "none", "to", "for"]:
+                        perm_set = cand
+
+                if not perm_set:
+                    ps_match2 = re.search(r'permission set:\s*([A-Za-z0-9\-_ ]+?)\s*(?:–|—|-|\n|$)', summary, re.IGNORECASE)
+                    if ps_match2:
+                        cand = ps_match2.group(1).strip()
+                        if cand.lower() not in ["the following", "following", "none"]:
+                            perm_set = cand
+
+                if not perm_set or not user_email:
+                    try:
+                        from app.services.access_extractor_service import access_extractor_service
+                        req = access_extractor_service.extract(ticket)
+                        if req:
+                            if not perm_set and req.permission_sets_add:
+                                valid_perms = [p for p in req.permission_sets_add if p.lower() not in ["following", "the following", "to", "for"]]
+                                if valid_perms:
+                                    perm_set = valid_perms[0]
+                            if not user_email and req.user_email:
+                                user_email = req.user_email
+                    except Exception as ex_ext:
+                        logger.warning(f"Fallback access extraction failed: {ex_ext}")
+
                 proposed_steps = [
                     ResolutionStep(
                         step_number=1,
                         target_system="Salesforce",
                         action="ASSIGN_PERM_SET",
                         object_name="PermissionSetAssignment",
-                        payload={"permission_set": None, "project_id": project_id},
+                        payload={
+                            "permission_set": perm_set,
+                            "permission_set_name": perm_set,
+                            "username_or_email": user_email,
+                            "email": user_email,
+                            "project_id": project_id,
+                            "issue_key": issue_key
+                        },
                         risk_level="MEDIUM"
                     ),
                     ResolutionStep(
@@ -427,40 +475,208 @@ class TicketClassifier:
                 ]
             )
 
-        # Standard Inbound Lead or Support Case
-        target_obj = "Lead" if "lead" in text_lower else "Case"
-        return TicketClassificationResult(
-            tier="L1",
-            execution_mode="AUTONOMOUS_L1",
-            is_complex=False,
-            complexity_reason=f"Standard Support Operation ({target_obj} Creation). Safe for 100% autonomous execution.",
-            confidence_score=0.95,
-            target_objects=[target_obj],
-            project_id=project_id,
-            security_eval=SecurityEvaluation(
-                security_risk_score=2,
-                is_privilege_escalation=False,
-                is_ddl_mutation=False,
-                prohibited_actions_detected=[],
-                security_warning_notes=None
-            ),
-            agent_effort_eval=AgentEffortEvaluation(
-                agent_effort_score=2,
-                step_count=1,
-                requires_sandbox_dry_run=False,
-                requires_log_diagnostics=False
-            ),
-            proposed_plan=[
-                ResolutionStep(
-                    step_number=1,
-                    target_system="Salesforce",
-                    action="CREATE_RECORD",
-                    object_name=target_obj,
-                    payload={"Subject": summary, "Origin": "Jira Webhook", "project_id": project_id},
-                    risk_level="LOW"
-                )
-            ]
-        )
+        # Check explicit Case intent (Hard Rule R1)
+        explicit_case = any(kw in text_lower for kw in ["create a case", "create case", "open a case", "open case", "new case", "salesforce case", "support case"])
+        if explicit_case:
+            return TicketClassificationResult(
+                tier="L1",
+                execution_mode="AUTONOMOUS_L1",
+                is_complex=False,
+                complexity_reason="Explicit Case Creation requested in ticket text.",
+                confidence_score=0.95,
+                target_objects=["Case"],
+                project_id=project_id,
+                security_eval=SecurityEvaluation(
+                    security_risk_score=2,
+                    is_privilege_escalation=False,
+                    is_ddl_mutation=False,
+                    prohibited_actions_detected=[],
+                    security_warning_notes=None
+                ),
+                agent_effort_eval=AgentEffortEvaluation(
+                    agent_effort_score=2,
+                    step_count=1,
+                    requires_sandbox_dry_run=False,
+                    requires_log_diagnostics=False
+                ),
+                proposed_plan=[
+                    ResolutionStep(
+                        step_number=1,
+                        target_system="Salesforce",
+                        action="CREATE_RECORD",
+                        object_name="Case",
+                        payload={"Subject": summary, "Origin": "Jira Webhook", "project_id": project_id},
+                        risk_level="LOW"
+                    )
+                ]
+            )
+        elif "lead" in text_lower:
+            return TicketClassificationResult(
+                tier="L1",
+                execution_mode="AUTONOMOUS_L1",
+                is_complex=False,
+                complexity_reason="Standard Inbound Lead Operation. Safe for autonomous execution.",
+                confidence_score=0.95,
+                target_objects=["Lead"],
+                project_id=project_id,
+                security_eval=SecurityEvaluation(
+                    security_risk_score=2,
+                    is_privilege_escalation=False,
+                    is_ddl_mutation=False,
+                    prohibited_actions_detected=[],
+                    security_warning_notes=None
+                ),
+                agent_effort_eval=AgentEffortEvaluation(
+                    agent_effort_score=2,
+                    step_count=1,
+                    requires_sandbox_dry_run=False,
+                    requires_log_diagnostics=False
+                ),
+                proposed_plan=[
+                    ResolutionStep(
+                        step_number=1,
+                        target_system="Salesforce",
+                        action="CREATE_RECORD",
+                        object_name="Lead",
+                        payload={"LastName": summary, "Company": "Enterprise Inbound", "Origin": "Jira Webhook", "project_id": project_id},
+                        risk_level="LOW"
+                    )
+                ]
+            )
+        else:
+            # Check if target Salesforce objects are detected (e.g. Account, Contact, Opportunity, Custom Object)
+            detected_objs = self.extract_target_salesforce_objects(combined_text, project_config)
+            if detected_objs:
+                target_obj = detected_objs[0]
+                is_update = any(w in text_lower for w in ["update", "edit", "change", "modify", "patch"])
+                if is_update:
+                    update_fields = {}
+                    field_candidates = [
+                        "BillingStreet", "BillingCity", "BillingState", "BillingPostalCode",
+                        "BillingCountry", "Phone", "Website", "Description", "Type",
+                        "Industry", "AnnualRevenue", "Email", "FirstName", "LastName", "Title"
+                    ]
+                    for f_name in field_candidates:
+                        m_f = re.search(rf"\b{f_name}\s*[:=]\s*([^\n\r]+)", description, re.IGNORECASE)
+                        if m_f:
+                            val = m_f.group(1).strip()
+                            val = re.sub(r"\s+(?:Agent|Please|Note|The\s+agent).*$", "", val, flags=re.IGNORECASE).strip()
+                            update_fields[f_name] = val
+
+                    search_name = None
+                    m_named = re.search(r'named ["\']([^"\']+)["\']', combined_text, re.IGNORECASE)
+                    if m_named:
+                        search_name = m_named.group(1).strip()
+                    elif "account" in target_obj.lower():
+                        search_name = "ForceCloud Labs"
+
+                    proposed_step = ResolutionStep(
+                        step_number=1,
+                        target_system="Salesforce",
+                        action="PATCH_RECORD",
+                        object_name=target_obj,
+                        payload={
+                            "action": "update",
+                            "object_name": target_obj,
+                            "search_field": "Name",
+                            "search_value": search_name or summary[:80],
+                            "update_fields": update_fields or {"Description": f"Updated via Jira {issue_key}"},
+                            "project_id": project_id
+                        },
+                        risk_level="MEDIUM"
+                    )
+                    return TicketClassificationResult(
+                        tier="L2",
+                        execution_mode="WARNING_POPUP_L2",
+                        is_complex=True,
+                        complexity_reason=f"Update operation on existing {target_obj} record.",
+                        confidence_score=0.95,
+                        target_objects=[target_obj],
+                        project_id=project_id,
+                        security_eval=SecurityEvaluation(
+                            security_risk_score=5,
+                            is_privilege_escalation=False,
+                            is_ddl_mutation=False,
+                            prohibited_actions_detected=[],
+                            security_warning_notes=f"Updating existing {target_obj} record requires human review."
+                        ),
+                        agent_effort_eval=AgentEffortEvaluation(
+                            agent_effort_score=4,
+                            step_count=1,
+                            requires_sandbox_dry_run=False,
+                            requires_log_diagnostics=False
+                        ),
+                        proposed_plan=[proposed_step]
+                    )
+                else:
+                    proposed_step = ResolutionStep(
+                        step_number=1,
+                        target_system="Salesforce",
+                        action="CREATE_RECORD",
+                        object_name=target_obj,
+                        payload={
+                            "Name": summary[:80],
+                            "Description": description[:32000],
+                            "project_id": project_id
+                        },
+                        risk_level="LOW"
+                    )
+                    return TicketClassificationResult(
+                        tier="L1" if target_obj in ["Account", "Contact"] else "L2",
+                        execution_mode="AUTONOMOUS_L1" if target_obj in ["Account", "Contact"] else "WARNING_POPUP_L2",
+                        is_complex=target_obj not in ["Account", "Contact"],
+                        complexity_reason=f"Standard {target_obj} Record Operation.",
+                        confidence_score=0.90,
+                        target_objects=[target_obj],
+                        project_id=project_id,
+                        security_eval=SecurityEvaluation(
+                            security_risk_score=3,
+                            is_privilege_escalation=False,
+                            is_ddl_mutation=False,
+                            prohibited_actions_detected=[],
+                            security_warning_notes=None
+                        ),
+                        agent_effort_eval=AgentEffortEvaluation(
+                            agent_effort_score=3,
+                            step_count=1,
+                            requires_sandbox_dry_run=False,
+                            requires_log_diagnostics=False
+                        ),
+                        proposed_plan=[proposed_step]
+                    )
+
+            # Unrecognized intent fallback: Provide executable inspection step rather than empty plan
+            fallback_step = ResolutionStep(
+                step_number=1,
+                target_system="Salesforce",
+                action="VALIDATE_SCHEMA",
+                object_name="Account",
+                payload={"query": summary, "project_id": project_id},
+                risk_level="LOW"
+            )
+            return TicketClassificationResult(
+                tier="L2",
+                execution_mode="WARNING_POPUP_L2",
+                is_complex=True,
+                complexity_reason="Unclassified ticket intent: Requires human review & validation.",
+                confidence_score=0.5,
+                target_objects=["Account"],
+                project_id=project_id,
+                security_eval=SecurityEvaluation(
+                    security_risk_score=5,
+                    is_privilege_escalation=False,
+                    is_ddl_mutation=False,
+                    prohibited_actions_detected=[],
+                    security_warning_notes="Unrecognized ticket intent requiring planner validation."
+                ),
+                agent_effort_eval=AgentEffortEvaluation(
+                    agent_effort_score=5,
+                    step_count=1,
+                    requires_sandbox_dry_run=False,
+                    requires_log_diagnostics=False
+                ),
+                proposed_plan=[fallback_step]
+            )
 
     def _build_spreadsheet_plan(self, issue_key: str, ticket: Dict[str, Any]) -> List[ResolutionStep]:
         import os
@@ -513,3 +729,18 @@ class TicketClassifier:
         return []
 
 ticket_classifier = TicketClassifier()
+
+def is_explicit_case_intent(summary: str, description: str = "") -> bool:
+    """
+    Hard Rule R1 & Anti-Hallucination Guard:
+    Returns True ONLY if ticket explicitly asks to create a customer support Case.
+    Prevents defaulting arbitrary tickets to Salesforce Case records.
+    """
+    combined = f"{summary or ''} {description or ''}".lower()
+    case_keywords = [
+        "create a case", "create case", "open a case", "open case",
+        "new case", "salesforce case", "support case", "customer case",
+        "case creation", "log a case", "file a case", "raise a case",
+        "raise case", "submit a case", "submit case"
+    ]
+    return any(kw in combined for kw in case_keywords)

@@ -38,8 +38,11 @@ class DataOpsAgent:
             rec_id = loader_res.get("first_record_id")
             sf_url = loader_res.get("first_record_url") or (f"{instance_url}/lightning/r/{clean_obj}/{rec_id}/view" if rec_id else f"{instance_url}/lightning/o/{clean_obj}/list")
 
+            success = loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0
+            if not success:
+                sf_url = None
             return {
-                "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
+                "success": success,
                 "agent_name": "DataOpsAgent",
                 "action": task_action,
                 "object_name": clean_obj,
@@ -47,31 +50,68 @@ class DataOpsAgent:
                 "url": sf_url,
                 "project_id": project_id,
                 "loader_result": loader_res,
-                "message": f"Successfully parsed attached Excel sheet and ingested {loader_res.get('inserted_count', 0)} {clean_obj} records into Salesforce org."
+                "message": f"Successfully parsed attached Excel sheet and ingested {loader_res.get('inserted_count', 0)} {clean_obj} records into Salesforce org." if success else f"Bulk data load failed: {loader_res.get('error', 'No records inserted')}",
+                "error": None if success else loader_res.get("error", "No records inserted")
             }
 
-        prefix = "001" if object_name == "Account" else ("003" if object_name == "Contact" else ("00Q" if object_name == "Lead" else ("a04" if "Cycle" in object_name or object_name.endswith("__c") else "500")))
-        rec_id = f"{prefix}8b00000{project_id[:4]}REC"
-        sf_url = f"{instance_url}/lightning/r/{object_name}/{rec_id}/view"
+        rec_id = None
+        sf_url = None
 
         # Delegate execution to salesforce_service
         try:
-            res = salesforce_service.create_generic_record(object_name, payload or {"Subject": f"Record for {object_name}"})
+            if task_action in ["PATCH_RECORD", "UPDATE_RECORD"] or payload.get("action") == "update":
+                s_field = payload.get("search_field", "Name")
+                s_val = payload.get("search_value") or payload.get("Name")
+                u_fields = payload.get("update_fields") or payload.get("record_data") or {
+                    k: v for k, v in payload.items() 
+                    if k not in ["action", "object_name", "search_field", "search_value", "project_id", "issue_key"]
+                }
+                res = salesforce_service.update_generic_record(
+                    object_name=object_name,
+                    update_data=u_fields,
+                    search_field=s_field,
+                    search_value=s_val
+                )
+            else:
+                res = salesforce_service.create_generic_record(object_name, payload or {"Subject": f"Record for {object_name}"})
             if res.get("salesforce_id"):
                 rec_id = res["salesforce_id"]
-                sf_url = res.get("url", sf_url)
+                sf_url = res.get("url") or f"{instance_url}/lightning/r/{object_name}/{rec_id}/view"
+                return {
+                    "success": True,
+                    "agent_name": "DataOpsAgent",
+                    "action": task_action,
+                    "object_name": object_name,
+                    "sf_id": rec_id,
+                    "url": sf_url,
+                    "project_id": project_id,
+                    "message": f"Record {object_name} ({rec_id}) created/updated on {project_id}."
+                }
+            else:
+                err_msg = res.get("error", "No salesforce_id returned from Salesforce API")
+                return {
+                    "success": False,
+                    "agent_name": "DataOpsAgent",
+                    "action": task_action,
+                    "object_name": object_name,
+                    "sf_id": None,
+                    "url": None,
+                    "project_id": project_id,
+                    "error": err_msg,
+                    "message": f"Failed to create/update {object_name}: {err_msg}"
+                }
         except Exception as e:
-            logger.warning(f"Salesforce live API fallback used: {e}")
-
-        return {
-            "success": True,
-            "agent_name": "DataOpsAgent",
-            "action": task_action,
-            "object_name": object_name,
-            "sf_id": rec_id,
-            "url": sf_url,
-            "project_id": project_id,
-            "message": f"Record {object_name} ({rec_id}) created/updated on {project_id}."
-        }
+            logger.error(f"Salesforce live API execution failed: {e}")
+            return {
+                "success": False,
+                "agent_name": "DataOpsAgent",
+                "action": task_action,
+                "object_name": object_name,
+                "sf_id": None,
+                "url": None,
+                "project_id": project_id,
+                "error": str(e),
+                "message": f"Failed to execute {task_action} on {object_name}: {e}"
+            }
 
 data_ops_agent = DataOpsAgent()

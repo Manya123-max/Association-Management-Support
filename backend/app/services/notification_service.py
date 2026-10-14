@@ -120,6 +120,7 @@ class NotificationService:
 
     def get_notifications(self, limit: int = 50, unread_only: bool = False) -> List[Dict[str, Any]]:
         """Returns notifications ordered newest first."""
+        _load_from_disk()
         items = _notifications
         if unread_only:
             items = [n for n in items if n.get("unread")]
@@ -147,6 +148,7 @@ class NotificationService:
 
     def get_unread_count(self) -> int:
         """Returns the number of unread notifications."""
+        _load_from_disk()
         return sum(1 for n in _notifications if n.get("unread"))
 
     def resolve_ticket_notifications(self, ticket_id: str) -> None:
@@ -174,6 +176,7 @@ class NotificationService:
         clean_id = (ticket_id or "").strip().upper()
         if not clean_id:
             return
+        _load_from_disk()
         initial_len = len(_notifications)
         _notifications = [
             n for n in _notifications 

@@ -69,6 +69,7 @@ def _load_from_disk():
                     _runs = cleaned_runs
                     logger.info(f"Loaded {len(_runs)} authoritative agent runs from {target_file}")
                     
+                    _pending_plans = {}
                     # Reconstruct pending plans from persisted runs
                     for r in _runs:
                         if r.get("status") in ["awaiting_approval", "PENDING_APPROVAL"] and r.get("ticket_id"):
@@ -306,13 +307,10 @@ def get_run(run_id: str) -> Optional[Dict[str, Any]]:
 
 
 def get_run_by_ticket(ticket_id: str) -> Optional[Dict[str, Any]]:
-    for r in _runs:
-        if r.get("ticket_id", "").upper() == ticket_id.upper():
-            return r
-    # Refresh from disk in case it was written by worker or external script
+    clean_ticket = (ticket_id or "").upper().strip()
     _load_from_disk()
     for r in _runs:
-        if r.get("ticket_id", "").upper() == ticket_id.upper():
+        if (r.get("ticket_id") or "").upper().strip() == clean_ticket:
             return r
     return None
 
@@ -359,49 +357,17 @@ def fallback_run(
 
 
 def clear_run_for_ticket(ticket_id: str):
-    """Resets historical run data for a reset Jira ticket."""
+    """Resets historical run data and pending plans for a reset Jira ticket."""
     global _runs, _pending_plans
     clean_ticket = (ticket_id or "").strip().upper()
     if not clean_ticket:
         return
+    _load_from_disk()
     _pending_plans.pop(clean_ticket, None)
-    now = time.time()
-    found = False
-    for r in _runs:
-        if (r.get("ticket_id") or "").strip().upper() == clean_ticket:
-            found = True
-            r["status"] = "pending"
-            r["current_step"] = 0
-            r["finished_at"] = None
-            r["error"] = None
-            r["salesforce_id"] = None
-            r["salesforce_url"] = None
-            r["tool_used"] = None
-            for idx, s in enumerate(r.get("steps", [])):
-                s["status"] = "running" if idx == 0 else "pending"
-                s["detail"] = None
-            break
-    if not found:
-        run_id = uuid.uuid4().hex[:8].upper()
-        _runs.insert(0, {
-            "run_id": run_id,
-            "ticket_id": clean_ticket,
-            "status": "pending",
-            "current_step": 0,
-            "started_at": now,
-            "summary": f"Ticket {clean_ticket} reset to In Progress",
-            "steps": [
-                {"step_index": 0, "step_name": "COLLECT_TICKET", "status": "running", "detail": "Waiting to execute agent"},
-                {"step_index": 1, "step_name": "UNDERSTAND_CONTEXT", "status": "pending", "detail": None},
-                {"step_index": 2, "step_name": "AI_REASONING", "status": "pending", "detail": None},
-                {"step_index": 3, "step_name": "MAKE_PLAN", "status": "pending", "detail": None},
-                {"step_index": 4, "step_name": "CONNECT_SALESFORCE", "status": "pending", "detail": None},
-                {"step_index": 5, "step_name": "PERFORM_SOLUTION", "status": "pending", "detail": None},
-                {"step_index": 6, "step_name": "VERIFY_SOLUTION", "status": "pending", "detail": None},
-                {"step_index": 7, "step_name": "OUTPUT_RESULT", "status": "pending", "detail": None}
-            ]
-        })
+    _pending_plans.pop(f"plan_{clean_ticket}", None)
+    _runs = [r for r in _runs if (r.get("ticket_id") or "").strip().upper() != clean_ticket]
     _save_to_disk()
+    logger.info(f"[AgentRunStore] Completely cleared runs and plans for ticket {clean_ticket}")
 
 def clear_all_runs():
     """Resets all agent run history from memory and disk."""
@@ -478,9 +444,19 @@ def _find(run_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def save_pending_plan(plan_id: str, plan_data: Dict[str, Any]) -> str:
+async def save_pending_plan(plan_id: str, plan_data: Optional[Dict[str, Any]]) -> str:
     """Saves a complex ticket resolution plan awaiting human approval."""
     global _runs, _pending_plans
+    if not plan_data:
+        clean_key = plan_id.replace("plan_", "").upper().strip()
+        _pending_plans.pop(clean_key, None)
+        _pending_plans.pop(plan_id, None)
+        for r in _runs:
+            if (r.get("ticket_id") or "").strip().upper() == clean_key:
+                r["pending_plan"] = None
+        _save_to_disk()
+        return ""
+
     issue_key = plan_data.get("issue_key", "").upper()
     now = time.time()
 
@@ -554,9 +530,40 @@ async def save_pending_plan(plan_id: str, plan_data: Dict[str, Any]) -> str:
     return plan_id
 
 
+async def set_plan_approved(issue_key: str, approver: str = "", plan_hash: str = ""):
+    """Marks a pending plan as APPROVED in agent run store."""
+    set_plan_approved_sync(issue_key, approver, plan_hash)
+
+
+def set_plan_approved_sync(issue_key: str, approver: str = "", plan_hash: str = ""):
+    """Synchronously marks a pending plan as APPROVED in agent run store."""
+    global _runs, _pending_plans
+    clean_key = issue_key.upper().strip()
+    if clean_key in _pending_plans:
+        _pending_plans[clean_key]["status"] = "APPROVED"
+        if approver:
+            _pending_plans[clean_key]["approver_email"] = approver
+        if plan_hash:
+            _pending_plans[clean_key]["plan_hash"] = plan_hash
+
+    for r in _runs:
+        if (r.get("ticket_id") or "").strip().upper() == clean_key:
+            r["status"] = "APPROVED"
+            r["tool_used"] = f"Approved by {approver or 'Manager'}"
+            if "pending_plan" in r and isinstance(r["pending_plan"], dict):
+                r["pending_plan"]["status"] = "APPROVED"
+                if approver:
+                    r["pending_plan"]["approver_email"] = approver
+                if plan_hash:
+                    r["pending_plan"]["plan_hash"] = plan_hash
+    _save_to_disk()
+    logger.info(f"[AgentRunStore] Marked plan for {clean_key} as APPROVED by {approver}")
+
+
 async def get_pending_plan(issue_key: str) -> Optional[Dict[str, Any]]:
     """Retrieves the pending resolution plan for a given issue key."""
-    clean_key = issue_key.upper()
+    clean_key = issue_key.upper().strip()
+    _load_from_disk()
     if clean_key in _pending_plans:
         return _pending_plans[clean_key]
 
@@ -565,7 +572,7 @@ async def get_pending_plan(issue_key: str) -> Optional[Dict[str, Any]]:
         if r.get("ticket_id", "").upper() == clean_key:
             if r.get("pending_plan"):
                 return r["pending_plan"]
-            if r.get("status") in ["PENDING_APPROVAL", "awaiting_approval"] or "proposed_plan" in r:
+            if r.get("status") in ["PENDING_APPROVAL", "awaiting_approval", "APPROVED", "APPROVED_EXECUTING"] or "proposed_plan" in r:
                 return {
                     "issue_key": clean_key,
                     "plan_id": r.get("plan_id") or r.get("run_id"),
@@ -577,6 +584,7 @@ async def get_pending_plan(issue_key: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+
 async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
     """Marks the plan as executed and updates run store with live Salesforce results."""
     global _runs, _pending_plans
@@ -585,6 +593,7 @@ async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
 
     if clean_key in _pending_plans:
         _pending_plans[clean_key]["status"] = "RESOLVED"
+        _pending_plans[clean_key]["requires_approval"] = False
         _pending_plans[clean_key]["execution_results"] = execution_results
 
     sf_id = (
@@ -599,6 +608,10 @@ async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
             r["status"] = "completed"
             r["tool_used"] = f"Approved & Executed: {execution_results.get('action', 'Plan Execution')}"
             r["salesforce_id"] = sf_id
+            if "pending_plan" in r and isinstance(r["pending_plan"], dict):
+                r["pending_plan"]["status"] = "RESOLVED"
+                r["pending_plan"]["requires_approval"] = False
+                r["pending_plan"]["execution_results"] = execution_results
             from app.services.salesforce_service import salesforce_service
             base_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
             r["salesforce_url"] = sf_url or (f"{base_url}/lightning/r/Case/{sf_id}/view" if sf_id else None)
@@ -626,6 +639,7 @@ async def mark_plan_rejected(issue_key: str, reason: str):
 
     if clean_key in _pending_plans:
         _pending_plans[clean_key]["status"] = "REJECTED"
+        _pending_plans[clean_key]["requires_approval"] = False
         _pending_plans[clean_key]["rejection_reason"] = reason
 
     for r in _runs:
@@ -633,6 +647,10 @@ async def mark_plan_rejected(issue_key: str, reason: str):
             r["status"] = "rejected"
             r["error"] = f"Plan Rejected: {reason}"
             r["finished_at"] = now
+            if "pending_plan" in r and isinstance(r["pending_plan"], dict):
+                r["pending_plan"]["status"] = "REJECTED"
+                r["pending_plan"]["requires_approval"] = False
+                r["pending_plan"]["rejection_reason"] = reason
             if r.get("started_at"):
                 r["duration_ms"] = int((now - r["started_at"]) * 1000)
             for s in r.get("steps", []):
@@ -671,9 +689,15 @@ class AgentRunStoreFacade:
         return await mark_plan_executed(issue_key, execution_results)
     async def mark_plan_rejected(self, issue_key: str, reason: str):
         return await mark_plan_rejected(issue_key, reason)
+    async def set_plan_approved(self, issue_key: str, approver: str = "", plan_hash: str = ""):
+        return await set_plan_approved(issue_key, approver, plan_hash)
+    def set_plan_approved_sync(self, issue_key: str, approver: str = "", plan_hash: str = ""):
+        return set_plan_approved_sync(issue_key, approver, plan_hash)
+
 
 def get_pending_plan_sync(issue_key: str) -> Optional[Dict[str, Any]]:
     clean_key = issue_key.upper().strip()
+    _load_from_disk()
     return _pending_plans.get(clean_key)
 
 agent_run_store = AgentRunStoreFacade()

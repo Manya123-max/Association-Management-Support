@@ -6,6 +6,7 @@ from app.core.auth import get_current_user, require_role
 from app.services.jira_service import jira_service
 from app.services.agent_run_store import agent_run_store
 from app.services.approval_store import approval_store
+from app.services.notification_service import notification_service
 from app.services.agents.agent_orchestrator import agent_orchestrator
 from app.services.relational_verifier import relational_verifier
 
@@ -141,6 +142,22 @@ async def get_ticket_resolution_plan(
     clean_key = issue_key.upper().strip()
     plan = approval_store.get_pending_plan(clean_key)
     if not plan:
+        persisted = await agent_run_store.get_pending_plan(clean_key)
+        if persisted:
+            status_p = str(persisted.get("status", "")).upper()
+            if status_p not in ["PENDING_APPROVAL", "AWAITING_APPROVAL"] or persisted.get("requires_approval") is False:
+                plan_copy = dict(persisted)
+                plan_copy["plan_exists"] = True
+                plan_copy["requires_approval"] = False
+                return plan_copy
+            if persisted.get("operations") or persisted.get("proposed_plan"):
+                try:
+                    approval_store.stage_pending_plan(clean_key, persisted)
+                    plan = approval_store.get_pending_plan(clean_key)
+                except Exception as e:
+                    logger.warning(f"Could not restore staged plan from agent_run_store for {clean_key}: {e}")
+
+    if not plan:
         return {
             "plan_exists": False,
             "status": "NO_PLAN",
@@ -161,32 +178,33 @@ async def approve_and_execute_plan(
 ):
     """
     Called when an authorized approver/admin approves a pending resolution plan.
-    
-    SECURITY CONTROLS:
-    - Reviewer identity derived from authenticated principal (`current_user`). No default strings.
-    - Plan MUST exist in `approval_store` with status `PENDING_APPROVAL`. Returns 404 if missing.
-    - Reviewer MUST NOT be the requester (prevents self-approval, returns 403).
-    - Client sends `plan_hash`; must equal stored plan hash (returns 409 on mismatch).
-    - Single-use approval: replay returns 409.
-    - Sets Jira status to 'Resolved' ONLY if execution succeeded AND verifier returned `verified=True`.
-    - Posts sanitized execution summary to Jira (no raw result JSON).
     """
     clean_key = issue_key.upper().strip()
     client_plan_hash = payload.get("plan_hash", "").strip()
-    if not client_plan_hash:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing mandatory 'plan_hash' parameter in approval request body."
-        )
 
     reviewer_id = current_user.get("id")
     reviewer_email = current_user.get("email")
 
     staged_plan = approval_store.get_pending_plan(clean_key)
     if not staged_plan:
+        persisted = await agent_run_store.get_pending_plan(clean_key)
+        if persisted and (persisted.get("operations") or persisted.get("proposed_plan")):
+            try:
+                approval_store.stage_pending_plan(clean_key, persisted)
+                staged_plan = approval_store.get_pending_plan(clean_key)
+            except Exception as e:
+                logger.warning(f"Could not restore plan from agent_run_store for {clean_key}: {e}")
+
+    if not staged_plan:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No staged pending plan found for ticket {clean_key}."
+        )
+
+    if not client_plan_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing mandatory 'plan_hash' parameter in approval request body."
         )
 
     # Record approval (validates hash & self-approval, sets status APPROVED_EXECUTING)
@@ -196,7 +214,11 @@ async def approve_and_execute_plan(
         reviewer_email=reviewer_email,
         client_plan_hash=client_plan_hash
     )
+    agent_run_store.set_plan_approved_sync(clean_key, reviewer_email, client_plan_hash)
     
+    from app.services.policy import set_execution_context
+    set_execution_context(actor="coordinator", approver=reviewer_email)
+
     # Execute approved plan through orchestrator
     exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
 
@@ -205,9 +227,6 @@ async def approve_and_execute_plan(
     is_verified = bool(exec_result.get("verified", False))
     if "readback" in exec_result:
         is_verified = bool(exec_result["readback"].get("verified", False))
-
-    from app.services.policy import set_execution_context
-    set_execution_context(actor="coordinator", approver=reviewer_email)
 
     # Update lifecycle state in approval_store
     approval_store.mark_execution_result(clean_key, verified=(is_success and is_verified), exec_result=exec_result)
@@ -258,7 +277,7 @@ async def approve_and_execute_plan(
             "issue_key": clean_key,
             "verified": False,
             "approver": reviewer_email,
-            "error": "Execution unverified. Escalated to Needs Human."
+            "error": f"Execution failed / unverified: {err_reason}"
         }
 
 
@@ -314,10 +333,27 @@ async def reset_ticket_status(
         ticket_obj = res.scalars().first()
         if ticket_obj:
             ticket_obj.status = "In Progress"
-            ticket_obj.updated_at = utc_now()
+            ticket_obj.status_category = "in_progress"
+            ticket_obj.salesforce_case_id = None
+            ticket_obj.salesforce_url = None
+            ticket_obj.jira_updated_at = utc_now()
+            ticket_obj.synced_at = utc_now()
             await session.commit()
 
     agent_run_store.clear_run_for_ticket(clean_key)
     approval_store.clear_ticket(clean_key)
+    notification_service.clear_ticket_notifications(clean_key)
+    jira_service.invalidate_cache(clean_key)
     jira_service.invalidate_cache()
+
+    try:
+        from app.api.v1.events import broadcast_event
+        broadcast_event("ticket_updated", {
+            "ticket_id": clean_key,
+            "issue_key": clean_key,
+            "status": "In Progress"
+        })
+    except Exception as e:
+        logger.warning(f"Could not broadcast reset event for {clean_key}: {e}")
+
     return {"status": "success", "issue_key": clean_key, "message": f"Ticket {clean_key} reset to In Progress"}

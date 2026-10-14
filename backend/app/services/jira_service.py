@@ -471,7 +471,19 @@ class JiraService:
                         "awaiting approval": ["waiting for customer", "in progress", "pending approval", "under review", "in review"],
                         "resolved": ["done", "closed", "complete", "completed"],
                         "done": ["resolved", "closed", "complete", "completed"],
-                        "in progress": ["waiting for customer", "investigating", "to do"],
+                        "in progress": [
+                            "in progress",
+                            "start progress",
+                            "reopen issue",
+                            "reopen",
+                            "reopened",
+                            "to do",
+                            "open",
+                            "investigating",
+                            "waiting for customer",
+                            "selected for development",
+                            "backlog"
+                        ],
                         "needs info": ["waiting for customer", "in progress", "backlog", "selected for development"],
                         "needs human": ["in progress", "backlog", "selected for development", "waiting for customer"]
                     }
@@ -515,6 +527,9 @@ class JiraService:
                 db_ticket = res.scalar_one_or_none()
                 if db_ticket:
                     db_ticket.status = new_status
+                    if new_status.lower() not in ["resolved", "done", "closed"]:
+                        db_ticket.salesforce_case_id = None
+                        db_ticket.salesforce_url = None
                     db_ticket.jira_updated_at = utc_now()
                     await session.commit()
                     logger.info(f"Synchronized local DB Ticket {clean_key} status to '{new_status}'")

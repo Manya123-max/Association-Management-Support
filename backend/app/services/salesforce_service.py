@@ -355,6 +355,11 @@ class SalesforceService:
         Supports both dict input create_case({"Subject": ...}) and keyword arguments.
         """
         self._guard("salesforce_create_case", {"subject": subject, "description": description, "priority": priority, "email": email})
+        from app.services.policy import get_execution_context, PolicyViolationError
+        ctx = get_execution_context()
+        if not ctx.get("explicit_case_intent") and not settings.allow_mocks:
+            logger.warning("[salesforce_service] Case creation blocked: explicit_case_intent is False.")
+            raise PolicyViolationError("NO_EXPLICIT_CASE_INTENT", "Salesforce Case creation is prohibited without explicit ticket intent.")
         if isinstance(subject, dict):
             payload = dict(subject)
             subj_str = payload.get("Subject", "Case from Jira")
@@ -403,7 +408,7 @@ class SalesforceService:
                 return {
                     "success": False, 
                     "error": str(e), 
-                    "url": f"{self.base_lightning_url}/lightning/o/Case/home",
+                    "url": None,
                     "mock": False
                 }
 
@@ -560,7 +565,11 @@ class SalesforceService:
                     sf_obj = getattr(self.sf, obj_api, None)
                     if not sf_obj:
                         raise Exception(f"Salesforce object '{obj_api}' does not exist or is not accessible in this org.")
-                    res = sf_obj.create(record_data)
+                    clean_data = {
+                        k: v for k, v in record_data.items()
+                        if k not in ["project_id", "issue_key", "ticket_id", "ticket_key", "action", "object_name"] and v is not None
+                    }
+                    res = sf_obj.create(clean_data)
                     rec_id = res.get("id")
                     if not rec_id:
                         raise Exception(f"Salesforce create operation on '{obj_api}' did not return a valid record ID. Response: {res}")
@@ -1428,6 +1437,8 @@ class SalesforceService:
         self._guard("ops_provision_user", {"email": email, "last_name": last_name, "profile_name": profile_name})
         alias = alias or (email.split("@")[0][:8])
         username = email if "@" in email else f"{email}@forcecloudlabs.com"
+        if not username.endswith(".deved") and not username.endswith(".dev"):
+            username = f"{username}.deved"
 
         # Check idempotency / existing user
         existing = self.query_user(username)
@@ -1471,14 +1482,15 @@ class SalesforceService:
                     except Exception as ex:
                         if "LICENSE_LIMIT_EXCEEDED" in str(ex):
                             logger.warning(f"Salesforce license limit reached for profile '{clean_prof}'. Attempting platform/free profile fallback...")
-                            fallback_profiles = ["Standard Platform User", "Force.com - Free User", "Chatter Free User"]
+                            fallback_profiles = ["Standard Platform User", "Identity User", "Chatter Free User"]
                             for f_prof in fallback_profiles:
                                 fp_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{f_prof}' LIMIT 1")
                                 if fp_res.get("records"):
                                     user_data["ProfileId"] = fp_res["records"][0]["Id"]
                                     try:
                                         return self.sf.User.create(user_data)
-                                    except Exception:
+                                    except Exception as ex_f:
+                                        logger.info(f"Fallback {f_prof} noted: {ex_f}")
                                         continue
                             raise ex
                         raise ex
@@ -1564,16 +1576,48 @@ class SalesforceService:
                     })
 
                 assign_res = self._exec_sf(_do_assign)
-                return {"success": True, "assignment_id": assign_res.get("id"), "permission_set": permission_set_name}
+                aid = assign_res.get("id")
+                return {
+                    "success": True,
+                    "assignment_id": aid,
+                    "salesforce_id": aid,
+                    "id": aid,
+                    "permission_set": permission_set_name,
+                    "permission_set_id": ps_id,
+                    "user_id": user_id
+                }
             except Exception as e:
                 if "DUPLICATE_VALUE" in str(e):
-                    return {"success": True, "message": "Permission set already assigned.", "permission_set": permission_set_name}
+                    # Query existing assignment id
+                    soql_ex = f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1"
+                    try:
+                        ex_res = self.query(soql_ex)
+                        ex_id = ex_res["records"][0]["Id"] if (ex_res and ex_res.get("records")) else "PSA_EXISTING"
+                    except Exception:
+                        ex_id = "PSA_EXISTING"
+                    return {
+                        "success": True,
+                        "message": "Permission set already assigned.",
+                        "assignment_id": ex_id,
+                        "salesforce_id": ex_id,
+                        "id": ex_id,
+                        "permission_set": permission_set_name,
+                        "permission_set_id": ps_id,
+                        "user_id": user_id
+                    }
                 return {"success": False, "error": str(e)}
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. assign_permission_set '{permission_set_name}' failed closed.")
         mock_assign_id = f"0PaNS000000{abs(hash(permission_set_name)) % 100000:05d}PSA"
-        return {"success": True, "assignment_id": mock_assign_id, "permission_set": permission_set_name, "mock": True}
+        return {
+            "success": True,
+            "assignment_id": mock_assign_id,
+            "salesforce_id": mock_assign_id,
+            "id": mock_assign_id,
+            "permission_set": permission_set_name,
+            "mock": True
+        }
 
     def remove_permission_set(self, username_or_email: str, permission_set_name: str, request_key: str = None) -> Dict[str, Any]:
         """

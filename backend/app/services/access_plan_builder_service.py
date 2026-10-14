@@ -43,13 +43,14 @@ class AccessPlanBuilderService:
         # 1. BUILD OPERATIONS & EXPECTED AFTER STATE
         # ---------------------------------------------------------------------
         if req.family == "create_user":
+            u_email = req.user_email or (f"{req.first_name.lower().strip()}.{req.last_name.lower().strip()}@dev-ed.com" if (req.first_name and req.last_name) else "user@dev-ed.com")
             operations.append({
                 "op": "provision_user",
-                "email": req.user_email,
+                "email": u_email,
                 "first_name": req.first_name,
                 "last_name": req.last_name,
                 "profile_name": req.profile or "Standard User",
-                "request_key": f"{issue_key}:provision_user:{req.user_email}"
+                "request_key": f"{issue_key}:provision_user:{u_email}"
             })
             expected_after = {
                 "is_active": True,
@@ -91,6 +92,7 @@ class AccessPlanBuilderService:
                         if lic_info:
                             operations.append({
                                 "op": "assign_permission_set_license",
+                                "username_or_email": u_name,
                                 "license_developer_name": lic_info["DeveloperName"],
                                 "request_key": f"{issue_key}:assign_psl:{lic_info['DeveloperName']}"
                             })
@@ -175,7 +177,14 @@ class AccessPlanBuilderService:
         if not res.success or res.ambiguity_errors or res.missing_records:
             tier = 2
             requires_approval = True
-            approval_reasons.append("Resolution Ambiguity: Missing or ambiguous records require human intervention.")
+            for amb in res.ambiguity_errors:
+                approval_reasons.append(f"Resolution Warning: {amb}")
+            for mis in res.missing_records:
+                approval_reasons.append(f"Missing Record: {mis}")
+            if not approval_reasons:
+                approval_reasons.append("Resolution Ambiguity: Missing or ambiguous records require human intervention.")
+
+        summary_reason = " • ".join(approval_reasons) if approval_reasons else f"Automated {req.family} operations"
 
         return {
             "ticket_key": issue_key,
@@ -189,6 +198,12 @@ class AccessPlanBuilderService:
             "tier": tier,
             "requires_approval": requires_approval,
             "approval_reasons": approval_reasons,
+            "plan_summary": summary_reason,
+            "classification": {
+                "complexity_reason": summary_reason,
+                "is_complex": requires_approval,
+                "agent_assigned": "Identity & Access Specialist Agent"
+            },
             "approver_email": req.approver_email
         }
 

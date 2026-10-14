@@ -52,6 +52,39 @@ class SalesforceMCPToolRegistry:
                 }
             },
             {
+                "name": "soql_query",
+                "description": "Executes a parameterized and escaped read-only SOQL query against Salesforce Org.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "SOQL SELECT query string, e.g. SELECT Id, Name, StageName, Amount FROM Opportunity LIMIT 20"
+                        }
+                    },
+                    "required": ["query"]
+                }
+            },
+            {
+                "name": "report_aggregate",
+                "description": "Runs an aggregate or summary report query over Salesforce data (e.g. active users, opportunities).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "report_type": {
+                            "type": "string",
+                            "enum": ["active_users", "opportunities", "cases", "custom"],
+                            "description": "Type of aggregate report to execute"
+                        },
+                        "custom_soql": {
+                            "type": "string",
+                            "description": "Optional custom SOQL aggregation query"
+                        }
+                    },
+                    "required": ["report_type"]
+                }
+            },
+            {
                 "name": "salesforce_create_record",
                 "description": "Creates a single record in any standard or custom Salesforce SObject with post-write verification gate.",
                 "parameters": {
@@ -67,6 +100,36 @@ class SalesforceMCPToolRegistry:
                         }
                     },
                     "required": ["object_name", "record_data"]
+                }
+            },
+            {
+                "name": "salesforce_update_record",
+                "description": "Updates an existing record in standard or custom Salesforce SObject with post-write verification gate.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "object_name": {
+                            "type": "string",
+                            "description": "Target SObject API Name (e.g. Account, Lead, Case)"
+                        },
+                        "record_data": {
+                            "type": "object",
+                            "description": "Dictionary of record field API names and updated values"
+                        },
+                        "search_field": {
+                            "type": "string",
+                            "description": "Field to search record by (e.g. Name, Id)"
+                        },
+                        "search_value": {
+                            "type": "string",
+                            "description": "Value to match for target record"
+                        },
+                        "record_id": {
+                            "type": "string",
+                            "description": "Optional exact Salesforce record ID"
+                        }
+                    },
+                    "required": ["object_name"]
                 }
             },
             {
@@ -151,14 +214,39 @@ class SalesforceMCPToolRegistry:
                 result = salesforce_service.get_object_schema(obj_name)
                 return {"success": True, "result": result}
 
-            elif tool_name == "salesforce_query_records":
-                soql = arguments.get("soql", "")
-                if not salesforce_service.sf or not salesforce_service._connected:
-                    salesforce_service.connect()
-                if salesforce_service.sf and salesforce_service._connected:
-                    res = salesforce_service.sf.query(soql)
-                    return {"success": True, "total_size": res.get("totalSize", 0), "records": res.get("records", [])}
-                return {"success": False, "error": "Salesforce not connected"}
+            elif tool_name in ["salesforce_query_records", "soql_query"]:
+                soql = arguments.get("query") or arguments.get("soql", "")
+                if not soql:
+                    return {"success": False, "error": "Missing SOQL query argument"}
+                clean_soql = soql.strip()
+                if not clean_soql.upper().startswith("SELECT"):
+                    return {"success": False, "error": "Only read-only SELECT queries are permitted in SOQL query tool."}
+                try:
+                    res = salesforce_service.query(clean_soql)
+                    records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                    return {"success": True, "total_size": len(records), "records": records, "query": clean_soql}
+                except Exception as q_err:
+                    return {"success": False, "error": str(q_err)}
+
+            elif tool_name == "report_aggregate":
+                rtype = arguments.get("report_type", "active_users")
+                if rtype == "active_users":
+                    q = "SELECT Id, Username, Name, Email, IsActive FROM User WHERE IsActive = true LIMIT 100"
+                elif rtype == "opportunities":
+                    q = "SELECT Id, Name, StageName, Amount, CloseDate FROM Opportunity LIMIT 100"
+                else:
+                    q = arguments.get("custom_soql") or "SELECT Id, Name FROM Account LIMIT 50"
+                try:
+                    res = salesforce_service.query(q)
+                    records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                    return {
+                        "success": True,
+                        "report_type": rtype,
+                        "count": len(records),
+                        "summary_data": records
+                    }
+                except Exception as r_err:
+                    return {"success": False, "error": str(r_err)}
 
             elif tool_name == "salesforce_create_record":
                 obj_name = arguments.get("object_name", "Case")
@@ -173,6 +261,21 @@ class SalesforceMCPToolRegistry:
                     }
 
                 result = salesforce_service.create_generic_record(obj_name, rec_data)
+                return {"success": result.get("success", False), "result": result}
+
+            elif tool_name == "salesforce_update_record":
+                obj_name = arguments.get("object_name", "Account")
+                rec_data = arguments.get("record_data") or arguments.get("update_fields") or {}
+                s_field = arguments.get("search_field", "Name")
+                s_val = arguments.get("search_value") or arguments.get("Name")
+                rec_id = arguments.get("record_id")
+                result = salesforce_service.update_generic_record(
+                    object_name=obj_name,
+                    update_data=rec_data,
+                    search_field=s_field,
+                    search_value=s_val,
+                    record_id=rec_id
+                )
                 return {"success": result.get("success", False), "result": result}
 
             elif tool_name == "salesforce_bulk_upsert_records":

@@ -61,8 +61,9 @@ export function NotificationCenterPage() {
         await apiService.markNotificationRead(notifId);
       }
       await fetchNotifications();
-      if (refreshTickets) await refreshTickets();
-      if (res?.sfdcUrl) {
+      if (res?.escalated || res?.status === 'needs_human') {
+        setApprovalError(null);
+      } else if (res?.sfdcUrl) {
         apiService.openInChrome(res.sfdcUrl);
       }
     } catch (err) {

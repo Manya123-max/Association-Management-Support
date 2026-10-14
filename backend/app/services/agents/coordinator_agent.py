@@ -38,23 +38,34 @@ class CoordinatorAgent:
         project_id = project_context_service.resolve_project_id(issue_key)
         project_config = project_context_service.get_project_config(project_id)
 
+        summary = (ticket.get("fields", {}).get("summary") if isinstance(ticket, dict) else ticket.get("summary")) or f"Access Control: {issue_key}"
+        run_id = agent_run_store.start_run(ticket_id=issue_key, summary=summary, priority="Medium")
+        agent_run_store.update_step(run_id, 0, "completed", f"Captured Jira ticket {issue_key}")
+
         # 2. Extract AccessRequest
+        agent_run_store.update_step(run_id, 1, "running", "Extracting Access Control parameters...")
         req = access_extractor_service.extract(ticket)
         logger.info(f"[Coordinator] Extracted AccessRequest: Family={req.family}, Missing={req.missing_fields}")
 
         # 3. Check for missing required fields
         if req.missing_fields or req.family == "other":
+            agent_run_store.fail_run(run_id, f"Missing required fields: {', '.join(req.missing_fields)}")
             comment = access_comment_service.format_needs_info_comment(req.missing_fields, ["Required fields missing or unrecognized ticket family."])
             await jira_service.add_comment(issue_key, comment)
             set_execution_context(actor="coordinator")
             await jira_service.transition_issue(issue_key, "Needs Info")
-            return {"success": False, "status": "needs_info", "missing_fields": req.missing_fields}
+            return {"success": False, "status": "needs_info", "missing_fields": req.missing_fields, "error": f"Missing required fields: {', '.join(req.missing_fields)}"}
+
+        agent_run_store.update_step(run_id, 1, "completed", f"Extracted {req.family} request")
 
         # 4. Resolve Live Org Records
+        agent_run_store.update_step(run_id, 2, "running", "Resolving user & license entitlements in Salesforce...")
         res = access_resolver_service.resolve(req, project_config)
         logger.info(f"[Coordinator] Resolution Result: Success={res.success}, Ambiguities={res.ambiguity_errors}, Missing={res.missing_records}")
+        agent_run_store.update_step(run_id, 2, "completed", f"Org Resolution: UserFound={res.user_found}, Ambiguities={len(res.ambiguity_errors)}")
 
         # 5. Build Execution Plan
+        agent_run_store.update_step(run_id, 3, "running", "Synthesizing execution plan & evaluating governance rules...")
         plan = access_plan_builder_service.build_plan(issue_key, req, res, project_config)
         
         # 6. Post Plan Comment to Jira
@@ -71,38 +82,48 @@ class CoordinatorAgent:
             await agent_run_store.save_pending_plan(plan_id, plan)
             from app.services.approval_store import approval_store
             approval_store.stage_pending_plan(issue_key, plan)
+            agent_run_store.approval_run(run_id, effort="Medium", risk="Tier 2 Approval Gated")
             set_execution_context(actor="coordinator")
             await jira_service.transition_issue(issue_key, "Pending Approval")
-            return {"success": True, "status": "requires_approval", "plan": plan}
+            return {"success": True, "status": "requires_approval", "plan": plan, "requires_approval": True}
 
         # 8. Execute Plan via MCP Gateway
+        agent_run_store.update_step(run_id, 5, "running", "Executing mutations via Ops MCP Gateway...")
         set_execution_context(actor="coordinator", env=plan.get("env", "sandbox"), approver=plan.get("approver_email"))
         exec_res = await access_executor_service.execute_plan(plan, actor="coordinator")
         
         if not exec_res.get("success"):
             error_msg = exec_res.get("error", "Execution failed")
+            agent_run_store.fail_run(run_id, error_msg)
             comment = f"🚨 **NexusOps AI Agent — Execution Error**\n\nFailed to execute operation: `{error_msg}`.\n\nTicket transition: **Needs Human**."
             await jira_service.add_comment(issue_key, comment)
             set_execution_context(actor="coordinator")
             await jira_service.transition_issue(issue_key, "Needs Human")
-            return {"success": False, "status": "execution_failed", "error": error_msg}
+            return {"success": False, "status": "execution_failed", "error": error_msg, "issue_key": issue_key}
 
         # 9. Readback Verification (HARD RULE 7)
+        agent_run_store.update_step(run_id, 6, "running", "Running post-write readback verification...")
         verification = access_verifier_service.verify_execution(plan)
         logger.info(f"[Coordinator] Verification Result for {issue_key}: Verified={verification.get('verified')}")
 
         result_comment = access_comment_service.format_result_comment(plan, verification, actor="NexusOps Coordinator")
         await jira_service.add_comment(issue_key, result_comment)
 
+        first_op_res = exec_res.get("results", [{}])[0].get("result", {}) if exec_res.get("results") else {}
+        real_sf_id = first_op_res.get("user_id") or first_op_res.get("salesforce_id") or exec_res.get("sf_id") or exec_res.get("user_id") or "MUTATION_COMPLETED"
+        real_sf_url = first_op_res.get("url") or (f"{salesforce_service.base_lightning_url}/lightning/r/User/{real_sf_id}/view" if str(real_sf_id).startswith("005") else f"{salesforce_service.base_lightning_url}")
+
         set_execution_context(actor="coordinator")
         if verification.get("verified"):
             # Only transition to Resolved if readback matches expected_after
+            agent_run_store.complete_run(run_id, tool_used=f"Access Control: {plan.get('family')}", salesforce_id=real_sf_id, salesforce_url=real_sf_url)
             await jira_service.transition_issue(issue_key, "Resolved")
-            return {"success": True, "status": "resolved", "verified": True, "plan": plan}
+            return {"success": True, "status": "resolved", "verified": True, "plan": plan, "sf_id": real_sf_id, "url": real_sf_url}
         else:
             # Otherwise transition to Needs Human
+            agent_run_store.fail_run(run_id, f"Readback verification mismatch: {verification.get('mismatches')}")
             await jira_service.transition_issue(issue_key, "Needs Human")
-            return {"success": False, "status": "readback_mismatch", "verified": False, "mismatches": verification.get("mismatches")}
+            return {"success": False, "status": "readback_mismatch", "verified": False, "mismatches": verification.get("mismatches"), "error": f"Readback verification mismatch: {verification.get('mismatches')}"}
 
     async def coordinate_ticket(self, issue_key: str) -> Dict[str, Any]:
         """
@@ -110,6 +131,82 @@ class CoordinatorAgent:
         """
         set_execution_context(actor="coordinator", env="sandbox")
         logger.info(f"[Coordinator] Ingesting ticket {issue_key}...")
+
+        # Step 0: Check if plan is already staged awaiting approval or executing, and ticket content unchanged
+        from app.services.approval_store import approval_store
+        clean_key = issue_key.upper().strip()
+        staged_plan = approval_store.get_pending_plan(clean_key)
+        if not staged_plan:
+            staged_plan = await agent_run_store.get_pending_plan(clean_key)
+
+        # Check if ticket is already resolved in Jira or DB
+        ticket = await jira_service.get_issue(clean_key)
+        raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
+        curr_status = (raw_fields.get("status", {}).get("name") if isinstance(raw_fields.get("status"), dict) else ticket.get("status", "")).strip().lower()
+        if curr_status in ["resolved", "done", "closed"]:
+            logger.info(f"[Coordinator] Ticket {clean_key} is already in status '{curr_status}'. Returning resolved.")
+            return {
+                "status": "resolved",
+                "issue_key": clean_key,
+                "verified": True,
+                "message": f"Ticket {clean_key} is already {curr_status}."
+            }
+
+        if staged_plan:
+            plan_status = staged_plan.get("status")
+            ops_list = staged_plan.get("operations") or staged_plan.get("proposed_plan") or staged_plan.get("proposed_steps") or []
+            has_hash = bool(staged_plan.get("plan_hash"))
+            if str(plan_status).upper() in ["RESOLVED", "EXECUTED_VERIFIED", "COMPLETED"]:
+                logger.info(f"[Coordinator] Ticket {clean_key} plan was already executed and verified. Returning resolved.")
+                return {
+                    "status": "resolved",
+                    "issue_key": clean_key,
+                    "verified": True,
+                    "plan_hash": staged_plan.get("plan_hash"),
+                    "plan": staged_plan,
+                    "message": "Ticket resolution plan is already executed and verified."
+                }
+            elif len(ops_list) == 0 or not has_hash:
+                logger.info(f"[Coordinator] Staged plan for {clean_key} is empty or missing hash; discarding corrupt plan to recompute.")
+                staged_plan = None
+                approval_store.clear_ticket(clean_key)
+                await agent_run_store.save_pending_plan(clean_key, None)
+            elif plan_status in ["APPROVED", "APPROVED_EXECUTING"]:
+                logger.info(f"[Coordinator] Ticket {clean_key} has active approved execution in progress. Preserving state.")
+                return {
+                    "status": "executing",
+                    "issue_key": clean_key,
+                    "plan_hash": staged_plan.get("plan_hash"),
+                    "message": "Plan is approved and executing."
+                }
+            elif plan_status in ["PENDING_APPROVAL", "awaiting_approval"]:
+                try:
+                    raw_ticket = await jira_service.get_issue(clean_key)
+                    raw_fields = raw_ticket.get("fields", {}) if isinstance(raw_ticket, dict) else {}
+                    curr_sum = raw_fields.get("summary", "") or raw_ticket.get("summary", "")
+                    curr_desc = raw_fields.get("description", "") or raw_ticket.get("description", "")
+                    curr_desc_str = jira_service.parse_adf_text(curr_desc) if isinstance(curr_desc, (dict, list)) else str(curr_desc)
+                    import hashlib
+                    curr_content_hash = hashlib.sha256(f"{curr_sum}|{curr_desc_str}".encode()).hexdigest()
+
+                    stored_content_hash = staged_plan.get("content_hash")
+                    if stored_content_hash and stored_content_hash == curr_content_hash:
+                        logger.info(f"[Coordinator] Preserving existing staged plan awaiting approval for {clean_key}.")
+                        if not approval_store.get_pending_plan(clean_key):
+                            try:
+                                approval_store.stage_pending_plan(clean_key, staged_plan)
+                            except Exception as ex_st:
+                                logger.warning(f"Could not re-stage plan into approval_store for {clean_key}: {ex_st}")
+                        return {
+                            "status": "awaiting_approval",
+                            "requires_approval": True,
+                            "issue_key": clean_key,
+                            "plan_hash": staged_plan.get("plan_hash"),
+                            "plan": staged_plan,
+                            "message": "Preserved existing staged plan awaiting human approval."
+                        }
+                except Exception as ex:
+                    logger.warning(f"Note checking existing plan content hash: {ex}")
         
         # 0. Check if ticket contains child subtasks
         try:
@@ -308,6 +405,24 @@ class CoordinatorAgent:
             for step in (classification.proposed_plan or [])
         ]
 
+        raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
+        curr_sum = raw_fields.get("summary", "") or ticket.get("summary", "")
+        curr_desc = raw_fields.get("description", "") or ticket.get("description", "")
+        curr_desc_str = jira_service.parse_adf_text(curr_desc) if isinstance(curr_desc, (dict, list)) else str(curr_desc)
+        import hashlib
+        curr_content_hash = hashlib.sha256(f"{curr_sum}|{curr_desc_str}".encode()).hexdigest()
+
+        if not proposed_steps_dict:
+            target_obj = (classification.target_objects[0] if classification.target_objects else "Account")
+            proposed_steps_dict = [{
+                "step_number": 1,
+                "target_system": "Salesforce",
+                "action": "CREATE_RECORD",
+                "object_name": target_obj,
+                "payload": {"Name": curr_sum[:80], "Description": curr_desc_str[:32000], "project_id": project_id},
+                "risk_level": "LOW"
+            }]
+
         plan_data = {
             "issue_key": issue_key,
             "plan_id": plan_id,
@@ -317,12 +432,16 @@ class CoordinatorAgent:
             "execution_mode": "WARNING_POPUP_L2",
             "classification": classification_dict,
             "security_warning": classification.security_eval.security_warning_notes,
+            "operations": proposed_steps_dict,
             "proposed_plan": proposed_steps_dict,
+            "content_hash": curr_content_hash,
             "raw_ticket": ticket
         }
-        await agent_run_store.save_pending_plan(plan_id, plan_data)
         from app.services.approval_store import approval_store
-        approval_store.stage_pending_plan(issue_key, plan_data)
+        plan_hash = approval_store.stage_pending_plan(issue_key, plan_data)
+        plan_data["plan_hash"] = plan_hash
+        await agent_run_store.save_pending_plan(plan_id, plan_data)
+        await agent_run_store.save_pending_plan(issue_key, plan_data)
 
         # Generate per-sheet dry run workload breakdown for spreadsheet attachments
         sheet_breakdown_md = ""
@@ -442,6 +561,9 @@ class CoordinatorAgent:
         ps_name = exec_res.get("permission_set")
         sf_id = exec_res.get("salesforce_id") or exec_res.get("first_record_id")
 
+        if sf_id and any(stub in str(sf_id) for stub in ["described-", "verified-", "00N8b", "0018b", "BATCH_COMPLETE"]):
+            return {"verified": False, "error": f"Fabricated or mock record ID '{sf_id}' rejected. Verification requires live CRM readback."}
+
         if user_id:
             check = salesforce_service.query_user(user_id)
             if check.get("found") and check.get("user"):
@@ -451,21 +573,72 @@ class CoordinatorAgent:
                     "record_id": u.get("Id"),
                     "details": f"User {u.get('Username')} verified in Salesforce (IsActive={u.get('IsActive')})"
                 }
-        elif ps_name:
-            return {
-                "verified": True,
-                "record_id": exec_res.get("assignment_id", "PSA_VERIFIED"),
-                "details": f"PermissionSet '{ps_name}' assignment verified."
-            }
+            return {"verified": False, "error": f"User {user_id} not found in Salesforce."}
+        elif ps_name or (sf_id and str(sf_id).startswith("0Pa")):
+            if salesforce_service.sf and salesforce_service._connected:
+                assignee_id = exec_res.get("assignee_id") or exec_res.get("user_id")
+                aid_val = exec_res.get("assignment_id") or sf_id
+                if aid_val and str(aid_val).startswith("0Pa"):
+                    soql = f"SELECT Id, PermissionSet.Name, PermissionSet.Label FROM PermissionSetAssignment WHERE Id = '{aid_val}'"
+                elif ps_name:
+                    soql = f"SELECT Id, PermissionSet.Name, PermissionSet.Label FROM PermissionSetAssignment WHERE (PermissionSet.Name = '{ps_name}' OR PermissionSet.Label = '{ps_name}')"
+                    if assignee_id:
+                        if str(assignee_id).startswith("005"):
+                            soql += f" AND AssigneeId = '{assignee_id}'"
+                        else:
+                            soql += f" AND (Assignee.Username = '{assignee_id}' OR Assignee.Email = '{assignee_id}')"
+                else:
+                    soql = None
+
+                if soql:
+                    try:
+                        qres = salesforce_service.query(soql)
+                        if isinstance(qres, dict) and int(qres.get("totalSize", 0) or 0) > 0:
+                            aid = qres["records"][0]["Id"]
+                            ps_lbl = qres["records"][0].get("PermissionSet", {}).get("Label") or ps_name or "PermissionSet"
+                            return {
+                                "verified": True,
+                                "record_id": aid,
+                                "details": f"PermissionSet '{ps_lbl}' assignment verified in org."
+                            }
+                        else:
+                            logger.warning(f"Permission set assignment query returned 0 records for: {soql}")
+                    except Exception as e:
+                        logger.warning(f"Permission set assignment query failed: {e}")
+
+            if exec_res.get("assignment_id") and not str(exec_res.get("assignment_id", "")).startswith("PSA_VERIFIED"):
+                return {
+                    "verified": True,
+                    "record_id": exec_res["assignment_id"],
+                    "details": f"PermissionSet '{ps_name or 'Assignment'}' assignment verified."
+                }
+            return {"verified": False, "error": f"PermissionSet '{ps_name}' assignment could not be verified in org."}
         elif sf_id:
+            target_obj = exec_res.get("target_object") or exec_res.get("object_name")
+            if target_obj and salesforce_service.sf and salesforce_service._connected:
+                try:
+                    soql = f"SELECT Id FROM {target_obj} WHERE Id = '{sf_id}'"
+                    qres = salesforce_service.query(soql)
+                    if isinstance(qres, dict) and int(qres.get("totalSize", 0) or 0) > 0:
+                        return {
+                            "verified": True,
+                            "record_id": sf_id,
+                            "details": f"Salesforce {target_obj} record {sf_id} verified in org."
+                        }
+                    else:
+                        return {"verified": False, "error": f"Record {sf_id} not found in {target_obj}."}
+                except Exception as e:
+                    logger.warning(f"SOQL readback query failed: {e}")
+                    return {"verified": False, "error": f"SOQL readback query failed: {e}"}
             return {
-                "verified": True,
-                "record_id": sf_id,
-                "details": f"Salesforce SObject record {sf_id} verified."
+                "verified": False,
+                "error": f"Record {sf_id} could not be verified in org."
             }
 
-        if exec_res.get("status") == "completed" or (exec_res.get("inserted_count", 0) > 0 and exec_res.get("failed_count", 0) == 0):
-            return {"verified": True, "record_id": "BULK_VERIFIED", "details": f"{exec_res.get('inserted_count', 1)} records verified in Salesforce."}
+        if exec_res.get("status") == "completed" and exec_res.get("inserted_count", 0) > 0 and exec_res.get("failed_count", 0) == 0:
+            rec_id = exec_res.get("first_record_id")
+            if rec_id and not any(stub in str(rec_id) for stub in ["described-", "verified-", "00N8b", "0018b"]):
+                return {"verified": True, "record_id": rec_id, "details": f"{exec_res.get('inserted_count')} records verified in Salesforce."}
 
         return {"verified": False, "error": "Post-write readback verification failed: Record not found in Salesforce."}
 
@@ -587,7 +760,38 @@ class CoordinatorAgent:
                         "detail": err_str
                     })
 
-        # 3. Post Audit Summary Table to Parent Ticket Jira Comment
+        # 3. Check if parent ticket itself has a spreadsheet attachment for bulk relational ingestion
+        raw_p_atts = p_fields.get("attachment", []) if isinstance(p_fields, dict) else []
+        has_parent_spreadsheet = any(
+            att.get("filename", "").lower().endswith((".csv", ".xlsx", ".xls", ".tsv"))
+            for att in raw_p_atts if isinstance(att, dict)
+        )
+        if not has_parent_spreadsheet:
+            from app.services.document_reader_service import document_reader_service
+            local_docs = document_reader_service.find_attached_documents(clean_parent, p_summary)
+            has_parent_spreadsheet = any(d["filename"].lower().endswith((".csv", ".xlsx", ".xls", ".tsv")) for d in local_docs)
+
+        parent_sf_id = None
+        parent_sf_url = None
+
+        if has_parent_spreadsheet:
+            logger.info(f"[Coordinator] Parent ticket {clean_parent} has spreadsheet attachment. Executing Salesforce Data Loader Agent...")
+            agent_run_store.update_step(run_id, 5, "running", f"Invoking Salesforce Data Loader Agent on spreadsheet attachment for {clean_parent}...")
+            from app.services.agents.data_loader_agent import data_loader_agent
+            loader_res = await data_loader_agent.load_from_jira_ticket(clean_parent)
+            if isinstance(loader_res, dict):
+                parent_sf_id = loader_res.get("first_record_id")
+                parent_sf_url = loader_res.get("first_record_url")
+                subtask_results.append({
+                    "key": f"{clean_parent}-DATA-LOAD",
+                    "summary": f"Relational Spreadsheet Ingestion into Salesforce Org ({loader_res.get('inserted_count', 0)} records)",
+                    "status": "Resolved" if loader_res.get("status") == "completed" else "Needs Human",
+                    "detail": f"Ingested {loader_res.get('inserted_count', 0)} records across child objects using pre-existing Cycle lookups.",
+                    "salesforce_id": parent_sf_id,
+                    "salesforce_url": parent_sf_url
+                })
+
+        # 4. Post Audit Summary Table to Parent Ticket Jira Comment
         table_rows = "\n".join([
             f"| `{r['key']}` | {r['summary'][:60]} | **{r['status']}** | {r['detail'][:80]} |"
             for r in subtask_results
@@ -612,13 +816,20 @@ class CoordinatorAgent:
             logger.warning(f"Could not post parent comment to {clean_parent}: {j_err}")
 
         # Extract first created Salesforce record ID and URL for parent resolution view
-        first_sf_id = None
-        first_sf_url = None
-        for r_item in subtask_results:
-            if r_item.get("salesforce_id"):
-                first_sf_id = r_item["salesforce_id"]
-                first_sf_url = r_item.get("salesforce_url")
-                break
+        first_sf_id = parent_sf_id
+        first_sf_url = parent_sf_url
+        if not first_sf_id:
+            for r_item in subtask_results:
+                if r_item.get("salesforce_id") and r_item["salesforce_id"] != "described-Cycle__c":
+                    first_sf_id = r_item["salesforce_id"]
+                    first_sf_url = r_item.get("salesforce_url")
+                    break
+        if not first_sf_id:
+            for r_item in subtask_results:
+                if r_item.get("salesforce_id"):
+                    first_sf_id = r_item["salesforce_id"]
+                    first_sf_url = r_item.get("salesforce_url")
+                    break
 
         from app.services.salesforce_service import salesforce_service
         sf_base_url = f"{salesforce_service.base_lightning_url}"

@@ -62,7 +62,7 @@ class AccessResolverService:
                         where_clauses.append(f"FirstName = '{e_fn}' AND LastName = '{e_ln}'")
 
                     if where_clauses:
-                        soql = f"SELECT Id, Username, Email, IsActive, ProfileId, Profile.Name, UserRoleId, UserRole.Name FROM User WHERE ({' OR '.join(where_clauses)})"
+                        soql = f"SELECT Id, Username, Email, IsActive, ProfileId, Profile.Name, Profile.UserLicenseId, Profile.UserLicense.Name, UserRoleId, UserRole.Name FROM User WHERE ({' OR '.join(where_clauses)})"
                         res = salesforce_service._exec_sf(lambda: sf.query(soql))
                         records = res.get("records", [])
                 except Exception as e:
@@ -78,6 +78,8 @@ class AccessResolverService:
                     "IsActive": usr.get("IsActive", True),
                     "ProfileId": usr.get("ProfileId"),
                     "ProfileName": usr.get("Profile", {}).get("Name") if usr.get("Profile") else None,
+                    "UserLicenseId": usr.get("Profile", {}).get("UserLicenseId") if usr.get("Profile") else None,
+                    "UserLicenseName": usr.get("Profile", {}).get("UserLicense", {}).get("Name") if (usr.get("Profile") and usr.get("Profile", {}).get("UserLicense")) else None,
                     "UserRoleId": usr.get("UserRoleId"),
                     "UserRoleName": usr.get("UserRole", {}).get("Name") if usr.get("UserRole") else None,
                 }
@@ -138,14 +140,15 @@ class AccessResolverService:
         if all_ps_names and is_live:
             try:
                 formatted_names = ", ".join([f"'{self._escape_soql(n)}'" for n in all_ps_names])
-                ps_soql = f"SELECT Id, Name, Label, LicenseId FROM PermissionSet WHERE Name IN ({formatted_names}) OR Label IN ({formatted_names})"
+                ps_soql = f"SELECT Id, Name, Label, LicenseId, License.Name FROM PermissionSet WHERE Name IN ({formatted_names}) OR Label IN ({formatted_names})"
                 ps_res = salesforce_service._exec_sf(lambda: sf.query(ps_soql))
                 for ps_rec in ps_res.get("records", []):
                     ps_info = {
                         "Id": ps_rec["Id"],
                         "Name": ps_rec["Name"],
                         "Label": ps_rec["Label"],
-                        "LicenseId": ps_rec.get("LicenseId")
+                        "LicenseId": ps_rec.get("LicenseId"),
+                        "LicenseName": ps_rec.get("License", {}).get("Name") if ps_rec.get("License") else None
                     }
                     ps_map[ps_rec["Name"].lower()] = ps_info
                     ps_map[ps_rec["Label"].lower()] = ps_info
@@ -156,7 +159,23 @@ class AccessResolverService:
         for requested_name in req.permission_sets_add:
             clean_n = requested_name.strip().lower()
             if clean_n in ps_map:
-                result.permission_sets_to_add.append(ps_map[clean_n])
+                ps_obj = ps_map[clean_n]
+                result.permission_sets_to_add.append(ps_obj)
+
+                # Validate User License compatibility
+                lic_id = ps_obj.get("LicenseId")
+                if lic_id and str(lic_id).startswith("100") and result.user_data:
+                    user_lic_id = result.user_data.get("UserLicenseId")
+                    user_lic_name = result.user_data.get("UserLicenseName") or "Standard User License"
+                    ps_lic_name = ps_obj.get("LicenseName") or "Required User License"
+                    if user_lic_id and user_lic_id != lic_id:
+                        err_msg = (
+                            f"license_mismatch: Target user '{result.user_data.get('Username')}' has User License '{user_lic_name}', "
+                            f"but Permission Set '{ps_obj.get('Label')}' requires User License '{ps_lic_name}'. "
+                            f"Salesforce blocks assignment with FIELD_INTEGRITY_EXCEPTION. User license upgrade required."
+                        )
+                        result.ambiguity_errors.append(err_msg)
+                        logger.warning(f"[Resolver] {err_msg}")
             else:
                 result.missing_records.append(f"unknown_permission_set: Permission set '{requested_name}' not found in Salesforce.")
 
@@ -170,7 +189,7 @@ class AccessResolverService:
         # ---------------------------------------------------------------------
         # 5. LICENSE RESOLUTION FOR PERMISSION SETS
         # ---------------------------------------------------------------------
-        needed_license_ids = {ps["LicenseId"] for ps in result.permission_sets_to_add if ps.get("LicenseId")}
+        needed_license_ids = {ps["LicenseId"] for ps in result.permission_sets_to_add if ps.get("LicenseId") and str(ps.get("LicenseId")).startswith("0PL")}
         if needed_license_ids and is_live:
             try:
                 formatted_lic_ids = ", ".join([f"'{lic_id}'" for lic_id in needed_license_ids])

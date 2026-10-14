@@ -2,7 +2,6 @@ import re
 import logging
 from typing import Dict, Any, List
 from app.services.salesforce_service import salesforce_service
-from app.services.agents.data_loader_agent import data_loader_agent
 from app.services.policy import policy_engine, PolicyViolationError, PolicyApprovalRequiredError
 
 logger = logging.getLogger("ops_mcp")
@@ -107,6 +106,31 @@ class OpsMCPToolRegistry:
                 }
             },
             {
+                "name": "ops_hierarchical_bulk_load",
+                "description": "Performs relational topological multi-sheet bulk ingestion into Salesforce using hier_loader.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "issue_key": {"type": "string", "description": "Jira ticket ID with attachment e.g. DEEP-1"},
+                        "dry_run": {"type": "boolean", "default": False}
+                    },
+                    "required": ["issue_key"]
+                }
+            },
+            {
+                "name": "ops_update_user",
+                "description": "Updates fields on an existing Salesforce user safely (e.g. Profile, Role, Title, Department, Manager).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "username_or_email": {"type": "string", "description": "User username or email"},
+                        "fields_to_update": {"type": "object", "description": "Dict of User fields to update"},
+                        "request_key": {"type": "string", "description": "Jira issue key"}
+                    },
+                    "required": ["username_or_email", "fields_to_update"]
+                }
+            },
+            {
                 "name": "ops_remove_permission_set_license",
                 "description": "Removes a PermissionSetLicense from a User safely.",
                 "parameters": {
@@ -130,18 +154,36 @@ class OpsMCPToolRegistry:
             policy_engine.guard(tool_name, arguments)
 
             # 2. Input Validation & Dispatch
-            if tool_name == "ops_load_cycle_plan_excel":
+            if tool_name in ["ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load"]:
                 issue_key = arguments.get("issue_key", "")
                 if not validate_non_empty(issue_key):
                     return {"success": False, "error": "issue_key must be a non-empty string.", "code": "INVALID_INPUT"}
                 override_obj = arguments.get("target_object")
                 return await data_loader_agent.load_from_jira_ticket(issue_key=issue_key.upper().strip(), override_object=override_obj)
 
+            elif tool_name == "ops_update_user":
+                usr = arguments.get("username_or_email") or arguments.get("email")
+                fields_to_update = arguments.get("fields_to_update", {})
+                req_key = arguments.get("request_key")
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be non-empty.", "code": "INVALID_INPUT"}
+                res = salesforce_service.update_generic_record(
+                    object_name="User",
+                    update_data=fields_to_update,
+                    search_field="Username",
+                    search_value=usr
+                )
+                return {"success": res.get("success", False), "result": res}
+
             elif tool_name == "ops_provision_user":
                 email = arguments.get("email")
                 last_name = arguments.get("last_name")
                 profile = arguments.get("profile_name", "Standard User")
                 req_key = arguments.get("request_key")
+
+                if not email and last_name:
+                    first = arguments.get("first_name", "user")
+                    email = f"{str(first).lower().strip()}.{str(last_name).lower().strip()}@dev-ed.com"
 
                 if not validate_email(email):
                     return {"success": False, "error": f"Invalid email format: '{email}'.", "code": "INVALID_EMAIL"}

@@ -122,57 +122,27 @@ export function TicketsQueuePage() {
 
   return (
     <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200">
-      {/* Connection & Sync Status Banner */}
+      {/* Real-Time Stream & Multi-Project Sync Bar */}
       <div className={`flex items-center justify-between px-5 py-3 rounded-xl border shadow-xs transition-all ${
         !syncStatus.is_connected 
           ? 'bg-error-container/20 border-error/30 text-error' 
           : 'bg-surface-container-lowest border-outline-variant/20 text-on-surface'
       }`}>
-        <div className="flex items-center gap-3">
-          <span className="relative flex h-3 w-3 shrink-0">
-            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${syncStatus.is_connected ? 'bg-secondary' : 'bg-error'}`}></span>
-            <span className={`relative inline-flex rounded-full h-3 w-3 ${syncStatus.is_connected ? 'bg-secondary' : 'bg-error'}`}></span>
-          </span>
-          <div className="flex flex-col">
-            <div className="flex items-center gap-2">
-              <span className="font-title-sm text-title-sm font-bold">
-                {syncStatus.is_connected ? 'Jira Cloud Real-Time Sync' : 'Jira Connection Unreachable'}
-              </span>
-              <span className={`px-2 py-0.5 rounded-full font-mono text-[10px] font-extrabold uppercase ${
-                syncStatus.is_connected ? 'bg-secondary-fixed text-on-secondary-fixed' : 'bg-error text-white'
-              }`}>
-                {syncStatus.is_connected ? 'LIVE SQL & SSE' : 'OFFLINE / NO FALLBACK'}
-              </span>
-            </div>
-            <span className="font-label-xs text-label-xs text-on-surface-variant">
-              {syncStatus.is_connected 
-                ? `Discovered Projects: ${syncStatus.discovered_projects_count || 0} (${syncStatus.enabled_projects_count || 0} Enabled) | Last Synced: ${syncStatus.last_synced_at || 'Just now'}`
-                : `Error: ${syncStatus.active_error || 'Jira API unauthenticated'} | Last Synced: ${syncStatus.last_synced_at || 'Never'}`
-              }
-            </span>
-          </div>
-        </div>
-
-        <button
-          onClick={handleForceSyncJira}
-          disabled={isSyncing}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container text-on-surface font-label-sm text-label-sm font-semibold transition-all disabled:opacity-50"
-        >
-          <span className={`material-symbols-outlined text-sm ${isSyncing ? 'animate-spin' : ''}`}>sync</span>
-          <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
-        </button>
-      </div>
-
-      {/* Stream Ticker Bar */}
-      <div className="flex items-center justify-between bg-surface-container-lowest px-5 py-3 rounded-xl border border-outline-variant/20 shadow-xs">
         <div className="flex items-center gap-3 min-w-0">
           <span className="relative flex h-2.5 w-2.5 shrink-0">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-secondary opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-secondary"></span>
+            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${syncStatus.is_connected ? 'bg-secondary' : 'bg-error'}`}></span>
+            <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${syncStatus.is_connected ? 'bg-secondary' : 'bg-error'}`}></span>
           </span>
-          <span className="text-xs uppercase font-extrabold tracking-wider text-secondary">Live Stream</span>
-          <span className="text-outline-variant text-xs">/</span>
-          <span className="font-mono text-xs text-on-surface font-bold truncate">
+          <span className="text-xs uppercase font-extrabold tracking-wider text-secondary shrink-0">
+            Live Stream
+          </span>
+          <span className={`px-2 py-0.5 rounded-full font-mono text-[10px] font-extrabold uppercase shrink-0 ${
+            syncStatus.is_connected ? 'bg-secondary-fixed text-on-secondary-fixed' : 'bg-error text-white'
+          }`}>
+            {syncStatus.is_connected ? 'LIVE SQL & SSE' : 'OFFLINE'}
+          </span>
+          <span className="text-outline-variant text-xs shrink-0">/</span>
+          <span className="font-mono text-xs text-on-surface font-bold shrink-0">
             {latestTicket ? latestTicket.id : 'No Tickets'}
           </span>
 
@@ -180,11 +150,28 @@ export function TicketsQueuePage() {
             {latestTicket ? `${latestTicket.title} • AI Agent Active` : 'Fetching tickets...'}
           </span>
         </div>
+
         <div className="flex items-center gap-4 shrink-0">
-          <div className="flex items-center gap-1.5 text-xs text-on-surface-variant font-semibold">
+          <div 
+            className="flex items-center gap-1.5 text-xs text-on-surface-variant font-semibold"
+            title={syncStatus.is_connected 
+              ? `Discovered Projects: ${syncStatus.discovered_projects_count || 0} (${syncStatus.enabled_projects_count || 0} Enabled) | Last Synced: ${syncStatus.last_synced_at || 'Just now'}`
+              : `Error: ${syncStatus.active_error || 'Jira API unauthenticated'}`
+            }
+          >
             <span className="material-symbols-outlined text-sm text-secondary">bolt</span>
             <span>Multi-Project Tenant Sync</span>
           </div>
+
+          <button
+            onClick={handleForceSyncJira}
+            disabled={isSyncing}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container text-on-surface font-label-sm text-label-sm font-semibold transition-all disabled:opacity-50"
+            title={syncStatus.last_synced_at ? `Last Synced: ${syncStatus.last_synced_at}` : ''}
+          >
+            <span className={`material-symbols-outlined text-sm ${isSyncing ? 'animate-spin' : ''}`}>sync</span>
+            <span>{isSyncing ? 'Syncing Jira...' : 'Sync Jira Now'}</span>
+          </button>
         </div>
       </div>
 

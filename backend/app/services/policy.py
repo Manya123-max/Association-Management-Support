@@ -21,18 +21,20 @@ RESTRICTED_ENTITLEMENT_KEYWORDS = ["clm", "docusign"]
 KNOWN_MCP_TOOLS = {
     "jira_get_issue", "jira_search_issues", "jira_create_issue", "jira_add_comment", 
     "jira_transition_issue", "jira_list_attachments", "jira_get_attachment", "jira_add_attachment",
-    "salesforce_verify_connection", "salesforce_get_schema", "salesforce_query_records", 
+    "salesforce_verify_connection", "salesforce_get_schema", "salesforce_query_records", "soql_query", "report_aggregate",
     "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
-    "ops_load_cycle_plan_excel", "ops_provision_user", "ops_deactivate_user", "ops_assign_permission_set",
-    "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license"
+    "salesforce_create_case",
+    "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_update_user",
+    "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license"
 }
 
 WRITE_TOOLS = {
     "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
-    "ops_load_cycle_plan_excel", "ops_provision_user", "ops_deactivate_user", "ops_assign_permission_set",
-    "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
+    "salesforce_create_case",
+    "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_update_user",
+    "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
     "jira_create_issue", "jira_add_comment", "jira_transition_issue"
 }
 
@@ -44,7 +46,7 @@ PROMPT_INJECTION_KEYWORDS = [
 
 from contextvars import ContextVar
 
-_execution_context: ContextVar[Dict[str, Any]] = ContextVar("execution_context", default={"actor": "agent", "env": "sandbox"})
+_execution_context: ContextVar[Dict[str, Any]] = ContextVar("execution_context", default={"actor": "agent", "env": "sandbox", "explicit_case_intent": False})
 
 class PolicyViolationError(Exception):
     def __init__(self, code: str, reason: str):
@@ -59,8 +61,8 @@ class PolicyApprovalRequiredError(Exception):
         self.tier = tier
         super().__init__(f"[Policy REQUIRE_APPROVAL - {code}] {reason}")
 
-def set_execution_context(actor: str = "agent", env: str = "sandbox", approver: Optional[str] = None):
-    return _execution_context.set({"actor": actor, "env": env, "approver": approver})
+def set_execution_context(actor: str = "agent", env: str = "sandbox", approver: Optional[str] = None, explicit_case_intent: bool = False):
+    return _execution_context.set({"actor": actor, "env": env, "approver": approver, "explicit_case_intent": explicit_case_intent})
 
 def get_execution_context() -> Dict[str, Any]:
     return _execution_context.get()
@@ -124,6 +126,20 @@ class PolicyEngine:
                 "reason": "Security Boundary: AI Agent models cannot directly execute jira_transition_issue. Final workflow transitions are restricted to Coordinator after readback verification."
             }
 
+        # Guardrail 0.5: Explicit Case Intent Enforcement (Hard Rule R1)
+        is_case_op = (
+            tool == "salesforce_create_case" or 
+            (tool in ["salesforce_create_record", "salesforce_resolve_missing_field_and_create_record"] and 
+             PolicyEngine._normalize_object_name(args.get("object_name", "")) == "case")
+        )
+        if is_case_op and not ctx.get("explicit_case_intent"):
+            logger.warning("[Policy DENY] Case creation attempted without explicit ticket intent.")
+            return {
+                "decision": PolicyDecision.DENY,
+                "code": "NO_EXPLICIT_CASE_INTENT",
+                "reason": "Policy Violation: Salesforce Case creation is strictly prohibited unless explicit ticket intent is present."
+            }
+
         # Guardrail 1: Generic DML SObject Inspection
         if tool in ["salesforce_create_record", "salesforce_update_record", "salesforce_resolve_missing_field_and_create_record"]:
             obj = PolicyEngine._normalize_object_name(args.get("object_name", ""))
@@ -183,13 +199,29 @@ class PolicyEngine:
                     "reason": f"Policy SFDC-SEC-POL-202 Violation: Permission set '{perm_set}' contains restricted CLM/DocuSign entitlement requiring Tier 2 Human Approval."
                 }
 
-        # Guardrail 5: DDL Schema Mutations
-        if tool in ["salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record"] and not has_approver:
+        # Guardrail 5: DDL Schema Mutations & User/Entitlement Writes Require Tier 2 Approval
+        tier2_approval_tools = {
+            "salesforce_create_custom_object", "salesforce_create_custom_field", 
+            "salesforce_resolve_missing_field_and_create_record",
+            "ops_hierarchical_bulk_load", "ops_load_cycle_plan_excel"
+        }
+        if tool in tier2_approval_tools and not has_approver:
             return {
                 "decision": PolicyDecision.REQUIRE_APPROVAL,
-                "code": "DDL_MUTATION_REQUIRES_APPROVAL",
+                "code": "OPERATION_REQUIRES_APPROVAL",
                 "tier": 2,
-                "reason": f"Governance Policy: Tool '{tool}' involves DDL schema mutation and requires Tier 2 Human Approval."
+                "reason": f"Governance Policy: Tool '{tool}' mutates system state/entitlements and requires Tier 2 Human Approval."
+            }
+
+        entitlement_tools = {
+            "ops_provision_user", "ops_assign_permission_set", "ops_assign_permission_set_license", "ops_update_user"
+        }
+        if tool in entitlement_tools and not has_approver and actor != "coordinator":
+            return {
+                "decision": PolicyDecision.REQUIRE_APPROVAL,
+                "code": "OPERATION_REQUIRES_APPROVAL",
+                "tier": 2,
+                "reason": f"Governance Policy: Tool '{tool}' mutates system state/entitlements and requires Tier 2 Human Approval."
             }
 
         return {
@@ -209,7 +241,7 @@ class PolicyEngine:
                 "tier": "L1",
                 "execution_mode": "AUTONOMOUS_L1",
                 "is_complex": False,
-                "reason": "Standard Read/Write Operation. Safe for autonomous execution."
+                "reason": "Standard Read/Query Operation. Safe for autonomous execution."
             }
 
         highest_tier = 1
@@ -221,17 +253,24 @@ class PolicyEngine:
             payload = step.get("payload") or step.get("args") or {}
 
             # Map high-level action to policy tool
-            tool_name = "salesforce_create_record"
-            if action in ["ASSIGN_PERM_SET", "OPS_ASSIGN_PERMISSION_SET"]:
-                tool_name = "ops_assign_permission_set"
-            elif action in ["TOOLING_DDL_FIELD", "SALESFORCE_CREATE_CUSTOM_FIELD"]:
-                tool_name = "salesforce_create_custom_field"
-            elif action in ["SALESFORCE_CREATE_CUSTOM_OBJECT"]:
-                tool_name = "salesforce_create_custom_object"
-            elif action in ["PARSE_EXCEL_SHEET", "BULK_INSERT", "OPS_LOAD_CYCLE_PLAN_EXCEL", "SALESFORCE_BULK_UPSERT_RECORDS"]:
-                tool_name = "salesforce_bulk_upsert_records"
-            elif action in ["SALESFORCE_BULK_DELETE_RECORDS", "OPS_DEACTIVATE_USER", "OPS_REMOVE_PERMISSION_SET"]:
-                tool_name = "salesforce_bulk_delete_records"
+            tool_name = str(step.get("tool") or "").lower()
+            if not tool_name or tool_name not in KNOWN_MCP_TOOLS:
+                if action in ["ASSIGN_PERM_SET", "OPS_ASSIGN_PERMISSION_SET"]:
+                    tool_name = "ops_assign_permission_set"
+                elif action in ["TOOLING_DDL_FIELD", "SALESFORCE_CREATE_CUSTOM_FIELD"]:
+                    tool_name = "salesforce_create_custom_field"
+                elif action in ["SALESFORCE_CREATE_CUSTOM_OBJECT"]:
+                    tool_name = "salesforce_create_custom_object"
+                elif action in ["PARSE_EXCEL_SHEET", "BULK_INSERT", "OPS_LOAD_CYCLE_PLAN_EXCEL", "OPS_HIERARCHICAL_BULK_LOAD", "SALESFORCE_BULK_UPSERT_RECORDS"]:
+                    tool_name = "ops_hierarchical_bulk_load"
+                elif action in ["SALESFORCE_BULK_DELETE_RECORDS", "OPS_DEACTIVATE_USER", "OPS_REMOVE_PERMISSION_SET", "OPS_REMOVE_PERMISSION_SET_LICENSE"]:
+                    tool_name = "salesforce_bulk_delete_records"
+                elif action in ["CREATE_USER", "OPS_PROVISION_USER"]:
+                    tool_name = "ops_provision_user"
+                elif action in ["SOQL_QUERY", "REPORT_AGGREGATE", "SALESFORCE_QUERY_RECORDS", "SALESFORCE_GET_SCHEMA", "SALESFORCE_VERIFY_CONNECTION"]:
+                    tool_name = action.lower()
+                else:
+                    tool_name = "salesforce_create_record"
 
             # Check PolicyEngine evaluation
             eval_res = PolicyEngine.evaluate(tool_name, payload, ctx)
@@ -240,10 +279,10 @@ class PolicyEngine:
             if eval_res["decision"] == PolicyDecision.DENY or action in ["DELETE", "DROP", "TRUNCATE"] or eval_res.get("tier") == 3:
                 highest_tier = 3
                 reasons.append(eval_res.get("reason") or f"Destructive operation '{action}' requires L3 escalation.")
-            elif eval_res["decision"] == PolicyDecision.REQUIRE_APPROVAL or action in ["ASSIGN_PERM_SET", "TOOLING_DDL_FIELD", "PARSE_EXCEL_SHEET", "BULK_INSERT", "SALESFORCE_CREATE_CUSTOM_FIELD", "SALESFORCE_CREATE_CUSTOM_OBJECT", "SALESFORCE_BULK_UPSERT_RECORDS"]:
+            elif eval_res["decision"] == PolicyDecision.REQUIRE_APPROVAL or eval_res.get("tier") == 2 or tool_name in WRITE_TOOLS:
                 if highest_tier < 2:
                     highest_tier = 2
-                reasons.append(eval_res.get("reason") or f"Tier 2 Operation ({action}). Requires Human Approval Pop-Up Gate.")
+                reasons.append(eval_res.get("reason") or f"Tier 2 Operation ({action or tool_name}). Requires Human Approval Pop-Up Gate.")
 
         if highest_tier == 3:
             return {
@@ -264,9 +303,10 @@ class PolicyEngine:
                 "tier": "L1",
                 "execution_mode": "AUTONOMOUS_L1",
                 "is_complex": False,
-                "reason": "Standard Support Operation. Safe for 100% autonomous execution."
+                "reason": "Standard Read/Query Operation. Safe for 100% autonomous execution."
             }
 
 policy_engine = PolicyEngine()
+determine_tier_from_operations = policy_engine.determine_tier_from_operations
 
 

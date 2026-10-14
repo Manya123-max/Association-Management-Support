@@ -51,10 +51,12 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS Origins Middleware (Permits all localhost and client origins with credentials)
+# CORS Origins Middleware - Enforces whitelisted origins and development localhost ports
+cors_origins = settings.allowed_origins_list or ["http://localhost:3000", "http://localhost:3001", "http://localhost:5173"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"https?://.*",
+    allow_origins=cors_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$" if str(settings.environment).lower() == "development" else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

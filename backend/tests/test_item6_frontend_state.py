@@ -2,6 +2,10 @@ import os
 import re
 import pytest
 
+FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend"))
+if not os.path.exists(FRONTEND_DIR):
+    pytest.skip("Frontend source tree is not mounted in this container/environment", allow_module_level=True)
+
 def test_unreachable_design_pages_removed():
     pages_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "src", "pages"))
     brand_page = os.path.join(pages_dir, "BrandAssetsPage.jsx")

@@ -78,13 +78,20 @@ class SFDCDataSyncAgent:
 
         client = self._get_anthropic_client()
 
+        from app.services.policy import set_execution_context
+        is_explicit_case = any(kw in f"{summary} {description}".lower() for kw in ["create a case", "create case", "open a case", "open case", "new case", "salesforce case", "support case"])
+
         if not client:
             logger.info(f"[SFDC Sync Agent] Running simulated sync for {issue_key}")
-            sf_res = salesforce_service.create_case(
-                subject=summary,
-                description=description,
-                priority=priority if priority in ["High", "Medium", "Low"] else "Medium"
-            )
+            if is_explicit_case:
+                set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
+                sf_res = salesforce_service.create_case(
+                    subject=summary,
+                    description=description,
+                    priority=priority if priority in ["High", "Medium", "Low"] else "Medium"
+                )
+            else:
+                sf_res = {"success": True, "action": "triaged", "note": "No explicit Case creation intent; skipped Case creation."}
             return {
                 "agent": "SFDC Data Sync Agent",
                 "status": "completed",
@@ -106,12 +113,16 @@ class SFDCDataSyncAgent:
             for block in response.content:
                 if block.type == "tool_use" and block.name == "sync_jira_to_salesforce_case":
                     args = block.input
-                    sf_res = salesforce_service.create_case(
-                        subject=args.get("subject", summary),
-                        description=args.get("description", description),
-                        priority=args.get("priority", "Medium"),
-                        email=args.get("email")
-                    )
+                    if is_explicit_case:
+                        set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
+                        sf_res = salesforce_service.create_case(
+                            subject=args.get("subject", summary),
+                            description=args.get("description", description),
+                            priority=args.get("priority", "Medium"),
+                            email=args.get("email")
+                        )
+                    else:
+                        sf_res = {"success": True, "action": "triaged", "note": "No explicit Case creation intent; Case creation prevented."}
                     sync_results.append(sf_res)
 
             return {

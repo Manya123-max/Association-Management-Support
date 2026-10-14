@@ -23,6 +23,7 @@ class ApprovalStore:
 
     def __init__(self):
         self._pending_plans: Dict[str, Dict[str, Any]] = {}
+        self._resolved_plans: Dict[str, Dict[str, Any]] = {}
         self._approvals: Dict[str, Dict[str, Any]] = {}
         self._used_hashes: Set[tuple] = set()
 
@@ -69,6 +70,12 @@ class ApprovalStore:
             logger.warning(f"[ApprovalStore] Refusing to stage empty plan for {clean_key}")
             raise HTTPException(status_code=400, detail=f"Cannot stage plan for {clean_key}: Zero executable operations provided.")
 
+        status_input = str(plan_data.get("status", "")).upper()
+        if status_input in ["RESOLVED", "EXECUTED_VERIFIED", "COMPLETED", "REJECTED"] or plan_data.get("requires_approval") is False:
+            logger.info(f"[ApprovalStore] Plan for {clean_key} already {status_input}; recording in resolved plans without re-staging.")
+            self._resolved_plans[clean_key] = dict(plan_data)
+            return plan_data.get("plan_hash") or ""
+
         plan_hash = self.compute_plan_hash(clean_key, plan_data)
         raw_t = plan_data.get("raw_ticket", {})
         reporter_obj = raw_t.get("fields", {}).get("reporter", {}) if isinstance(raw_t.get("fields"), dict) else {}
@@ -101,19 +108,28 @@ class ApprovalStore:
 
         return plan_hash
 
-    def get_pending_plan(self, issue_key: str) -> Optional[Dict[str, Any]]:
+    def get_pending_plan(self, issue_key: str, include_resolved: bool = False) -> Optional[Dict[str, Any]]:
         clean_key = issue_key.upper().strip()
-        if clean_key not in self._pending_plans:
-            try:
-                from app.services.agent_run_store import agent_run_store
-                persisted = agent_run_store.get_pending_plan_sync(clean_key)
-                if persisted and isinstance(persisted, dict):
-                    ops = persisted.get("operations", [])
-                    proposed = persisted.get("proposed_plan") or persisted.get("proposed_steps") or []
-                    if ops or proposed:
-                        self.stage_pending_plan(clean_key, persisted)
-            except Exception as e:
-                logger.warning(f"Could not load fallback plan from agent_run_store for {clean_key}: {e}")
+        if clean_key in self._pending_plans:
+            return self._pending_plans[clean_key]
+        if include_resolved and clean_key in self._resolved_plans:
+            return self._resolved_plans[clean_key]
+        try:
+            from app.services.agent_run_store import agent_run_store
+            persisted = agent_run_store.get_pending_plan_sync(clean_key)
+            if persisted and isinstance(persisted, dict):
+                p_status = str(persisted.get("status", "")).upper()
+                if p_status in ["RESOLVED", "EXECUTED_VERIFIED", "COMPLETED", "REJECTED"] or persisted.get("requires_approval") is False:
+                    self._resolved_plans[clean_key] = persisted
+                    if include_resolved:
+                        return persisted
+                    return None
+                ops = persisted.get("operations", [])
+                proposed = persisted.get("proposed_plan") or persisted.get("proposed_steps") or []
+                if ops or proposed:
+                    self.stage_pending_plan(clean_key, persisted)
+        except Exception as e:
+            logger.warning(f"Could not load fallback plan from agent_run_store for {clean_key}: {e}")
         return self._pending_plans.get(clean_key)
 
     def record_approval(
@@ -209,10 +225,12 @@ class ApprovalStore:
 
         if verified:
             plan["status"] = "EXECUTED_VERIFIED"
+            plan["requires_approval"] = False
             if stored_hash:
                 self._used_hashes.add(scoped_key)
                 if scoped_key in self._approvals:
                     self._approvals[scoped_key]["used"] = True
+            self._resolved_plans[clean_key] = dict(plan)
             logger.info(f"[ApprovalStore] Plan for {clean_key} EXECUTED_VERIFIED. Hash burned.")
             del self._pending_plans[clean_key]
         else:
@@ -226,6 +244,7 @@ class ApprovalStore:
         if plan:
             plan["status"] = "REJECTED"
             plan["rejection_reason"] = reason
+            self._resolved_plans[clean_key] = dict(plan)
             logger.info(f"[ApprovalStore] Plan for {clean_key} REJECTED by {reviewer_id}.")
             del self._pending_plans[clean_key]
 
@@ -233,6 +252,7 @@ class ApprovalStore:
         clean_key = issue_key.upper().strip()
         if clean_key in self._pending_plans:
             del self._pending_plans[clean_key]
+        self._resolved_plans.pop(clean_key, None)
         self._used_hashes = {k for k in self._used_hashes if k[0] != clean_key}
         self._approvals = {k: v for k, v in self._approvals.items() if k[0] != clean_key}
         logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
