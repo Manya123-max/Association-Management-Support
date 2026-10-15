@@ -1563,12 +1563,13 @@ class SalesforceService:
         user_id = existing_user["user"]["Id"]
         if self.sf and self._connected:
             try:
-                def _do_assign():
-                    ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
-                    if not ps_res.get("records"):
-                        raise Exception(f"PermissionSet '{permission_set_name}' not found in Salesforce")
+                ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
+                if not ps_res.get("records"):
+                    raise Exception(f"PermissionSet '{permission_set_name}' not found in Salesforce")
 
-                    ps_id = ps_res["records"][0]["Id"]
+                ps_id = ps_res["records"][0]["Id"]
+
+                def _do_assign():
                     # Create PermissionSetAssignment
                     return self.sf.PermissionSetAssignment.create({
                         "AssigneeId": user_id,
@@ -1589,9 +1590,8 @@ class SalesforceService:
             except Exception as e:
                 if "DUPLICATE_VALUE" in str(e):
                     # Query existing assignment id
-                    soql_ex = f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1"
                     try:
-                        ex_res = self.query(soql_ex)
+                        ex_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1")
                         ex_id = ex_res["records"][0]["Id"] if (ex_res and ex_res.get("records")) else "PSA_EXISTING"
                     except Exception:
                         ex_id = "PSA_EXISTING"
@@ -1602,7 +1602,7 @@ class SalesforceService:
                         "salesforce_id": ex_id,
                         "id": ex_id,
                         "permission_set": permission_set_name,
-                        "permission_set_id": ps_id,
+                        "permission_set_id": locals().get("ps_id"),
                         "user_id": user_id
                     }
                 return {"success": False, "error": str(e)}
