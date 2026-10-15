@@ -122,7 +122,7 @@ class TicketClassifier:
         else:
             description = str(description_raw or "")
         
-        combined_text = f"{summary} {description}".strip()
+        combined_text = f"{summary}\n{description}".strip()
         text_lower = combined_text.lower()
 
         # Check for attachments (.csv, .xlsx)
@@ -564,11 +564,48 @@ class TicketClassifier:
                             update_fields[f_name] = val
 
                     search_name = None
-                    m_named = re.search(r'named ["\']([^"\']+)["\']', combined_text, re.IGNORECASE)
-                    if m_named:
-                        search_name = m_named.group(1).strip()
-                    elif "account" in target_obj.lower():
-                        search_name = "ForceCloud Labs"
+                    name_patterns = [
+                        r'named\s+["\']([^"\'\r\n]+)["\']',
+                        rf'{target_obj}\s+named\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                        r'\bnamed\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                        rf'\b{target_obj}\s*(?:Name)?\s*[:=]\s*["\']?([A-Za-z0-9 &._-]+?)["\']?(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                        rf'(?:update|edit|patch|modify)\s+(?:the\s+)?{target_obj}\s+["\']([^"\'\r\n]+)["\']',
+                        rf'(?:update|edit|patch|modify)\s+(?:the\s+)?{target_obj}\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)'
+                    ]
+                    bad_words = {"the", "an", "a", "record", "records", "object", "details", "fields", "information", "info", "data", "profile", "settings", "please", "update", "edit", "modify", "patch"}
+                    for pat in name_patterns:
+                        m_cand = re.search(pat, combined_text, re.IGNORECASE)
+                        if m_cand:
+                            cand_val = m_cand.group(1).strip()
+                            words = [w.lower() for w in cand_val.split()]
+                            if cand_val and len(words) <= 6 and not any(w in bad_words for w in words):
+                                search_name = cand_val
+                                break
+
+                    if not search_name:
+                        return TicketClassificationResult(
+                            tier="L3",
+                            execution_mode="HUMAN_ESCALATE_L3",
+                            is_complex=True,
+                            complexity_reason=f"Target {target_obj} record name could not be identified from ticket text. Escalated for human clarification.",
+                            confidence_score=0.4,
+                            target_objects=[target_obj],
+                            project_id=project_id,
+                            security_eval=SecurityEvaluation(
+                                security_risk_score=3,
+                                is_privilege_escalation=False,
+                                is_ddl_mutation=False,
+                                prohibited_actions_detected=[],
+                                security_warning_notes="Missing target record identifier."
+                            ),
+                            agent_effort_eval=AgentEffortEvaluation(
+                                agent_effort_score=3,
+                                step_count=1,
+                                requires_sandbox_dry_run=False,
+                                requires_log_diagnostics=False
+                            ),
+                            proposed_plan=[]
+                        )
 
                     proposed_step = ResolutionStep(
                         step_number=1,
@@ -579,7 +616,7 @@ class TicketClassifier:
                             "action": "update",
                             "object_name": target_obj,
                             "search_field": "Name",
-                            "search_value": search_name or summary[:80],
+                            "search_value": search_name,
                             "update_fields": update_fields or {"Description": f"Updated via Jira {issue_key}"},
                             "project_id": project_id
                         },

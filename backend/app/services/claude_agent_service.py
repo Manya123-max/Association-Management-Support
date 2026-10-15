@@ -747,10 +747,33 @@ class ClaudeAgentService:
                     if k_clean in ["BillingStreet", "BillingCity", "BillingState", "BillingPostalCode", "BillingCountry", "Phone", "Website", "Description", "Type", "Industry", "AnnualRevenue"]:
                         update_fields[k_clean] = v_clean
 
-            search_name = "ForceCloud Labs"
-            m_name = re.search(r'named ["\']([^"\']+)["\']', desc_text, re.IGNORECASE)
-            if m_name:
-                search_name = m_name.group(1).strip()
+            search_name = None
+            account_patterns = [
+                r'named\s+["\']([^"\'\r\n]+)["\']',
+                r'Account\s+named\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                r'\bnamed\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                r'\bAccount\s*(?:Name)?\s*[:=]\s*["\']?([A-Za-z0-9 &._-]+?)["\']?(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                r'(?:update|edit|patch|modify)\s+(?:the\s+)?Account\s+["\']([^"\'\r\n]+)["\']',
+                r'(?:update|edit|patch|modify)\s+(?:the\s+)?Account\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)'
+            ]
+            full_context = f"{summary}\n{desc_text}"
+            bad_words = {"the", "an", "a", "record", "records", "object", "details", "fields", "information", "info", "data", "profile", "settings", "please", "update", "edit", "modify", "patch"}
+            for pat in account_patterns:
+                m_cand = re.search(pat, full_context, re.IGNORECASE)
+                if m_cand:
+                    cand_val = m_cand.group(1).strip()
+                    words = [w.lower() for w in cand_val.split()]
+                    if cand_val and len(words) <= 6 and not any(w in bad_words for w in words):
+                        search_name = cand_val
+                        break
+
+            if not search_name:
+                logger.warning(f"Could not extract target Account record name for {issue_key}. Blocking execution.")
+                return {
+                    "status": "blocked",
+                    "run_id": run_id,
+                    "error": "Target Account record name could not be identified from ticket text. Human clarification required."
+                }
 
             if not update_fields:
                 update_fields = acc_data.get("record_data", {}) or {"Description": f"Updated via Jira {issue_key}"}

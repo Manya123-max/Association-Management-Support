@@ -655,13 +655,8 @@ class SalesforceService:
                                 target_id = like_recs[0].get("Id")
 
                     if not target_id:
-                        # Fallback query for first record of object if specific search yielded no match
-                        fallback_res = self.sf.query(f"SELECT Id FROM {obj_api} LIMIT 1")
-                        fb_recs = fallback_res.get("records", [])
-                        if fb_recs:
-                            target_id = fb_recs[0].get("Id")
-                        else:
-                            raise Exception(f"No existing record found in '{obj_api}' matching {search_field}='{search_value}'")
+                        search_desc = f"{search_field}='{search_value}'" if search_value else "provided identifier"
+                        raise Exception(f"No existing record found in '{obj_api}' matching {search_desc}. Fail-closed protection enforced.")
 
                     clean_update = {k: v for k, v in update_data.items() if v is not None}
                     sf_obj.update(target_id, clean_update)
