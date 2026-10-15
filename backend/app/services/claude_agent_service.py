@@ -672,11 +672,43 @@ class ClaudeAgentService:
                 "code": pol_res.get("code")
             }
         elif pol_res["decision"] == PolicyDecision.REQUIRE_APPROVAL:
+            clean_key = issue_key.upper().strip()
+            from app.services.approval_store import approval_store
+            import time, hashlib
+            sig = f"{summary}|{desc_text}".strip()
+            c_hash = hashlib.sha256(sig.encode("utf-8")).hexdigest()
+            ops_planned = [{
+                "tool": mcp_name,
+                "action": tool_used,
+                "step_number": 1,
+                "args": mcp_args,
+                "payload": mcp_args,
+                "target_system": "Salesforce",
+                "risk_level": "MEDIUM"
+            }]
+            plan_data = {
+                "issue_key": clean_key,
+                "operations": ops_planned,
+                "proposed_plan": ops_planned,
+                "proposed_steps": ops_planned,
+                "tier": "L2",
+                "requires_approval": True,
+                "status": "PENDING_APPROVAL",
+                "content_hash": c_hash,
+                "summary_notes": pol_res.get("reason", "Operation requires human review."),
+                "created_at": time.time()
+            }
+            plan_hash = approval_store.stage_pending_plan(clean_key, plan_data)
+            plan_data["plan_hash"] = plan_hash
+            await run_store.save_pending_plan(f"plan_{clean_key}", plan_data)
+            await run_store.save_pending_plan(clean_key, plan_data)
             run_store.approval_run(run_id, effort_level, security_risk)
             return {
                 "status": "awaiting_approval",
                 "run_id": run_id,
                 "requires_approval": True,
+                "plan_hash": plan_hash,
+                "operations": ops_planned,
                 "tier": pol_res.get("tier", 2),
                 "reason": pol_res.get("reason")
             }
@@ -975,6 +1007,8 @@ class ClaudeAgentService:
             stored_content_hash = staged_plan.get("content_hash")
             if stored_content_hash and stored_content_hash == current_content_hash:
                 logger.info(f"Ticket {clean_key} already has staged plan awaiting approval and content is unchanged. Preserving plan.")
+                if not approval_store.get_pending_plan(clean_key):
+                    approval_store.stage_pending_plan(clean_key, staged_plan)
                 return {
                     "status": "awaiting_approval",
                     "run_id": run_id,

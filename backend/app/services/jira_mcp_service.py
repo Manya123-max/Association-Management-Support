@@ -130,6 +130,19 @@ class JiraMCPToolRegistry:
                     },
                     "required": ["issue_key", "file_path_or_text"]
                 }
+            },
+            {
+                "name": "jira_update_issue",
+                "description": "Updates an existing Jira issue's fields (summary, description, custom fields) and optionally transitions the workflow status via transition_id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "issue_key": {"type": "string", "description": "Jira issue key e.g. JIRA-1024 or KAN-6"},
+                        "fields": {"type": "object", "description": "Dictionary of fields to update, e.g. {'summary': 'Updated Title', 'description': 'Updated Desc'}"},
+                        "transition_id": {"type": "string", "description": "Optional workflow transition ID to execute"}
+                    },
+                    "required": ["issue_key", "fields"]
+                }
             }
         ]
 
@@ -193,6 +206,13 @@ class JiraMCPToolRegistry:
                 payload = arguments.get("file_path_or_text")
                 filename = arguments.get("filename", "agent_execution_summary.txt")
                 return await jira_service.add_attachment(issue_key, payload, filename=filename)
+
+            elif tool_name == "jira_update_issue":
+                issue_key = arguments.get("issue_key")
+                fields = arguments.get("fields", {})
+                transition_id = arguments.get("transition_id")
+                result = await jira_service.update_issue(issue_key=issue_key, fields=fields, transition_id=transition_id)
+                return {"success": True, "result": result}
                 
             else:
                 return {"success": False, "error": f"Unknown MCP tool '{tool_name}'"}

@@ -72,6 +72,10 @@ class RelationalVerifier:
             "readback_summary": readback_summary
         }
 
+    def verify_execution(self, execution_results: Dict[str, Any], plan: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Alias for verify_load."""
+        return self.verify_load(execution_results, plan or {})
+
     def save_undo_log(self, run_id: str, created_ids: Dict[str, List[str]], deleted_snapshots: Optional[List[Dict]] = None) -> str:
         """
         Saves run execution state to an undo log file.

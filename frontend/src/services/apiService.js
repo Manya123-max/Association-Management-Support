@@ -242,18 +242,26 @@ export const apiService = {
     // If plan_hash is missing, proactively fetch staged plan to extract plan_hash
     if (!planHash) {
       try {
-        const planRes = await this.getTicketPlan(cleanId);
-        if (planRes?.plan_hash) {
-          planHash = planRes.plan_hash;
-        } else if (planRes?.plan?.plan_hash) {
-          planHash = planRes.plan.plan_hash;
+        const pending = await this.getPendingPlan(cleanId);
+        if (pending?.plan_hash) {
+          planHash = pending.plan_hash;
         }
       } catch (err) {
-        console.warn(`Could not extract plan_hash for ${cleanId}:`, err);
+        try {
+          const planRes = await this.getTicketPlan(cleanId);
+          if (planRes?.plan_hash) {
+            planHash = planRes.plan_hash;
+          } else if (planRes?.plan?.plan_hash) {
+            planHash = planRes.plan.plan_hash;
+          }
+        } catch (e) {
+          console.warn(`Could not extract plan_hash for ${cleanId}:`, e);
+        }
       }
     }
 
     const body = {
+      issue_key: cleanId,
       ...(typeof payload === 'object' ? payload : {}),
       plan_hash: planHash || ""
     };
@@ -332,6 +340,12 @@ export const apiService = {
     };
   },
 
+  async getPendingPlan(issueKey) {
+    if (!issueKey) throw new Error("issueKey is required");
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/pending-plan`);
+  },
+
   async processTicket(issueKey) {
     if (!issueKey) throw new Error("issueKey is required");
     const cleanKey = String(issueKey).toUpperCase().trim();
@@ -343,12 +357,18 @@ export const apiService = {
   async approvePlan(issueKey, payload = {}) {
     const cleanKey = String(issueKey).toUpperCase().trim();
     let body = typeof payload === 'string' ? { plan_hash: payload } : { ...(payload || {}) };
+    body.issue_key = cleanKey;
     if (!body.plan_hash) {
       try {
-        const planRes = await this.getTicketPlan(cleanKey);
-        if (planRes?.plan_hash) body.plan_hash = planRes.plan_hash;
-        else if (planRes?.plan?.plan_hash) body.plan_hash = planRes.plan.plan_hash;
-      } catch (_) {}
+        const pending = await this.getPendingPlan(cleanKey);
+        if (pending?.plan_hash) body.plan_hash = pending.plan_hash;
+      } catch (_) {
+        try {
+          const planRes = await this.getTicketPlan(cleanKey);
+          if (planRes?.plan_hash) body.plan_hash = planRes.plan_hash;
+          else if (planRes?.plan?.plan_hash) body.plan_hash = planRes.plan.plan_hash;
+        } catch (_) {}
+      }
     }
     return await api(`/tickets/${cleanKey}/approve`, {
       method: "POST",

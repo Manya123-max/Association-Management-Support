@@ -509,8 +509,12 @@ class CoordinatorAgent:
             "tier": "L2",
             "execution_mode": "WARNING_POPUP_L2",
             "plan_id": plan_id,
+            "plan_hash": plan_hash,
+            "requires_approval": True,
             "project_id": project_id,
-            "security_warning": classification.security_eval.security_warning_notes
+            "security_warning": classification.security_eval.security_warning_notes,
+            "operations": proposed_steps_dict,
+            "proposed_plan": proposed_steps_dict
         }
 
     async def _handle_l3_human_escalate(
@@ -898,5 +902,13 @@ class CoordinatorAgent:
                 "run_id": run_id,
                 "subtask_results": subtask_results
             }
+
+    async def execute_approved_plan(self, plan: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Executes an approved resolution plan across target systems (Salesforce / Veeva / Jira).
+        Delegates to agent_orchestrator to enforce unified execution, policy checks, and readback.
+        """
+        from app.services.agents.agent_orchestrator import agent_orchestrator
+        return await agent_orchestrator.execute_approved_plan(plan)
 
 coordinator_agent = CoordinatorAgent()

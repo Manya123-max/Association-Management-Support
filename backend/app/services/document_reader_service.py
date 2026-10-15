@@ -43,7 +43,7 @@ class DocumentReaderService:
         text_lower = text_context.lower()
 
         # Extensions to match via Glob
-        extensions = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.csv", "*.xlsx", "*.xls", "*.txt", "*.pdf"]
+        extensions = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.csv", "*.xlsx", "*.xls", "*.txt", "*.pdf", "*.docx", "*.doc"]
         excluded_files = {"agent_runs.json", "notifications.json", "package.json", "package-lock.json", "idea.md", "implementation_plan.md", "system_architecture.md", "ingested_kb_fallback.json"}
 
         for search_dir in self.search_dirs:
@@ -110,7 +110,7 @@ class DocumentReaderService:
 
     def read_document_text(self, filepath: str) -> str:
         """
-        Reads inside an identified document file (text, spreadsheet, json, or image)
+        Reads inside an identified document file (text, spreadsheet, json, image, or docx)
         and returns extracted text contents.
         """
         if not os.path.exists(filepath):
@@ -124,6 +124,15 @@ class DocumentReaderService:
             if fname_lower.endswith((".txt", ".md", ".json")):
                 with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
                     extracted_text = f.read()
+
+            # Word Documents (.docx)
+            elif fname_lower.endswith(".docx"):
+                try:
+                    from docx import Document
+                    doc = Document(filepath)
+                    extracted_text = "\n".join(p.text for p in doc.paragraphs if p.text.strip())
+                except Exception as docx_err:
+                    logger.warning(f"Error parsing .docx file {filepath}: {docx_err}")
 
             # CSV / TSV / Excel
             elif fname_lower.endswith((".csv", ".tsv", ".xlsx", ".xls")):

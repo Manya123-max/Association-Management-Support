@@ -22,6 +22,7 @@ def test_missing_plan_hash_returns_400():
         headers={"X-API-Key": "nexus_approver_key_2026"}
     )
     assert res.status_code == 400, f"Expected 400 for missing plan_hash, got {res.status_code}"
+    assert "plan_hash is required" in res.json().get("detail", "")
 
 def test_hash_burned_only_on_verified_success():
     # Stage plan

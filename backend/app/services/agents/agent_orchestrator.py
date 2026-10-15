@@ -79,13 +79,15 @@ class AgentOrchestrator:
                 target_obj = "Cycle_Plan__c"
                 from app.services.agents.data_loader_agent import data_loader_agent
                 loader_res = await data_loader_agent.load_from_jira_ticket(issue_key)
-                sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
-                sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
+                sf_id = loader_res.get("first_record_id")
+                is_loader_success = bool((loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0) and sf_id)
+                sf_url = loader_res.get("first_record_url") or (f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view" if sf_id else None)
                 res = {
-                    "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
+                    "success": is_loader_success,
                     "id": sf_id,
                     "salesforce_id": sf_id,
-                    "url": sf_url
+                    "url": sf_url,
+                    "error": loader_res.get("error", "Data loader failed to produce a valid Salesforce record ID.") if not is_loader_success else None
                 }
             else:
                 rec_payload = {
@@ -322,19 +324,19 @@ class AgentOrchestrator:
                         if not primary_url and res.get("url"):
                             primary_url = res.get("url")
 
-                    # 4. Bulk Data Ingestion / Spreadsheets
-                    elif action in ["PARSE_EXCEL_SHEET", "PARSE_EXCEL", "BULK_LOAD", "DATA_LOAD", "OPS_LOAD_CYCLE_PLAN_EXCEL", "OPS_HIERARCHICAL_BULK_LOAD"] or tool_name in ["ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load"]:
-                        from app.services.agents.data_loader_agent import data_loader_agent
-                        res = await data_loader_agent.load_from_jira_ticket(issue_key)
+                    # 4. Hierarchical Bulk Data Ingestion via hier_loader
+                    elif action in ("PARSE_EXCEL_SHEET", "BULK_INSERT", "HIERARCHICAL_LOAD", "PARSE_EXCEL", "BULK_LOAD", "DATA_LOAD", "OPS_LOAD_CYCLE_PLAN_EXCEL", "OPS_HIERARCHICAL_BULK_LOAD") or tool_name in ("ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load"):
+                        from app.services.hier_loader import hier_loader
+                        res = await hier_loader.execute_and_verify(step, issue_key)
                         step_res["result"] = res
                         created_obj_type = "data_load"
                         if res.get("first_record_id"):
                             primary_sf_id = res["first_record_id"]
-                        if res.get("first_record_url"):
-                            primary_url = res["first_record_url"]
+                        if res.get("first_record_url") or res.get("url"):
+                            primary_url = res.get("first_record_url") or res.get("url")
 
                     # 5. Standard / Custom Record Creation & Mutations
-                    elif action in ["CREATE_RECORD", "BULK_INSERT", "PATCH_RECORD", "UPDATE_RECORD"]:
+                    elif action in ["CREATE_RECORD", "PATCH_RECORD", "UPDATE_RECORD"]:
                         from app.services.agents.ticket_classifier import is_explicit_case_intent
                         if not obj_name:
                             res = {"success": False, "error": "Operation CREATE_RECORD missing target object name. Zero Case fallback enforced."}

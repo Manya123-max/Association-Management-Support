@@ -8,6 +8,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from app.services.salesforce_mcp_service import salesforce_mcp_registry
 from app.services.ops_mcp_service import ops_mcp_registry
+from app.services.jira_mcp_service import jira_mcp_registry
 from app.services.policy import WRITE_TOOLS
 
 logger = logging.getLogger("capability_registry")
@@ -76,6 +77,21 @@ class CapabilityRegistry:
                 source_registry="ops_mcp"
             )
 
+        # 3. Jira MCP Tools
+        jira_tools = jira_mcp_registry.get_tool_definitions()
+        for t in jira_tools:
+            name = t["name"]
+            is_write = name in WRITE_TOOLS
+            tier = 3 if any(d in name for d in ["delete", "drop", "truncate"]) else (2 if is_write else 1)
+            self._capabilities[name] = CapabilityDescriptor(
+                name=name,
+                description=t.get("description", ""),
+                parameters=t.get("parameters", {}),
+                is_write=is_write,
+                risk_tier=tier,
+                source_registry="jira_mcp"
+            )
+
         self._initialized = True
         logger.info(f"[CapabilityRegistry] Initialized with {len(self._capabilities)} capabilities.")
 
@@ -113,11 +129,15 @@ class CapabilityRegistry:
             "bulk_upsert": "salesforce_bulk_upsert_records",
             "assign_perm_set": "ops_assign_permission_set",
             "provision_user": "ops_provision_user",
+            "update_issue": "jira_update_issue",
+            "transition_issue": "jira_transition_issue",
+            "add_comment": "jira_add_comment",
+            "add_attachment": "jira_add_attachment",
         }
         mapped_name = ACTION_MAP.get(clean_tool, clean_tool)
         cap = self._capabilities.get(mapped_name)
         if not cap:
-            cap = self._capabilities.get(f"salesforce_{clean_tool}") or self._capabilities.get(f"ops_{clean_tool}")
+            cap = self._capabilities.get(f"salesforce_{clean_tool}") or self._capabilities.get(f"ops_{clean_tool}") or self._capabilities.get(f"jira_{clean_tool}")
 
         if not cap:
             return {
@@ -190,6 +210,8 @@ class CapabilityRegistry:
 
         if cap.source_registry == "salesforce_mcp":
             return await salesforce_mcp_registry.execute_tool(cap.name, args)
+        elif cap.source_registry == "jira_mcp":
+            return await jira_mcp_registry.execute_tool(cap.name, args)
         else:
             return await ops_mcp_registry.execute_tool(cap.name, args)
 

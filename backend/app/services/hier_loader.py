@@ -33,16 +33,43 @@ class HierarchicalLoader:
         """Validates cross-sheet relational foreign keys and picklists."""
         return self.validator.validate_workbook(sheet_data, load_order, graph)
 
-    async def execute_and_verify(self, stages: List[Dict[str, Any]], run_id: Optional[str] = None) -> Dict[str, Any]:
+    async def execute_and_verify(
+        self,
+        stages: Any,
+        run_id_or_issue_key: Optional[str] = None,
+        issue_key: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Executes topological ingestion stages and performs readback verification.
+        Supports passing either a list of stage dicts, or a step dict with an issue_key.
         """
+        target_issue = issue_key or run_id_or_issue_key
+        stage_list = []
+
+        if isinstance(stages, list):
+            stage_list = stages
+        elif isinstance(stages, dict):
+            if not target_issue:
+                target_issue = stages.get("issue_key") or stages.get("payload", {}).get("issue_key")
+            
+            if stages.get("stages") and isinstance(stages["stages"], list):
+                stage_list = stages["stages"]
+            elif stages.get("payload", {}).get("stages") and isinstance(stages["payload"]["stages"], list):
+                stage_list = stages["payload"]["stages"]
+            elif stages.get("records") or stages.get("payload", {}).get("records"):
+                recs = stages.get("records") or stages.get("payload", {}).get("records")
+                obj_n = stages.get("object_name") or stages.get("target_object") or "Cycle_Plan__c"
+                stage_list = [{"object_name": obj_n, "sheet_name": stages.get("sheet_name", obj_n), "records": recs}]
+            elif target_issue:
+                from app.services.agents.data_loader_agent import data_loader_agent
+                return await data_loader_agent.load_from_jira_ticket(str(target_issue))
+
         inserted_count = 0
         failed_count = 0
         layer_results = {}
         ext_to_sf_id: Dict[str, Dict[str, str]] = {}
 
-        for stg in stages:
+        for stg in stage_list:
             obj_name = stg.get("object_name")
             records = stg.get("records", [])
             sheet_name = stg.get("sheet_name", obj_name)
@@ -90,15 +117,26 @@ class HierarchicalLoader:
 
         # Readback verification
         verification = self.verifier.verify_execution({"layer_results": layer_results})
+        first_id = None
+        first_url = None
+        for lr in layer_results.values():
+            if lr.get("created_ids"):
+                first_id = lr["created_ids"][0]
+                first_url = f"{salesforce_service.base_lightning_url}/lightning/r/{lr['object_name']}/{first_id}/view"
+                break
 
+        is_verified = bool(verification.get("verified", False) and failed_count == 0 and inserted_count > 0)
         return {
-            "success": verification.get("verified", False) and failed_count == 0,
-            "status": "completed" if (verification.get("verified", False) and failed_count == 0) else "partial",
+            "success": is_verified,
+            "verified": is_verified,
+            "status": "completed" if is_verified else "partial",
             "inserted_count": inserted_count,
             "failed_count": failed_count,
             "layer_results": layer_results,
             "verification": verification,
-            "first_record_id": (list(layer_results.values())[0]["created_ids"][0] if list(layer_results.values()) and list(layer_results.values())[0]["created_ids"] else None)
+            "first_record_id": first_id,
+            "first_record_url": first_url,
+            "url": first_url
         }
 
 hier_loader = HierarchicalLoader()

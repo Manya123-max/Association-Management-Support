@@ -31,8 +31,19 @@ export function useTickets(initialFilters = {}) {
     setFilters(prev => ({ ...prev, ...newFilters }));
   };
 
-  const approveAction = async (ticketId, actionDetails) => {
-    const res = await apiService.approveAgentAction(ticketId, actionDetails);
+  const approveAction = async (ticketId, actionDetails = {}) => {
+    let payload = typeof actionDetails === 'object' && actionDetails !== null ? { ...actionDetails } : {};
+    if (!payload.plan_hash) {
+      try {
+        const pending = await apiService.getPendingPlan(ticketId);
+        if (pending?.plan_hash) {
+          payload.plan_hash = pending.plan_hash;
+        }
+      } catch (e) {
+        console.warn(`Could not pre-fetch pending plan for ${ticketId}:`, e);
+      }
+    }
+    const res = await apiService.approveAgentAction(ticketId, payload);
     await fetchTickets();
     return res;
   };
@@ -51,6 +62,7 @@ export function useTickets(initialFilters = {}) {
     refresh: fetchTickets,
     refreshTickets: fetchTickets,
     approveAction,
+    approveAgentAction: approveAction,
     simulateInflux
   };
 }

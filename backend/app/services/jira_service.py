@@ -402,6 +402,60 @@ class JiraService:
                 logger.error(f"Unexpected error creating Jira issue: {e}")
                 raise ValueError(f"Failed to create Jira issue: {str(e)}")
 
+    async def update_issue(
+        self,
+        issue_key: str,
+        fields: Optional[Dict[str, Any]] = None,
+        transition_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Updates an existing Jira issue's fields (PUT /rest/api/3/issue/{issue_key})
+        and optionally triggers a workflow transition (POST /rest/api/3/issue/{issue_key}/transitions).
+        """
+        self._guard("jira_update_issue", {"issue_key": issue_key, "fields": fields, "transition_id": transition_id})
+        clean_key = issue_key.upper().strip()
+        self.invalidate_cache(clean_key)
+
+        result = {"issue_key": clean_key, "updated": False}
+
+        if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot update issue {clean_key}.")
+            logger.info(f"Mock Mode: Updated {clean_key} with fields: {fields}")
+            return {"issue_key": clean_key, "updated": True, "fields": fields, "transition_id": transition_id, "mock": True}
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            # 1. Update fields via PUT /rest/api/3/issue/{issue_key}
+            if fields:
+                formatted_fields = dict(fields)
+                if "description" in formatted_fields and isinstance(formatted_fields["description"], str):
+                    formatted_fields["description"] = {
+                        "type": "doc",
+                        "version": 1,
+                        "content": [
+                            {
+                                "type": "paragraph",
+                                "content": [{"type": "text", "text": formatted_fields["description"]}]
+                            }
+                        ]
+                    }
+
+                update_url = f"{self.base_url}/rest/api/3/issue/{clean_key}"
+                update_res = await client.put(update_url, headers=self._get_headers(), json={"fields": formatted_fields})
+                update_res.raise_for_status()
+                result["updated"] = True
+                result["fields_updated"] = list(fields.keys())
+
+            # 2. Trigger workflow transition if transition_id provided
+            if transition_id:
+                trans_url = f"{self.base_url}/rest/api/3/issue/{clean_key}/transitions"
+                trans_res = await client.post(trans_url, headers=self._get_headers(), json={"transition": {"id": str(transition_id)}})
+                trans_res.raise_for_status()
+                result["transitioned"] = True
+                result["transition_id"] = transition_id
+
+        return result
+
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""
         self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})

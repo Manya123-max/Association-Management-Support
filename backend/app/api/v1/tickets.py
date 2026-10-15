@@ -170,6 +170,61 @@ async def get_ticket_resolution_plan(
         return plan_copy
     return {"plan_exists": True, "plan": plan}
 
+@router.get("/{issue_key}/pending-plan", response_model=Dict[str, Any])
+async def get_ticket_pending_plan(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Returns { plan_hash, plan_summary, proposed_steps, operations, tier }
+    for the pending plan so the frontend can display and submit it correctly.
+    """
+    clean_key = issue_key.upper().strip()
+    plan = approval_store.get_pending_plan(clean_key)
+    if not plan:
+        persisted = await agent_run_store.get_pending_plan(clean_key)
+        if persisted and (persisted.get("operations") or persisted.get("proposed_plan")):
+            try:
+                approval_store.stage_pending_plan(clean_key, persisted)
+                plan = approval_store.get_pending_plan(clean_key)
+            except Exception as e:
+                logger.warning(f"Could not restore plan from agent_run_store for {clean_key}: {e}")
+
+    if not plan:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No pending plan found for ticket {clean_key}."
+        )
+
+    summary_text = plan.get("summary_notes") or plan.get("security_warning") or f"Resolution Plan for {clean_key}"
+    proposed_steps = plan.get("proposed_steps") or plan.get("proposed_plan") or plan.get("operations") or []
+
+    return {
+        "issue_key": clean_key,
+        "plan_hash": plan.get("plan_hash", ""),
+        "plan_summary": summary_text,
+        "proposed_steps": proposed_steps,
+        "operations": plan.get("operations") or proposed_steps,
+        "tier": plan.get("tier", "L2"),
+        "status": plan.get("status", "PENDING_APPROVAL")
+    }
+
+@router.post("/approve", response_model=Dict[str, Any])
+async def approve_and_execute_plan_body(
+    payload: Dict[str, Any] = Body(default={}),
+    current_user: Dict[str, Any] = Depends(require_role(["approver", "admin"]))
+):
+    """
+    Accepts issue_key and plan_hash in request body and executes approval.
+    """
+    issue_key = payload.get("issue_key") or payload.get("ticket_id") or payload.get("key")
+    if not issue_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="issue_key is required in request body"
+        )
+    return await approve_and_execute_plan(issue_key=str(issue_key), payload=payload, current_user=current_user)
+
 @router.post("/{issue_key}/approve", response_model=Dict[str, Any])
 async def approve_and_execute_plan(
     issue_key: str,
@@ -204,7 +259,7 @@ async def approve_and_execute_plan(
     if not client_plan_hash:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing mandatory 'plan_hash' parameter in approval request body."
+            detail="plan_hash is required"
         )
 
     # Record approval (validates hash & self-approval, sets status APPROVED_EXECUTING)
