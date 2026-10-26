@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
@@ -22,6 +22,16 @@ export function ResolutionWorkspacePage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [executionError, setExecutionError] = useState(null);
   const [isResetting, setIsResetting] = useState(false);
+  const pollIntervalRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
@@ -118,7 +128,7 @@ export function ResolutionWorkspacePage() {
   const isJiraResolved = ['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase());
   const isPlanVerified = planData?.status === 'EXECUTED_VERIFIED' || planData?.status === 'RESOLVED' || liveRun?.status === 'completed';
   const isResolved = isJiraResolved || isPlanVerified || activeAgentStep >= 5;
-  const isPendingApproval = !isResolved && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
+  const isPendingApproval = !isResolved && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval' || ticket?.status === 'Waiting for Customer' || ticket?.requiresApproval);
 
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
   const titleLower = (ticket.title || "").toLowerCase();
@@ -194,14 +204,22 @@ export function ResolutionWorkspacePage() {
     setExecutionError(null);
     setActiveAgentStep(3);
 
-    const pollInterval = setInterval(() => {
+    if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+    pollIntervalRef.current = setInterval(() => {
       refreshWorkspaceData(true);
     }, 400);
 
     try {
       const payload = planData?.plan_hash ? { plan_hash: planData.plan_hash } : {};
       const res = await apiService.approvePlan(targetId, payload);
-      clearInterval(pollInterval);
+
+      if (res.status === 'simulated' || res.simulated) {
+        setIsExecuting(false);
+        setExecutionError("Notice: Operation was simulated in dry-run mode. External Jira and Salesforce systems were not modified.");
+        await refreshWorkspaceData(true);
+        if (refreshTickets) refreshTickets();
+        return;
+      }
 
       if ((res.status !== 'success' && res.status !== 'resolved' && res.status !== 'completed') || res.verified === false) {
         throw new Error(res.error || res.message || `Approval unverified (Status: ${res.status})`);
@@ -220,10 +238,14 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (e) {
-      clearInterval(pollInterval);
       console.error("Failed to approve plan:", e);
       setExecutionError(e.message || "Failed to approve plan on backend");
       setIsExecuting(false);
+    } finally {
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
     }
   };
 
@@ -266,13 +288,13 @@ export function ResolutionWorkspacePage() {
     setExecutionError(null);
     setActiveAgentStep(1);
 
-    const pollInterval = setInterval(() => {
+    if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+    pollIntervalRef.current = setInterval(() => {
       refreshWorkspaceData(true);
     }, 400);
 
     try {
       const res = await apiService.processTicket(targetId);
-      clearInterval(pollInterval);
       if (res.plan) {
         setPlanData(res.plan);
       }
@@ -305,10 +327,14 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (err) {
-      clearInterval(pollInterval);
       console.error("Agent execution failed:", err);
       setExecutionError(err.message || "Failed to execute agent resolution");
       setIsExecuting(false);
+    } finally {
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
     }
   };
 
@@ -390,12 +416,24 @@ export function ResolutionWorkspacePage() {
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-primary-container text-on-primary-container">
               Atlassian Jira
             </span>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-secondary-fixed text-on-secondary-fixed">
-              <span className="material-symbols-outlined text-sm">cloud_done</span>
+            {liveRun?.status === 'simulated' || ticket.isSimulated ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-amber-100 text-amber-800 border border-amber-300">
+                <span className="material-symbols-outlined text-sm">science</span>
+                Simulated Run (Dry Run)
+              </span>
+            ) : liveRun?.status === 'verification_failed' || ticket.verificationFailed ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-red-100 text-red-800 border border-red-300">
+                <span className="material-symbols-outlined text-sm">error</span>
+                Verification Failed
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-secondary-fixed text-on-secondary-fixed">
+                <span className="material-symbols-outlined text-sm">cloud_done</span>
                 {liveRun?.salesforce_id?.startsWith('00Q') ? 'Salesforce Lead Connected' : 
                  liveRun?.salesforce_id?.startsWith('001') ? 'Salesforce Account Connected' :
                  (liveRun?.salesforce_id?.startsWith('01I') || liveRun?.salesforce_id?.startsWith('a0')) ? 'Salesforce Custom Object Connected' : 'Salesforce Case Connected'}
-            </span>
+              </span>
+            )}
           </div>
           <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight truncate pt-1">
             {ticket.id}: {ticket.title}

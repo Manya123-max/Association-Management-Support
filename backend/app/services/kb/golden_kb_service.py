@@ -49,15 +49,39 @@ class GoldenKBService:
         query_words = set(w for w in query_lower.split() if len(w) > 2)
         matched_results = []
 
-        # 1. Match against extracted Jira Defect RCA patterns & ITSM Runbooks
+        # 0. Query authoritative Qdrant vector database scoped to project_id
+        try:
+            from app.services.rag_service import rag_service
+            rag_res = rag_service.search(query_text, project_id=project_id, top_k=top_k)
+            if rag_res.get("status") == "success" and rag_res.get("records"):
+                for r in rag_res["records"]:
+                    matched_results.append({
+                        "title": r.get("title") or f"Record {r.get('source_doc_id')}",
+                        "content": r.get("content", ""),
+                        "source": f"RAG_QDRANT/{r.get('source_type')}/{r.get('source_doc_id')}",
+                        "namespace": namespace,
+                        "relevance_score": min(0.99, float(r.get("score", 0.85))),
+                        "source_doc_id": r.get("source_doc_id"),
+                        "project_id": r.get("project_id")
+                    })
+        except Exception as q_err:
+            logger.debug(f"[GoldenKB] Qdrant search notice: {q_err}")
+
+        # 1. Match against extracted Jira Defect RCA patterns & ITSM Runbooks (strictly scoped by project_id)
         fallback_path = os.path.join(os.path.dirname(__file__), "ingested_kb_fallback.json")
         if os.path.exists(fallback_path):
             try:
                 with open(fallback_path, "r", encoding="utf-8") as f:
                     dataset_kb = json.load(f)
 
-                # Search Jira Defects RCA
+                curr_proj = str(project_id).strip().lower()
+
+                # Search Jira Defects RCA (enforcing project_id match)
                 for item in dataset_kb.get("jira_resolution_kb", []):
+                    item_proj = str(item.get("project_id", "")).strip().lower()
+                    if item_proj and item_proj != curr_proj and not (curr_proj in item_proj or item_proj in curr_proj):
+                        continue
+
                     emb_text = item.get("embedding_text", "").lower()
                     title = item.get("title", "").lower()
                     rca = item.get("rca_text", "").lower()
@@ -77,11 +101,17 @@ class GoldenKBService:
                             "content": f"Category: {item.get('task_category')} | Module: {item.get('module')} | Tier: {item.get('sf_agent_tier')}\nRoot Cause Analysis: {item.get('rca_text') or 'Operational defect'}\nDiagnostic String: {item.get('embedding_text')}",
                             "source": f"RAG_KB/Jira_Defects/{item.get('ticket_id')}",
                             "namespace": namespace,
-                            "relevance_score": min(0.99, round(0.70 + match_score, 2))
+                            "relevance_score": min(0.99, round(0.70 + match_score, 2)),
+                            "source_doc_id": item.get("ticket_id"),
+                            "project_id": item.get("project_id")
                         })
 
-                # Search ITSM Runbooks
+                # Search ITSM Runbooks (enforcing project_id match)
                 for item in dataset_kb.get("itsm_runbook_kb", []):
+                    item_proj = str(item.get("project_id", "")).strip().lower()
+                    if item_proj and item_proj != curr_proj and not (curr_proj in item_proj or item_proj in curr_proj):
+                        continue
+
                     title = item.get("title", "").lower()
                     cat = item.get("task_category", "").lower()
                     subcat = item.get("original_subcategory", "").lower()
@@ -97,7 +127,9 @@ class GoldenKBService:
                             "content": f"Operational Domain: {item.get('task_category')} | Original Subcategory: {item.get('original_subcategory')} | Tier: {item.get('sf_agent_tier')}\nExecution Pattern: Automated runbook procedure for {item.get('task_category')}.",
                             "source": f"RAG_KB/ITSM_Runbooks/{item.get('runbook_id')}",
                             "namespace": namespace,
-                            "relevance_score": min(0.95, round(0.65 + match_score, 2))
+                            "relevance_score": min(0.95, round(0.65 + match_score, 2)),
+                            "source_doc_id": item.get("runbook_id"),
+                            "project_id": item.get("project_id")
                         })
             except Exception as e:
                 logger.warning(f"Error searching ingested KB fallback: {e}")
@@ -111,7 +143,9 @@ class GoldenKBService:
                     "content": f"Tier: {sop.get('tier')} | Steps: {', '.join(sop.get('required_steps', []))}",
                     "source": f"Projects/{project_id}/sops",
                     "namespace": namespace,
-                    "relevance_score": 0.95
+                    "relevance_score": 0.95,
+                    "source_doc_id": f"SOP-{sop.get('category')}",
+                    "project_id": project_id
                 })
 
         # 3. Match baseline Salesforce documentation policies
@@ -122,7 +156,9 @@ class GoldenKBService:
                 "content": f"Documentation Ref: {pol['doc_ref']}. Requires identity verification.",
                 "source": "Salesforce Security Docs",
                 "namespace": namespace,
-                "relevance_score": 0.90
+                "relevance_score": 0.90,
+                "source_doc_id": "SFDC-SEC-POL-101",
+                "project_id": project_id
             })
         elif "permission" in query_lower or "perm set" in query_lower or "role" in query_lower:
             pol = self._default_policies["permission_set_assignment"]
@@ -131,7 +167,9 @@ class GoldenKBService:
                 "content": f"Documentation Ref: {pol['doc_ref']}. Prohibited autonomous roles: {', '.join(pol['prohibited_roles_autonomous'])}.",
                 "source": "Salesforce Security Docs",
                 "namespace": namespace,
-                "relevance_score": 0.92
+                "relevance_score": 0.92,
+                "source_doc_id": "SFDC-SEC-POL-202",
+                "project_id": project_id
             })
         elif "field" in query_lower or "ddl" in query_lower or "custom object" in query_lower:
             pol = self._default_policies["schema_mutation"]
@@ -140,21 +178,13 @@ class GoldenKBService:
                 "content": f"Documentation Ref: {pol['doc_ref']}. All custom fields must use '__c' API suffix.",
                 "source": "Salesforce Tooling & Metadata Docs",
                 "namespace": namespace,
-                "relevance_score": 0.88
+                "relevance_score": 0.88,
+                "source_doc_id": "SFDC-ADMIN-POL-303",
+                "project_id": project_id
             })
 
         # Sort results by relevance score descending
         matched_results.sort(key=lambda x: x["relevance_score"], reverse=True)
-
-        # Fallback general match if no specific matches found
-        if not matched_results:
-            matched_results.append({
-                "title": f"General Governance Rule for {project_id}",
-                "content": f"Standard operational procedures apply under namespace '{namespace}'.",
-                "source": "Golden Knowledge Base Core",
-                "namespace": namespace,
-                "relevance_score": 0.70
-            })
 
         return matched_results[:top_k]
 

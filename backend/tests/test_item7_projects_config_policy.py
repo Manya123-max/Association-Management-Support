@@ -36,8 +36,8 @@ def test_salesforce_write_methods_enforce_policy_guard(monkeypatch):
     salesforce_service.create_custom_field_and_relationship("Account", "FieldA", "Text")
     assert "salesforce_create_custom_field" in guarded_tools
 
-@pytest.mark.asyncio
-async def test_jira_write_methods_enforce_policy_guard(monkeypatch):
+def test_jira_write_methods_enforce_policy_guard(monkeypatch):
+    import asyncio
     guarded_tools = []
     def mock_guard(tool, args):
         guarded_tools.append(tool)
@@ -45,5 +45,5 @@ async def test_jira_write_methods_enforce_policy_guard(monkeypatch):
     monkeypatch.setattr(jira_service, "_guard", mock_guard)
     monkeypatch.setattr(settings, "allow_mocks", True)
 
-    await jira_service.add_comment("TEST-01", "Test comment")
+    asyncio.run(jira_service.add_comment("TEST-01", "Test comment"))
     assert "jira_add_comment" in guarded_tools

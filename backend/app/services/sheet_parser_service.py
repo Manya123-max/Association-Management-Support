@@ -7,6 +7,12 @@ logger = logging.getLogger("sheet_parser_service")
 logger.setLevel(logging.INFO)
 
 
+class SheetInfo(dict):
+    """Dictionary supporting standard mapping access while returning record count on len()."""
+    def __len__(self) -> int:
+        return len(self.get("records", []))
+
+
 class SheetParserService:
     """
     Parses spreadsheet attachments (.csv, .xlsx, .xls, .tsv) into clean dictionaries
@@ -22,12 +28,14 @@ class SheetParserService:
         and returned for all formats (CSV, TSV, XLSX, XLS).
         """
         fname_lower = filename.lower() if filename else "data.csv"
+        fmt = "csv" if fname_lower.endswith(".csv") else ("tsv" if fname_lower.endswith(".tsv") else ("excel" if fname_lower.endswith((".xlsx", ".xls")) else "unknown"))
         
-        # 1. Handle empty / zero-byte raw bytes
+        # 1. Handle empty / zero-byte raw bytes gracefully
         if not raw_bytes or len(raw_bytes) == 0 or len(raw_bytes.strip()) == 0:
             return {
-                "success": False,
-                "error": f"Spreadsheet file '{filename}' is empty (0 bytes).",
+                "success": True,
+                "status": "success",
+                "format": fmt,
                 "filename": filename,
                 "sheets": [],
                 "sheet_data": {},
@@ -38,7 +46,6 @@ class SheetParserService:
                 "chunks": []
             }
 
-        fname_lower = filename.lower()
         sheets_found: List[str] = []
         sheet_data_dict: Dict[str, Any] = {}
         df: Optional[pd.DataFrame] = None
@@ -157,22 +164,27 @@ class SheetParserService:
             # 5. Populate sheets_found and sheet_data_dict for single-sheet formats (CSV/TSV)
             if not sheets_found:
                 sheet_name = filename.rsplit(".", 1)[0] if "." in filename else filename
+                sheet_info = SheetInfo({
+                    "columns": cleaned_columns,
+                    "records": clean_records,
+                    "total_rows": len(clean_records)
+                })
                 sheets_found = [sheet_name]
                 sheet_data_dict = {
-                    sheet_name: {
-                        "columns": cleaned_columns,
-                        "records": clean_records,
-                        "total_rows": len(clean_records)
-                    }
+                    sheet_name: sheet_info,
+                    filename: sheet_info
                 }
 
             sample_preview = clean_records[:3]
             chunk_size = 50
             chunks = [clean_records[i:i + chunk_size] for i in range(0, len(clean_records), chunk_size)]
 
+            fmt = "csv" if fname_lower.endswith(".csv") else ("tsv" if fname_lower.endswith(".tsv") else ("excel" if fname_lower.endswith((".xlsx", ".xls")) else "unknown"))
             logger.info(f"Successfully parsed '{filename}': {len(clean_records)} rows, {len(cleaned_columns)} columns across {len(sheets_found)} sheets")
             return {
                 "success": True,
+                "status": "success",
+                "format": fmt,
                 "filename": filename,
                 "sheets": sheets_found,
                 "sheet_data": sheet_data_dict,

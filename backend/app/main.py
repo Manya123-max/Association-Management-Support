@@ -25,10 +25,12 @@ import app.models.db_models
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup validation
-    if str(settings.environment).lower() != "development" and not settings.jira_webhook_secret:
-        logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
-        raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
+    # Authoritative Security Configuration Validation
+    try:
+        settings.validate_secrets()
+    except Exception as sec_err:
+        logger.error(f"[Startup Security Blocker] {sec_err}")
+        raise RuntimeError(f"Startup Blocked: {sec_err}") from sec_err
 
     # Database schema is managed authoritatively by Alembic migrations.
     # Optional auto-creation is only permitted if explicitly opted in for local development.
@@ -40,16 +42,38 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"[Database] Dev table auto-creation notice: {e}")
 
-    autonomous_scheduler.start()
+    # Verify schema state for staging/production
+    if str(settings.environment).strip().lower() in ("production", "staging"):
+        try:
+            from sqlalchemy import text
+            from app.db.session import AsyncSessionLocal
+            async with AsyncSessionLocal() as session:
+                await session.execute(text("SELECT 1 FROM alembic_version LIMIT 1"))
+            logger.info("[Database] Schema migration check verified (alembic_version present).")
+        except Exception as schema_err:
+            logger.error(
+                f"[Database Schema Warning] Unmigrated schema detected on startup: {schema_err}. "
+                "Run one-shot migration ('alembic upgrade head') before traffic is routed."
+            )
+
+    scheduler_enabled = getattr(settings, "autonomous_scheduler_enabled", True)
+    if scheduler_enabled:
+        autonomous_scheduler.start()
+    else:
+        logger.info("[Lifecycle] Autonomous scheduler disabled via AUTONOMOUS_SCHEDULER_ENABLED=False. Skipping background startup.")
     yield
-    autonomous_scheduler.stop()
+    if scheduler_enabled:
+        autonomous_scheduler.stop()
+
+is_production_env = str(settings.environment).strip().lower() in ("production", "staging")
 
 app = FastAPI(
     title="NexusOps Managed Services Platform",
     description="Secure Backend API for NexusOps",
     version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if is_production_env else "/docs",
+    redoc_url=None if is_production_env else "/redoc",
+    openapi_url=None if is_production_env else "/openapi.json",
     lifespan=lifespan
 )
 
@@ -90,26 +114,40 @@ async def health_check():
 @app.get("/health/ready", tags=["Health"])
 async def readiness_check():
     """
-    Readiness Probe: verifies connectivity to critical backing infrastructure.
-    Returns 200 OK when ready, 503 Service Unavailable when required dependencies fail.
+    Readiness Probe: verifies connectivity to critical backing infrastructure and schema migration.
+    Returns 200 OK when ready, 503 Service Unavailable when required dependencies fail or schema is unmigrated.
     Never exposes passwords, tokens, or raw connection strings.
+
+    SECURITY NOTE ON REDIS & QDRANT:
+    The Redis and Qdrant readiness probes perform non-destructive raw TCP socket reachability
+    checks. They confirm network port listener availability only. They do NOT execute authenticated
+    service commands (e.g. AUTH/PING) and do NOT validate credentials or command execution readiness.
     """
     checks: dict = {}
     is_ready = True
 
-    # 1. PostgreSQL Database Check
+    # 1. PostgreSQL Database & Schema Check
     try:
         from sqlalchemy import text
         from app.db.session import AsyncSessionLocal
         async with AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
+            if is_production_env:
+                await session.execute(text("SELECT 1 FROM alembic_version LIMIT 1"))
         checks["database"] = "healthy"
     except Exception as db_err:
-        logger.warning(f"[Health] Database readiness check failed: {db_err}")
-        checks["database"] = "unhealthy"
+        err_msg = str(db_err).lower()
+        if "alembic_version" in err_msg and ("does not exist" in err_msg or "no such table" in err_msg):
+            logger.error("[Health] Database readiness failed: schema is unmigrated (alembic_version table missing)")
+            checks["database"] = "unmigrated_schema"
+        else:
+            logger.warning(f"[Health] Database readiness check failed: {db_err}")
+            checks["database"] = "unhealthy"
         is_ready = False
 
-    # 2. Redis Check (if host configured)
+
+    # 2. Redis TCP Reachability Check (if host configured)
+    # Verifies TCP listener reachability only; does NOT execute Redis commands or verify authentication.
     if settings.redis_host:
         try:
             import socket
@@ -118,7 +156,8 @@ async def readiness_check():
         except Exception:
             checks["redis"] = "unreachable"
 
-    # 3. Qdrant Check (if host configured)
+    # 3. Qdrant TCP Reachability Check (if host configured)
+    # Verifies TCP listener reachability only.
     if settings.qdrant_host:
         try:
             import socket

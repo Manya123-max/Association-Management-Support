@@ -8,6 +8,11 @@ export function useTickets(initialFilters = {}) {
   const [filters, setFilters] = useState(initialFilters);
   const { searchTerm } = useSearch();
 
+  const initialFiltersKey = JSON.stringify(initialFilters);
+  useEffect(() => {
+    setFilters(prev => ({ ...prev, ...initialFilters }));
+  }, [initialFiltersKey]);
+
   const activeSearch = filters.search !== undefined ? filters.search : searchTerm;
 
   const fetchTickets = useCallback(async (force = false) => {
@@ -31,6 +36,10 @@ export function useTickets(initialFilters = {}) {
     setFilters(prev => ({ ...prev, ...newFilters }));
   };
 
+  const clearFilters = () => {
+    setFilters({});
+  };
+
   const approveAction = async (ticketId, actionDetails) => {
     const res = await apiService.approveAgentAction(ticketId, actionDetails);
     await fetchTickets();
@@ -48,6 +57,7 @@ export function useTickets(initialFilters = {}) {
     loading,
     filters,
     updateFilters,
+    clearFilters,
     refresh: fetchTickets,
     refreshTickets: fetchTickets,
     approveAction,

@@ -10,8 +10,16 @@ const DEFAULT_PROJECT_OPTIONS = [
 
 export function TicketsQueuePage() {
   const navigate = useNavigate();
-  const { tickets, refreshTickets, loading } = useTickets();
   const [selectedProjectId, setSelectedProjectId] = useState('ALL');
+  const [selectedStatus, setSelectedStatus] = useState('ALL');
+  const [selectedPriority, setSelectedPriority] = useState('ALL');
+
+  const { tickets, refreshTickets, loading, clearFilters } = useTickets({
+    projectKey: selectedProjectId,
+    status: selectedStatus,
+    priority: selectedPriority
+  });
+
   const [resolvingTicketId, setResolvingTicketId] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [projectList, setProjectList] = useState([
@@ -30,6 +38,15 @@ export function TicketsQueuePage() {
     setSyncStatus(updatedStatus);
     setTimeout(() => setIsSyncing(false), 500);
   };
+
+  const handleClearAllFilters = () => {
+    setSelectedProjectId('ALL');
+    setSelectedStatus('ALL');
+    setSelectedPriority('ALL');
+    clearFilters();
+  };
+
+  const hasActiveFilters = selectedProjectId !== 'ALL' || selectedStatus !== 'ALL' || selectedPriority !== 'ALL';
 
   useEffect(() => {
     let isMounted = true;
@@ -103,11 +120,19 @@ export function TicketsQueuePage() {
     refreshTickets(true);
   };
 
-  // Filter tickets by selected project
+  // Filter tickets by selected project and status/priority
   const filteredTickets = (tickets || []).filter((t) => {
-    if (selectedProjectId === 'ALL') return true;
-    const ticketProj = getTicketProjectId(t);
-    return ticketProj === selectedProjectId;
+    if (selectedProjectId !== 'ALL') {
+      const ticketProj = getTicketProjectId(t);
+      if (ticketProj !== selectedProjectId) return false;
+    }
+    if (selectedStatus !== 'ALL') {
+      if (t.status !== selectedStatus) return false;
+    }
+    if (selectedPriority !== 'ALL') {
+      if (t.severity !== selectedPriority && t.operationalPriority !== selectedPriority) return false;
+    }
+    return true;
   });
 
   const latestTicket = filteredTickets.length > 0 ? filteredTickets[0] : (tickets && tickets.length > 0 ? tickets[0] : null);
@@ -117,8 +142,6 @@ export function TicketsQueuePage() {
     if (projObj.id === 'ALL') return tickets.length;
     return tickets.filter((t) => getTicketProjectId(t) === projObj.key).length;
   };
-
-
 
   return (
     <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200">
@@ -227,43 +250,94 @@ export function TicketsQueuePage() {
         </div>
       </div>
 
-      {/* MULTI-PROJECT SELECTION DROPDOWN BAR */}
+      {/* MULTI-FILTER DROPDOWN AND CONTROLS BAR */}
       <div className="bg-surface-container-lowest p-4 rounded-xl border border-outline-variant/20 shadow-xs flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center justify-center h-9 w-9 rounded-lg bg-secondary/10 text-secondary">
-            <span className="material-symbols-outlined text-lg">domain</span>
-          </div>
-          <div>
-            <h2 className="text-xs font-extrabold text-on-surface uppercase tracking-wider">Select Project Context</h2>
-            <p className="text-[11px] text-on-surface-variant">Filter Jira tickets & AI operations by project namespace</p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="relative min-w-[340px]">
-            <select
-              value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="w-full appearance-none bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 rounded-xl px-4 py-2.5 pr-10 text-xs font-bold text-on-surface shadow-xs focus:outline-none focus:ring-2 focus:ring-secondary/50 cursor-pointer transition-all"
-            >
-              {projectList.map((proj) => {
-                const count = countForProject(proj);
-                return (
-                  <option key={proj.id || proj.key} value={proj.id} className="py-2 text-xs font-semibold text-on-surface">
-                    {proj.label} ({count} {count === 1 ? 'ticket' : 'tickets'})
-                  </option>
-                );
-              })}
-            </select>
-            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-on-surface-variant">
-              <span className="material-symbols-outlined text-base">unfold_more</span>
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Project Context */}
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-on-surface-variant uppercase">Project:</span>
+            <div className="relative min-w-[200px]">
+              <select
+                value={selectedProjectId}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+                className="w-full appearance-none bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 rounded-xl px-3 py-2 pr-8 text-xs font-bold text-on-surface shadow-xs focus:outline-none focus:ring-2 focus:ring-secondary/50 cursor-pointer transition-all"
+              >
+                {projectList.map((proj) => {
+                  const count = countForProject(proj);
+                  return (
+                    <option key={proj.id || proj.key} value={proj.id} className="py-2 text-xs font-semibold text-on-surface">
+                      {proj.label} ({count})
+                    </option>
+                  );
+                })}
+              </select>
+              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2.5 text-on-surface-variant">
+                <span className="material-symbols-outlined text-sm">unfold_more</span>
+              </div>
             </div>
           </div>
 
-          <div className="px-3.5 py-2.5 rounded-xl bg-secondary text-on-secondary font-mono text-xs font-black shadow-2xs flex items-center gap-1.5 shrink-0">
-            <span className="material-symbols-outlined text-sm">confirmation_number</span>
-            <span>{filteredTickets.length} Issues Listed</span>
+          {/* Status Filter */}
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-on-surface-variant uppercase">Status:</span>
+            <div className="relative min-w-[160px]">
+              <select
+                value={selectedStatus}
+                onChange={(e) => setSelectedStatus(e.target.value)}
+                className="w-full appearance-none bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 rounded-xl px-3 py-2 pr-8 text-xs font-bold text-on-surface shadow-xs focus:outline-none focus:ring-2 focus:ring-secondary/50 cursor-pointer transition-all"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="Open">Open</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Awaiting Approval">Awaiting Approval</option>
+                <option value="Pending Approval">Pending Approval</option>
+                <option value="Resolved">Resolved</option>
+                <option value="Done">Done</option>
+                <option value="Needs Human">Needs Human</option>
+              </select>
+              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2.5 text-on-surface-variant">
+                <span className="material-symbols-outlined text-sm">unfold_more</span>
+              </div>
+            </div>
           </div>
+
+          {/* Priority Filter */}
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-on-surface-variant uppercase">Priority:</span>
+            <div className="relative min-w-[130px]">
+              <select
+                value={selectedPriority}
+                onChange={(e) => setSelectedPriority(e.target.value)}
+                className="w-full appearance-none bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 rounded-xl px-3 py-2 pr-8 text-xs font-bold text-on-surface shadow-xs focus:outline-none focus:ring-2 focus:ring-secondary/50 cursor-pointer transition-all"
+              >
+                <option value="ALL">All Priorities</option>
+                <option value="Critical">Critical</option>
+                <option value="Highest">Highest</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2.5 text-on-surface-variant">
+                <span className="material-symbols-outlined text-sm">unfold_more</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Clear Filters Button */}
+          {hasActiveFilters && (
+            <button
+              onClick={handleClearAllFilters}
+              className="px-3 py-2 rounded-xl bg-surface-container-high hover:bg-surface-container text-on-surface-variant hover:text-on-surface text-xs font-semibold transition-all flex items-center gap-1 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-sm">filter_alt_off</span>
+              <span>Clear Filters</span>
+            </button>
+          )}
+        </div>
+
+        <div className="px-3.5 py-2.5 rounded-xl bg-secondary text-on-secondary font-mono text-xs font-black shadow-2xs flex items-center gap-1.5 shrink-0">
+          <span className="material-symbols-outlined text-sm">confirmation_number</span>
+          <span>{filteredTickets.length} Issues Listed</span>
         </div>
       </div>
 
@@ -366,10 +440,10 @@ export function TicketsQueuePage() {
                             <span className="material-symbols-outlined text-sm">cloud_done</span>
                             <span>{t.sfdcCaseId?.startsWith('01I') || t.sfdcCaseId?.startsWith('a0') ? 'Custom Object' : t.sfdcCaseId?.startsWith('00Q') ? `Lead ${t.sfdcCaseId}` : t.sfdcCaseId?.startsWith('001') ? `Account ${t.sfdcCaseId}` : `Case ${t.sfdcCaseId}`}</span>
                           </a>
-                        ) : (t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'Pending Approval') ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container text-xs font-extrabold border border-error/30">
+                        ) : (t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'Pending Approval' || t.status === 'Waiting for Customer') ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container text-xs font-extrabold border border-error/30" title="Internal Human Approval Required (Jira status: Waiting for Customer)">
                             <span className="material-symbols-outlined text-xs">gavel</span>
-                            <span>Awaiting Approval</span>
+                            <span>Awaiting Internal Approval</span>
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded bg-surface-container text-xs text-on-surface font-medium">
@@ -379,10 +453,11 @@ export function TicketsQueuePage() {
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-2">
-                          {(t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'Pending Approval') ? (
+                          {(t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'Pending Approval' || t.status === 'Waiting for Customer') ? (
                             <button 
-                              onClick={() => navigate('/notifications')}
+                              onClick={() => navigate(`/tickets/${t.id}`)}
                               className="px-3 py-1.5 rounded-lg bg-error text-on-error text-xs font-extrabold shadow-xs hover:bg-error/90 flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                              title="Review pending resolution plan"
                             >
                               <span className="material-symbols-outlined text-sm">gavel</span>
                               <span>Review Approval</span>
@@ -414,8 +489,22 @@ export function TicketsQueuePage() {
                 })
               ) : (
                 <tr>
-                  <td colSpan="6" className="py-8 text-center text-on-surface-variant font-body-md">
-                    No tickets found for selected project context.
+                  <td colSpan="6" className="py-12 text-center text-on-surface-variant font-body-md">
+                    <div className="flex flex-col items-center justify-center gap-3">
+                      <span className="material-symbols-outlined text-4xl text-outline-variant">inbox</span>
+                      <div className="flex flex-col gap-1">
+                        <span className="font-bold text-sm text-on-surface">No tickets match the selected filters</span>
+                        <span className="text-xs text-on-surface-variant">Try adjusting your project context, status, or priority filters.</span>
+                      </div>
+                      {hasActiveFilters && (
+                        <button
+                          onClick={handleClearAllFilters}
+                          className="px-3.5 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-bold shadow-xs hover:bg-primary/90 transition-all cursor-pointer"
+                        >
+                          Reset All Filters
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               )}

@@ -12,6 +12,7 @@ from typing import Dict, Any, List, Optional
 from app.services.jira_service import jira_service
 from app.services.claude_agent_service import claude_agent_service
 from app.services.notification_service import notification_service
+from app.config import settings
 
 logger = logging.getLogger("autonomous_scheduler")
 logger.setLevel(logging.INFO)
@@ -64,14 +65,72 @@ class AutonomousSchedulerService:
         results = []
 
         try:
-            # Query open Jira tickets (To Do, Open, Backlog)
-            jql = 'project = KAN AND status in ("To Do", "Open", "Backlog") ORDER BY created ASC'
-            issues = await jira_service.search_issues(jql=jql, max_results=25)
-            logger.info(f"[Autonomous Queue] Found {len(issues)} candidate ticket(s) in backlog")
+            # Query enabled projects from PostgreSQL database
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import Project
+            from sqlalchemy import select
+            from app.config import settings
+
+            enabled_keys = []
+            try:
+                async with AsyncSessionLocal() as session:
+                    stmt = select(Project.jira_project_key).where(Project.enabled == True)
+                    res = await session.execute(stmt)
+                    db_enabled_keys = [pk.strip().upper() for pk in res.scalars().all() if pk]
+            except Exception as db_err:
+                logger.warning(f"[Autonomous Queue] Could not load enabled projects from DB: {db_err}")
+                db_enabled_keys = []
+
+            # Reconcile DB enabled projects with configured Jira project keys (if set)
+            configured_raw = getattr(settings, "jira_project_key", "") or ""
+            configured_keys = [k.strip().upper() for k in configured_raw.split(",") if k.strip()]
+
+            if configured_keys:
+                # Retain only configured project keys that are explicitly enabled in PostgreSQL
+                enabled_keys = [k for k in db_enabled_keys if k in configured_keys]
+            else:
+                enabled_keys = db_enabled_keys
+
+            logger.info(f"[Autonomous Queue] Configured project keys in DB: {enabled_keys}")
+
+            if not enabled_keys:
+                logger.info("[Autonomous Queue] No enabled projects configured. Queue idle.")
+                self._is_processing = False
+                return {"status": "idle", "message": "No enabled projects configured", "results": []}
+
+            if len(enabled_keys) == 1:
+                proj_clause = f"project = '{enabled_keys[0]}'"
+            else:
+                proj_list = ", ".join(f"'{k}'" for k in enabled_keys)
+                proj_clause = f"project in ({proj_list})"
+
+            # Search across all open / active lifecycle states (excluding resolved / done / closed)
+            jql = f'{proj_clause} AND status not in ("Done", "Resolved", "Closed") ORDER BY created ASC'
+            sanitized_jql = jira_service._sanitize_jql(jql)
+            logger.info(f"[Autonomous Queue] Executing sanitized JQL: {sanitized_jql}")
+
+            try:
+                issues = await jira_service.search_issues(jql=jql, max_results=25)
+            except Exception as search_err:
+                logger.error(f"[Autonomous Queue] Jira API search failure: {search_err}. Skipping cycle.")
+                self._is_processing = False
+                return {"status": "error", "message": f"Jira API search failed: {search_err}", "results": []}
+
+            logger.info(f"[Autonomous Queue] Total raw issues returned by Jira: {len(issues)}")
+
+            rejected_counts = {
+                "status_done_or_resolved": 0,
+                "already_resolved_comment": 0,
+                "already_awaiting_approval": 0,
+                "missing_issue_key": 0,
+                "detail_fetch_error": 0
+            }
+            eligible_candidates = []
 
             for item in issues:
                 issue_key = item.get("key")
                 if not issue_key:
+                    rejected_counts["missing_issue_key"] += 1
                     continue
 
                 # Fetch full issue details to inspect comments & status
@@ -82,6 +141,7 @@ class AutonomousSchedulerService:
 
                     # Skip if already resolved or closed
                     if status_name in ["Done", "Resolved", "Closed"]:
+                        rejected_counts["status_done_or_resolved"] += 1
                         continue
 
                     summary = fields.get("summary", item.get("summary", "Jira Ticket"))
@@ -111,14 +171,38 @@ class AutonomousSchedulerService:
                     )
 
                     if has_resolved_comment:
-                        # Already solved
+                        rejected_counts["already_resolved_comment"] += 1
                         continue
 
                     if has_approval_request:
-                        # Already paused waiting for human approval
+                        rejected_counts["already_awaiting_approval"] += 1
                         logger.info(f"Ticket {issue_key} is already in Awaiting Approval. Holding queue position.")
                         continue
 
+                    eligible_candidates.append({
+                        "issue_key": issue_key,
+                        "summary": summary,
+                        "op_priority": op_priority
+                    })
+
+                except Exception as ex:
+                    logger.warning(f"[Autonomous Queue] Could not inspect issue {issue_key}: {ex}")
+                    rejected_counts["detail_fetch_error"] += 1
+
+            logger.info(
+                f"[Autonomous Queue] Issues rejected by eligibility filters: "
+                f"Resolved/Closed={rejected_counts['status_done_or_resolved']}, "
+                f"AlreadyResolved={rejected_counts['already_resolved_comment']}, "
+                f"AwaitingApproval={rejected_counts['already_awaiting_approval']}, "
+                f"FetchErrors={rejected_counts['detail_fetch_error']}"
+            )
+            logger.info(f"[Autonomous Queue] Final eligible candidate count: {len(eligible_candidates)}")
+
+            for candidate in eligible_candidates:
+                issue_key = candidate["issue_key"]
+                summary = candidate["summary"]
+                op_priority = candidate["op_priority"]
+                try:
                     # Evaluate effort & security
                     sum_lower = summary.lower()
                     is_high_effort = any(term in sum_lower for term in ["custom object", "relationship", "add field", "create object", "permission", "security", "bulk"])
@@ -191,6 +275,8 @@ class AutonomousSchedulerService:
             self._is_processing = False
 
         return {
+            "raw_issues_count": len(issues) if 'issues' in locals() else 0,
+            "eligible_count": len(eligible_candidates) if 'eligible_candidates' in locals() else 0,
             "processed_count": len(results),
             "timestamp": time.time(),
             "results": results

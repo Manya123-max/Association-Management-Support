@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
+import { apiService } from '../services/apiService';
 
 export function RaiseIncidentPage() {
   const navigate = useNavigate();
@@ -9,7 +10,7 @@ export function RaiseIncidentPage() {
   const [customer, setCustomer] = useState('ForceCloud Labs (4CE Cloud Lab)');
   const [priority, setPriority] = useState('High');
   const [title, setTitle] = useState('Healthcare Product Demo Visit Request: CardioRelief 50mg');
-  const [reporterEmail, setReporterEmail] = useState('manager@forcecloudlabs.com');
+  const [reporterEmail, setReporterEmail] = useState('user@example.com');
   const [salesforcePod, setSalesforcePod] = useState('4CE Cloud Lab Org (Connected Salesforce Org)');
   const [tag, setTag] = useState('sfdc-healthcare-demo-visit');
   const [payload, setPayload] = useState(JSON.stringify({
@@ -114,8 +115,7 @@ export function RaiseIncidentPage() {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const apiServiceModule = await import('../services/apiService');
-      const createdTicket = await apiServiceModule.apiService.addCustomTicket({
+      const createdTicket = await apiService.addCustomTicket({
         summary: title || "New Support Incident",
         description: payload || title,
         issue_type: "Task",

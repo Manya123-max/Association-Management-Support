@@ -99,6 +99,7 @@ def test_rbac_roles_enforcement():
 
 def test_approval_security_and_reviewer_identity():
     """Requirement: Reviewer identity is derived from authenticated token, self-approval blocked, hash verified."""
+    settings.allow_in_memory_approvals = True
     issue_key = "KAN-SEC-TEST-99"
     
     # Staging a plan requested by operator@company.com

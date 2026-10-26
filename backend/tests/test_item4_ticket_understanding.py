@@ -19,8 +19,7 @@ def test_four_free_text_phrasings_extract_user_and_permset():
         assert "Sales Console User" in req.permission_sets_add, f"Expected Sales Console User for '{tc}', got {req.permission_sets_add}"
         assert not req.missing_fields, f"Expected no missing fields for '{tc}', got {req.missing_fields}"
 
-@pytest.mark.asyncio
-async def test_missing_anthropic_key_returns_clear_error_or_needs_info(monkeypatch):
+def test_missing_anthropic_key_returns_clear_error_or_needs_info(monkeypatch):
     monkeypatch.setattr(settings, "anthropic_api_key", "")
     ticket = {"fields": {"summary": "Please process complex custom unstructured access request", "description": ""}}
     req = access_extractor_service.extract(ticket)

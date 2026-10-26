@@ -149,6 +149,26 @@ class CoordinatorAgent:
 
         # 2. Resolve Project Context & Security Policies
         project_id = project_context_service.resolve_project_id(issue_key)
+        pk = (project_id.split("_")[-1] if "_" in project_id else project_id).upper()
+        try:
+            from app.db.session import SyncSessionLocal
+            from app.models.db_models import Project
+            from sqlalchemy import select
+            with SyncSessionLocal() as session:
+                p_stmt = select(Project).where(Project.jira_project_key == pk)
+                proj = session.execute(p_stmt).scalar_one_or_none()
+                if proj and not proj.enabled:
+                    logger.warning(f"[Coordinator] Ticket {issue_key} belongs to disabled project '{pk}'. Rejecting.")
+                    return {
+                        "status": "disabled_project",
+                        "issue_key": issue_key,
+                        "project_key": pk,
+                        "success": False,
+                        "message": f"Processing rejected: Project '{pk}' is disabled."
+                    }
+        except Exception as p_err:
+            logger.debug(f"[Coordinator] Project check note: {p_err}")
+
         project_config = project_context_service.get_project_config(project_id)
         
         # 3. Perform 3-Basis Classification

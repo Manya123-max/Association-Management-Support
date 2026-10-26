@@ -31,8 +31,20 @@ async function api(path, opts = {}) {
     headers
   });
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new ApiError(res.status, body || res.statusText);
+    const rawText = await res.text().catch(() => '');
+    let parsedMessage = res.statusText || `Request failed with status ${res.status}`;
+    if (rawText) {
+      try {
+        const parsed = JSON.parse(rawText);
+        parsedMessage = parsed.detail || parsed.error || parsed.message || rawText;
+        if (typeof parsedMessage === 'object') {
+          parsedMessage = JSON.stringify(parsedMessage);
+        }
+      } catch (_) {
+        parsedMessage = rawText;
+      }
+    }
+    throw new ApiError(res.status, parsedMessage);
   }
   return res.json();
 }
@@ -103,18 +115,104 @@ export const apiService = {
     return await api('/sync/status').catch(() => ({ status: 'unreachable', is_connected: false, last_synced_at: null }));
   },
 
-  subscribeToEvents(onEvent) {
-    const eventSource = new EventSource('/api/v1/events/stream');
-    eventSource.onmessage = (event) => {
+  subscribeToEvents(onEvent, onError) {
+    let aborted = false;
+    let abortController = new AbortController();
+    let reconnectTimeout = null;
+    let reconnectAttempts = 0;
+    const MAX_RECONNECT_ATTEMPTS = 5;
+    const INITIAL_RETRY_DELAY = 1000;
+
+    async function connect() {
+      if (aborted) return;
+      abortController = new AbortController();
+
+      const authHeaders = getAuthHeaders();
+      // If no credentials available, notify error callback without busy-waiting
+      if (!authHeaders['Authorization'] && !authHeaders['X-API-Key']) {
+        console.warn('SSE: No authentication credentials present for streaming.');
+        if (onError) onError(new ApiError(401, 'No authentication credentials for SSE stream'));
+        return;
+      }
+
       try {
-        const payload = JSON.parse(event.data);
-        if (onEvent) onEvent(payload);
-      } catch (_) {}
+        const response = await fetch(`${BACKEND_API_URL}/events/stream`, {
+          method: 'GET',
+          headers: {
+            'Accept': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            ...authHeaders
+          },
+          signal: abortController.signal
+        });
+
+        if (!response.ok) {
+          const status = response.status;
+          const body = await response.text().catch(() => '');
+          if (status === 401 || status === 403) {
+            console.error(`SSE Authentication failed (HTTP ${status}):`, body);
+            if (onError) onError(new ApiError(status, body || 'Unauthorized SSE stream'));
+            // Do not reconnect automatically on 401/403
+            return;
+          }
+          throw new ApiError(status, `SSE Connection Error: ${response.statusText}`);
+        }
+
+        reconnectAttempts = 0; // Reset on successful HTTP 200 stream establishment
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (!aborted) {
+          const { done, value } = await reader.read();
+          if (done) {
+            break;
+          }
+
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop() || '';
+
+          for (const block of parts) {
+            const lines = block.split('\n');
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (trimmed.startsWith('data:')) {
+                const dataStr = trimmed.slice(5).trim();
+                if (dataStr) {
+                  try {
+                    const payload = JSON.parse(dataStr);
+                    if (onEvent) onEvent(payload);
+                  } catch (_) {}
+                }
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (aborted || err.name === 'AbortError') {
+          return; // Deliberate teardown/unmount
+        }
+        console.warn('SSE stream disconnected:', err.message || err);
+        if (onError) onError(err);
+
+        // Exponential backoff reconnect
+        if (!aborted && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+          reconnectAttempts++;
+          const delay = Math.min(INITIAL_RETRY_DELAY * Math.pow(1.5, reconnectAttempts), 15000);
+          reconnectTimeout = setTimeout(connect, delay);
+        }
+      }
+    }
+
+    connect();
+
+    return () => {
+      aborted = true;
+      if (reconnectTimeout) clearTimeout(reconnectTimeout);
+      abortController.abort();
     };
-    eventSource.onerror = (err) => {
-      console.warn('SSE EventSource status check:', err);
-    };
-    return () => eventSource.close();
   },
 
   async getTickets(filters = {}) {
@@ -125,10 +223,18 @@ export const apiService = {
     if (projKey && projKey !== 'ALL') params.append('project_key', projKey);
     if (filters.status && filters.status !== 'ALL') params.append('status', filters.status);
     if (filters.search) params.append('search', filters.search);
+    if (filters.priority && filters.priority !== 'ALL') params.append('priority', filters.priority);
+    if (filters.severity && filters.severity !== 'ALL') params.append('severity', filters.severity);
+    if (filters.page) params.append('page', String(filters.page));
+    if (filters.limit) params.append('limit', String(filters.limit));
     if (isForce) params.append('force_refresh', 'true');
 
-    const endpoint = `/tickets?${params.toString()}`;
-    const data = await api(endpoint).catch(() => ({ tickets: [] }));
+    const queryStr = params.toString();
+    const endpoint = `/tickets${queryStr ? `?${queryStr}` : ''}`;
+    const data = await api(endpoint).catch((err) => {
+      console.warn("Failed to fetch tickets from backend:", err.message);
+      return { count: 0, total: 0, tickets: [] };
+    });
 
     if (data && data.tickets && Array.isArray(data.tickets)) {
       liveTicketsCache = data.tickets;
@@ -149,11 +255,22 @@ export const apiService = {
 
     // Check memory cache first if force is false
     if (!force) {
-      const cached = liveTicketsCache.find(t => t.id.toUpperCase() === cleanId);
+      const cached = liveTicketsCache.find(t => t.id && t.id.toUpperCase() === cleanId);
       if (cached) return cached;
     }
 
-    // Fetch directly from backend REST endpoint
+    // 1. Fetch directly from backend ticket endpoint
+    try {
+      const ticket = await api(`/tickets/${cleanId}`);
+      if (ticket && ticket.id) {
+        const idx = liveTicketsCache.findIndex(t => t.id && t.id.toUpperCase() === cleanId);
+        if (idx >= 0) liveTicketsCache[idx] = ticket;
+        else liveTicketsCache.push(ticket);
+        return ticket;
+      }
+    } catch (_) {}
+
+    // 2. Fetch directly from backend Jira REST endpoint as fallback
     try {
       const data = await api(`/jira/issues/${cleanId}`);
       if (data && data.key) {
@@ -168,20 +285,30 @@ export const apiService = {
         let sfdcUrl = "";
         let isResolvedByClaude = false;
 
+        let isSimulated = false;
+        let verificationFailed = false;
+
         comments.forEach(c => {
           const bodyText = extractDescriptionText(c.body);
-          if (bodyText && (
-            bodyText.includes("Salesforce Case ID") || 
-            bodyText.includes("Salesforce ID") || 
-            bodyText.includes("Claude SDK Agent") || 
-            bodyText.includes("AI Agent Resolution") || 
-            bodyText.includes("Resolution Plan Approved")
-          )) {
-            if (isJiraResolved) isResolvedByClaude = true;
-            const match = bodyText.match(/(500[A-Za-z0-9]+|01I[A-Za-z0-9]+|00N[A-Za-z0-9]+|a04[A-Za-z0-9]+|001[A-Za-z0-9]+|00Q[A-Za-z0-9]+)/);
-            if (match) sfdcCaseId = match[0];
-            const urlMatch = bodyText.match(/https:\/\/[^\s\)\n]+/);
-            if (urlMatch) sfdcUrl = urlMatch[0];
+          if (bodyText) {
+            if (bodyText.includes("[SIMULATED EXECUTION]") || bodyText.includes("Simulation Mode") || bodyText.includes("Simulation mode")) {
+              isSimulated = true;
+            }
+            if (bodyText.includes("[VERIFICATION FAILED]")) {
+              verificationFailed = true;
+            }
+            if (bodyText.includes("Salesforce Case ID") ||
+              bodyText.includes("Salesforce ID") ||
+              bodyText.includes("Claude SDK Agent") ||
+              bodyText.includes("AI Agent Resolution") ||
+              bodyText.includes("Resolution Plan Approved")
+            ) {
+              if (isJiraResolved && !isSimulated && !verificationFailed) isResolvedByClaude = true;
+              const match = bodyText.match(/(500[A-Za-z0-9]+|01I[A-Za-z0-9]+|00N[A-Za-z0-9]+|a04[A-Za-z0-9]+|001[A-Za-z0-9]+|00Q[A-Za-z0-9]+)/);
+              if (match) sfdcCaseId = match[0];
+              const urlMatch = bodyText.match(/https:\/\/[^\s\)\n]+/);
+              if (urlMatch) sfdcUrl = urlMatch[0];
+            }
           }
         });
 
@@ -196,7 +323,7 @@ export const apiService = {
           severity: fields.priority?.name || "Medium",
           operationalPriority: "P2",
           requiresApproval: rawStatusLower === 'awaiting approval' || rawStatusLower === 'pending approval',
-          status: isJiraResolved ? "Resolved" : rawStatus,
+          status: isSimulated ? "Simulated" : (verificationFailed ? "verification_failed" : (isJiraResolved ? "Resolved" : rawStatus)),
           assignee: fields.assignee?.displayName || "Unassigned",
           reporter: fields.reporter?.displayName || "Jira User",
           agentAssigned: "AI Reasoner",
@@ -207,11 +334,13 @@ export const apiService = {
           updatedAt: fields.updated ? new Date(fields.updated).toLocaleString() : "Just now",
           tags: ["Support-Ticket"],
           summary: extractDescriptionText(fields.description) || summary,
-          isResolvedByClaude: isResolvedByClaude || isJiraResolved
+          isSimulated: isSimulated,
+          verificationFailed: verificationFailed,
+          isResolvedByClaude: (!isSimulated && !verificationFailed) && (isResolvedByClaude || isJiraResolved)
         };
 
         // Update memory cache
-        const idx = liveTicketsCache.findIndex(t => t.id.toUpperCase() === cleanId);
+        const idx = liveTicketsCache.findIndex(t => t.id && t.id.toUpperCase() === cleanId);
         if (idx >= 0) {
           liveTicketsCache[idx] = ticketObj;
         } else {
@@ -226,16 +355,29 @@ export const apiService = {
     // Fallback: reload full tickets list if direct fetch failed
     try {
       const all = await this.getTickets({ force: true });
-      const foundInAll = all.find(t => t.id.toUpperCase() === cleanId);
+      const foundInAll = all.find(t => t.id && t.id.toUpperCase() === cleanId);
       if (foundInAll) return foundInAll;
     } catch (_) {}
 
     return null;
   },
 
-  async approveAgentAction(ticketId) {
+  async approveAgentAction(ticketId, actionDetails = {}) {
+    let payload = typeof actionDetails === 'object' && actionDetails !== null ? { ...actionDetails } : {};
+
+    // Ensure mandatory plan_hash is provided; auto-fetch staged plan if missing
+    if (!payload.plan_hash) {
+      try {
+        const plan = await this.getTicketPlan(ticketId);
+        if (plan?.plan_hash) {
+          payload.plan_hash = plan.plan_hash;
+        }
+      } catch (_) {}
+    }
+
     const data = await api(`/tickets/${ticketId}/approve`, {
-      method: 'POST'
+      method: 'POST',
+      body: JSON.stringify(payload)
     });
 
     if (data.status !== 'completed' && data.status !== 'approved' && data.status !== 'success') {
@@ -325,7 +467,7 @@ export const apiService = {
 
   async addCustomTicket(ticketData) {
     const payload = {
-      project_key: ticketData.project_key || ticketData.projectKey || "KAN",
+      project_key: ticketData.project_key || ticketData.projectKey || "",
       summary: ticketData.summary,
       description: ticketData.description,
       issue_type: ticketData.issue_type || ticketData.issueType || "Task",

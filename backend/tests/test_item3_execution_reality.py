@@ -34,8 +34,8 @@ def test_disconnected_and_mocks_off_raises_exception(monkeypatch):
         with pytest.raises((SalesforceNotConnected, RuntimeError, PolicyApprovalRequiredError)):
             fn()
 
-@pytest.mark.asyncio
-async def test_failed_step_yields_verified_false():
+def test_failed_step_yields_verified_false():
+    import asyncio
     from app.services.agents.agent_orchestrator import agent_orchestrator
     plan = {
         "issue_key": "KAN-301",
@@ -49,6 +49,6 @@ async def test_failed_step_yields_verified_false():
             }
         ]
     }
-    res = await agent_orchestrator.execute_approved_plan(plan)
+    res = asyncio.run(agent_orchestrator.execute_approved_plan(plan))
     assert res.get("success") is False, f"Expected success=False, got {res.get('success')}"
     assert res.get("verified") is False, f"Expected verified=False, got {res.get('verified')}"

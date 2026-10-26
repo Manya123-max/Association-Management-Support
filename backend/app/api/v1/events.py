@@ -27,25 +27,29 @@ def broadcast_event(event_type: str, payload: dict):
             logger.warning(f"Error publishing SSE event: {e}")
 
 @router.get("/events/stream")
-async def sse_event_stream(request: Request):
+async def sse_event_stream(
+    request: Request,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
     """
     Server-Sent Events (SSE) stream endpoint.
     Pushes real-time updates for ticket creations, updates, project changes, and sync status.
+    Requires authentication via Bearer token or X-API-Key.
     """
     queue = asyncio.Queue()
     subscriber_queues.add(queue)
 
     async def event_generator() -> AsyncGenerator[str, None]:
         try:
-            yield f"data: {json.dumps({'type': 'connection_established', 'status': 'connected'})}\n\n"
+            yield f"data: {json.dumps({'type': 'connection_established', 'status': 'connected', 'user': current_user.get('username', 'user')})}\n\n"
             while True:
-                if await request.is_disconnected():
-                    break
                 try:
                     data = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"data: {data}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keep-alive heartbeat\n\n"
+                except asyncio.CancelledError:
+                    break
         finally:
             subscriber_queues.discard(queue)
 
@@ -86,8 +90,8 @@ async def get_sync_status():
     except Exception as e:
         logger.warning(f"Database query skipped during sync status check: {e}")
 
-    site_domain = getattr(settings, "jira_base_url", "forcecloudlabs-team.atlassian.net")
-    clean_domain = site_domain.replace("https://", "").replace("http://", "").split("/")[0]
+    site_domain = getattr(settings, "jira_base_url", None) or ""
+    clean_domain = site_domain.replace("https://", "").replace("http://", "").split("/")[0] if site_domain else "unconfigured"
 
     return {
         "status": "connected" if is_connected else "unreachable",

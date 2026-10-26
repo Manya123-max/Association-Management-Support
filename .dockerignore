@@ -1,0 +1,25 @@
+.git
+.gitignore
+.env*
+*.env*
+backend/.env*
+frontend/.env*
+!.env.example
+!.env.staging.example
+!backend/.env.example
+!frontend/.env.example
+node_modules
+frontend/node_modules
+dist
+frontend/dist
+venv
+.venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+*.log
+scratch_*
+_archive/
+analyzed data/
+Ticket_level/

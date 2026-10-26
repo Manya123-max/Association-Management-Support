@@ -93,10 +93,19 @@ DEFAULT_RUNBOOKS: Dict[str, Dict[str, Any]] = {
 }
 
 
+# Authoritative path to tool_registry.json anchored to backend directory tree
+MODULE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DEFAULT_TOOL_REGISTRY_PATH = os.path.join(MODULE_ROOT, "tool_registry.json")
+
+
 class RunbookService:
-    def __init__(self):
+    def __init__(self, registry_file: Optional[str] = None):
         self.runbooks = DEFAULT_RUNBOOKS
-        self.registry_file = "tool_registry.json"
+        self.registry_file = (
+            registry_file
+            or os.getenv("CMS_TOOL_REGISTRY_PATH")
+            or DEFAULT_TOOL_REGISTRY_PATH
+        )
 
     def discover_tools(self) -> Dict[str, List[str]]:
         """
@@ -116,9 +125,9 @@ class RunbookService:
         ]
 
         registry = {
-            "jira": list(set(jira_tools)),
-            "salesforce": list(set(sfdc_tools)),
-            "ops": ops_tools
+            "jira": sorted(list(set(jira_tools))),
+            "salesforce": sorted(list(set(sfdc_tools))),
+            "ops": sorted(list(set(ops_tools)))
         }
 
         try:

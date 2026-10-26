@@ -22,14 +22,14 @@ KNOWN_MCP_TOOLS = {
     "jira_get_issue", "jira_search_issues", "jira_create_issue", "jira_add_comment", 
     "jira_transition_issue", "jira_list_attachments", "jira_get_attachment", "jira_add_attachment",
     "salesforce_verify_connection", "salesforce_get_schema", "salesforce_query_records", 
-    "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
+    "salesforce_create_record", "salesforce_create_case", "salesforce_create_drug_demo_visit", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
     "ops_load_cycle_plan_excel", "ops_provision_user", "ops_deactivate_user", "ops_assign_permission_set",
     "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license"
 }
 
 WRITE_TOOLS = {
-    "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
+    "salesforce_create_record", "salesforce_create_case", "salesforce_create_drug_demo_visit", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
     "ops_load_cycle_plan_excel", "ops_provision_user", "ops_deactivate_user", "ops_assign_permission_set",
     "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",

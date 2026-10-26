@@ -981,9 +981,20 @@ class ClaudeAgentService:
         elif "permission set" in combined_lower or "perm set" in combined_lower or "grant access" in combined_lower:
             tool_used = "ops_assign_permission_set"
             from app.services.ops_mcp_service import ops_mcp_registry
+            from app.services.access_extractor_service import access_extractor_service
+            req = access_extractor_service.extract(raw_ticket)
+            target_user = req.user_email or req.user_id
+            target_perm = req.permission_set_name
+            if not target_user:
+                return {
+                    "status": "needs_info",
+                    "issue_key": clean_key,
+                    "error": "Missing target user email for permission set assignment.",
+                    "requires_approval": False
+                }
             sf_result = await ops_mcp_registry.execute_tool("ops_assign_permission_set", {
-                "username_or_email": "manya.vishwakarma@forcecloudlabs.com",
-                "permission_set_name": "Sales Console User",
+                "username_or_email": target_user,
+                "permission_set_name": target_perm or "Standard Permission Set",
                 "request_key": clean_key
             })
         elif "lead" in combined_lower:
@@ -1043,8 +1054,6 @@ class ClaudeAgentService:
             )
             if not sf_result.get("url") or "lightning/r/Case" in sf_result.get("url", ""):
                 sf_result["url"] = f"{salesforce_service.base_lightning_url}/lightning/setup/ObjectManager/Equipment_Order__c/Details/view"
-            if not sf_result.get("salesforce_id"):
-                sf_result["salesforce_id"] = "01IXX00000016729OBJ"
         elif "relationship" in combined_lower or "add field" in combined_lower or "lookup" in combined_lower:
             tool_used = "create_salesforce_field_and_relationship"
             sf_result = salesforce_service.create_custom_field_and_relationship(
@@ -1064,10 +1073,13 @@ class ClaudeAgentService:
             tool_used = "ingest_excel_cycle_plans"
             from app.services.agents.data_loader_agent import data_loader_agent
             loader_res = await data_loader_agent.load_from_jira_ticket(clean_key)
-            sf_id = loader_res.get("first_record_id") or "a04NS00000UYV05YAH"
-            sf_url = loader_res.get("first_record_url") or f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view"
+            sf_id = loader_res.get("first_record_id")
+            sf_url = loader_res.get("first_record_url") or (f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view" if sf_id else salesforce_service.base_lightning_url)
             sf_result = {
                 "success": loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0,
+                "status": loader_res.get("status", "completed" if loader_res.get("inserted_count", 0) > 0 else "failed"),
+                "simulated": loader_res.get("simulated", False),
+                "verified": loader_res.get("verified", False),
                 "salesforce_id": sf_id,
                 "url": sf_url,
                 "action_performed": loader_res.get("summary_notes") or f"Ingested {loader_res.get('inserted_count', 0)} child records across 5 dependent target/channel/product objects using pre-existing Cycle__c and Cycle_Plan__c master lookups"
@@ -1080,7 +1092,33 @@ class ClaudeAgentService:
                 priority="High"
             )
 
-        if sf_result.get("success"):
+        is_simulated = sf_result.get("status") == "simulated" or sf_result.get("simulated", False)
+        is_verification_failed = sf_result.get("status") == "verification_failed"
+
+        if is_verification_failed:
+            err_msg = sf_result.get("error", "Salesforce read-back verification failed")
+            return {
+                "status": "verification_failed",
+                "verified": False,
+                "simulated": False,
+                "run_id": run_id,
+                "jira_issue_key": clean_key,
+                "error": err_msg
+            }
+
+        if is_simulated:
+            return {
+                "status": "simulated",
+                "simulated": True,
+                "verified": False,
+                "run_id": run_id,
+                "jira_issue_key": clean_key,
+                "user_id": None,
+                "salesforce_result": sf_result,
+                "message": "Operation simulated without external modification; external ticket not resolved."
+            }
+
+        if sf_result.get("success") and sf_result.get("verified", True):
             sf_id = sf_result.get("salesforce_id") or sf_result.get("id")
             sf_url = sf_result.get("url") or f"{salesforce_service.base_lightning_url}"
 
@@ -1114,7 +1152,7 @@ class ClaudeAgentService:
                 "status": "error",
                 "run_id": run_id,
                 "jira_issue_key": clean_key,
-                "error": sf_result.get("error", "Salesforce operation failed")
+                "error": sf_result.get("error", "Salesforce operation failed or unverified")
             }
 
     async def approve_jira_ticket(self, issue_key: str) -> Dict[str, Any]:
@@ -1163,9 +1201,20 @@ class ClaudeAgentService:
         if "permission set" in combined_lower or "perm set" in combined_lower or "grant access" in combined_lower:
             tool_used = "ops_assign_permission_set"
             from app.services.ops_mcp_service import ops_mcp_registry
+            from app.services.access_extractor_service import access_extractor_service
+            req = access_extractor_service.extract(raw_ticket)
+            target_user = req.user_email or req.user_id
+            target_perm = req.permission_set_name
+            if not target_user:
+                return {
+                    "status": "needs_info",
+                    "issue_key": clean_key,
+                    "error": "Missing target user email for permission set assignment.",
+                    "requires_approval": False
+                }
             sf_result = await ops_mcp_registry.execute_tool("ops_assign_permission_set", {
-                "username_or_email": "manya.vishwakarma@forcecloudlabs.com",
-                "permission_set_name": "Sales Console User",
+                "username_or_email": target_user,
+                "permission_set_name": target_perm or "Standard Permission Set",
                 "request_key": clean_key
             })
         elif "lead" in combined_lower:
@@ -1227,7 +1276,50 @@ class ClaudeAgentService:
                 priority="High"
             )
 
-        if sf_result.get("success"):
+        is_simulated = sf_result.get("status") == "simulated" or sf_result.get("simulated", False)
+        is_verification_failed = sf_result.get("status") == "verification_failed"
+
+        if is_verification_failed:
+            err_msg = sf_result.get("error", "Salesforce read-back verification failed")
+            run_store.fail_run(issue_key, f"Verification failed: {err_msg}")
+            comment_text = (
+                f"❌ [VERIFICATION FAILED]\n"
+                f"Manager authorized action, but read-back verification failed against Salesforce:\n"
+                f"{err_msg}"
+            )
+            try:
+                await jira_service.add_comment(issue_key, comment_text)
+            except Exception:
+                pass
+            return {
+                "status": "verification_failed",
+                "verified": False,
+                "simulated": False,
+                "jira_issue_key": issue_key,
+                "salesforce_result": sf_result,
+                "error": err_msg
+            }
+
+        if is_simulated:
+            comment_text = (
+                f"⚠️ [SIMULATED EXECUTION]\n"
+                f"Manager authorized action. Operation simulated without external modification (Simulation Mode).\n"
+                f"External Jira ticket was not transitioned."
+            )
+            try:
+                await jira_service.add_comment(issue_key, comment_text)
+            except Exception:
+                pass
+            return {
+                "status": "simulated",
+                "simulated": True,
+                "verified": False,
+                "jira_issue_key": issue_key,
+                "salesforce_result": sf_result,
+                "message": "Operation simulated without external modification; external ticket not resolved."
+            }
+
+        if sf_result.get("success") and sf_result.get("verified", True):
             sf_id = sf_result.get("salesforce_id")
             sf_url = sf_result.get("url")
 
@@ -1280,7 +1372,7 @@ class ClaudeAgentService:
             run_store.fail_run(issue_key, sf_result.get("error", "Salesforce execution failed"))
 
         return {
-            "status": "approved_and_executed",
+            "status": "approved_and_executed" if (sf_result.get("success") and sf_result.get("verified", True)) else "failed",
             "jira_issue_key": issue_key,
             "salesforce_result": sf_result
         }

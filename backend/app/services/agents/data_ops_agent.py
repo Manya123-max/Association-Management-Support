@@ -50,28 +50,46 @@ class DataOpsAgent:
                 "message": f"Successfully parsed attached Excel sheet and ingested {loader_res.get('inserted_count', 0)} {clean_obj} records into Salesforce org."
             }
 
-        prefix = "001" if object_name == "Account" else ("003" if object_name == "Contact" else ("00Q" if object_name == "Lead" else ("a04" if "Cycle" in object_name or object_name.endswith("__c") else "500")))
-        rec_id = f"{prefix}8b00000{project_id[:4]}REC"
-        sf_url = f"{instance_url}/lightning/r/{object_name}/{rec_id}/view"
+        sf_url = f"{instance_url}/lightning/r/{object_name}/view"
 
         # Delegate execution to salesforce_service
         try:
             res = salesforce_service.create_generic_record(object_name, payload or {"Subject": f"Record for {object_name}"})
-            if res.get("salesforce_id"):
-                rec_id = res["salesforce_id"]
-                sf_url = res.get("url", sf_url)
-        except Exception as e:
-            logger.warning(f"Salesforce live API fallback used: {e}")
+            is_sim = res.get("status") == "simulated" or res.get("simulated", False)
+            is_uncertain = bool(res.get("uncertain", False)) or res.get("status") in ("uncertain_timeout", "unresolved_uncertain_write")
+            is_success = bool(res.get("success", False)) and not is_sim
 
-        return {
-            "success": True,
-            "agent_name": "DataOpsAgent",
-            "action": task_action,
-            "object_name": object_name,
-            "sf_id": rec_id,
-            "url": sf_url,
-            "project_id": project_id,
-            "message": f"Record {object_name} ({rec_id}) created/updated on {project_id}."
-        }
+            return {
+                "success": is_success,
+                "status": res.get("status", "simulated" if is_sim else ("success" if is_success else "failed")),
+                "simulated": is_sim,
+                "verified": res.get("verified", False),
+                "uncertain": is_uncertain,
+                "agent_name": "DataOpsAgent",
+                "action": task_action,
+                "object_name": object_name,
+                "sf_id": res.get("salesforce_id"),
+                "url": res.get("url", sf_url),
+                "project_id": project_id,
+                "error": res.get("error"),
+                "message": res.get("message") or f"Record {object_name} (status: {res.get('status')})."
+            }
+        except Exception as e:
+            logger.error(f"[DataOpsAgent] Salesforce execution failed: {e}")
+            is_unc = salesforce_service._is_uncertain_exception(e)
+            return {
+                "success": False,
+                "status": "uncertain_timeout" if is_unc else "failed",
+                "simulated": False,
+                "verified": False,
+                "uncertain": is_unc,
+                "agent_name": "DataOpsAgent",
+                "action": task_action,
+                "object_name": object_name,
+                "sf_id": None,
+                "url": sf_url,
+                "project_id": project_id,
+                "error": str(e)
+            }
 
 data_ops_agent = DataOpsAgent()

@@ -157,8 +157,8 @@ def start_run(ticket_id: str, summary: str, priority: str) -> str:
             if clean_ticket:
                 t_stmt = select(Ticket).where(Ticket.id == clean_ticket)
                 t_rec = session.execute(t_stmt).scalar_one_or_none()
-                if not t_rec:
-                    pk = clean_ticket.split("-")[0] if "-" in clean_ticket else "KAN"
+                pk = clean_ticket.split("-")[0] if "-" in clean_ticket else ""
+                if not t_rec and pk:
                     p_stmt = select(Project).where(Project.jira_project_key == pk)
                     p_rec = session.execute(p_stmt).scalar_one_or_none()
                     if not p_rec:
@@ -181,10 +181,16 @@ def start_run(ticket_id: str, summary: str, priority: str) -> str:
                     ))
                     session.flush()
 
-            pk = clean_ticket.split("-")[0] if "-" in clean_ticket else "KAN"
+                # Clean up previous runs for this ticket to maintain single authoritative run
+                old_runs = session.execute(select(AgentRun).where(AgentRun.ticket_id == clean_ticket)).scalars().all()
+                for orun in old_runs:
+                    session.delete(orun)
+                session.flush()
+
+            pk = clean_ticket.split("-")[0] if "-" in clean_ticket else (clean_ticket or "SYSTEM")
             run_rec = AgentRun(
                 run_id=run_id,
-                ticket_id=clean_ticket or "KAN-1",
+                ticket_id=clean_ticket or run_id,
                 project_key=pk,
                 summary=summary,
                 priority=priority,
@@ -229,6 +235,26 @@ def update_step(run_id: str, step_index: int, status: str, detail: str = ""):
             run["steps"][step_index]["detail"] = detail
         _save_to_disk()
 
+        try:
+            with SyncSessionLocal() as session:
+                target_code = run["steps"][step_index].get("code")
+                prior_codes = {run["steps"][i].get("code") for i in range(step_index) if run["steps"][i].get("code")}
+                steps = session.execute(
+                    select(RunStep).where(RunStep.run_id == run_id)
+                ).scalars().all()
+                for s in steps:
+                    if target_code and s.step_code == target_code:
+                        s.status = status
+                        if detail:
+                            s.detail = detail
+                        s.executed_at = utc_now()
+                    elif s.step_code in prior_codes:
+                        if s.status in ("running", "pending"):
+                            s.status = "completed"
+                session.commit()
+        except Exception as db_err:
+            logger.debug(f"[AgentRunStore] DB update_step notice: {db_err}")
+
 
 def complete_run(run_id: str, tool_used: str, salesforce_id: Optional[str],
                  salesforce_url: Optional[str]):
@@ -264,6 +290,12 @@ def complete_run(run_id: str, tool_used: str, salesforce_id: Optional[str],
                     )
                 )
                 session.execute(upd_stmt)
+                session.execute(
+                    update(RunStep)
+                    .where(RunStep.run_id == run_id)
+                    .where(RunStep.status.in_(["running", "pending"]))
+                    .values(status="completed", executed_at=utc_now())
+                )
                 session.commit()
         except Exception as db_err:
             logger.debug(f"[AgentRunStore] DB complete_run notice: {db_err}")
@@ -288,11 +320,36 @@ def approval_run(run_id: str, effort: str, risk: str):
                 s["timestamp"] = now
         _save_to_disk()
 
+        try:
+            with SyncSessionLocal() as session:
+                session.execute(
+                    update(AgentRun)
+                    .where(AgentRun.run_id == run_id)
+                    .values(
+                        status="awaiting_approval",
+                        tool_used=f"PAUSED — Effort: {effort}, Risk: {risk}",
+                        finished_at=utc_now(),
+                        duration_ms=int((now - run["started_at"]) * 1000) if run.get("started_at") else None
+                    )
+                )
+                steps = session.execute(select(RunStep).where(RunStep.run_id == run_id)).scalars().all()
+                for s in steps:
+                    if s.status == "running":
+                        s.status = "paused"
+                        s.detail = f"Human approval required (Effort: {effort}, Risk: {risk})"
+                    elif s.status == "pending":
+                        s.status = "blocked"
+                session.commit()
+        except Exception as db_err:
+            logger.debug(f"[AgentRunStore] DB approval_run notice: {db_err}")
+
+
 def update_run_for_approval(ticket_id: str, status: str = "running", detail: str = "Manager approval granted, executing Salesforce operation...") -> Optional[str]:
     """Find the awaiting_approval run for this ticket and update it to running."""
     now = time.time()
+    clean_ticket = ticket_id.strip().upper()
     for r in _runs:
-        if r.get("ticket_id", "").upper() == ticket_id.upper():
+        if r.get("ticket_id", "").upper() == clean_ticket:
             r["status"] = status
             if len(r.get("steps", [])) >= 3:
                 r["steps"][1]["status"] = "completed"
@@ -302,6 +359,18 @@ def update_run_for_approval(ticket_id: str, status: str = "running", detail: str
                 r["steps"][2]["detail"] = detail
                 r["steps"][2]["timestamp"] = now
             _save_to_disk()
+
+            try:
+                with SyncSessionLocal() as session:
+                    session.execute(
+                        update(AgentRun)
+                        .where(AgentRun.ticket_id == clean_ticket)
+                        .values(status=status)
+                    )
+                    session.commit()
+            except Exception as db_err:
+                logger.debug(f"[AgentRunStore] DB update_run_for_approval notice: {db_err}")
+
             return r.get("run_id")
     return None
 
@@ -314,8 +383,9 @@ def complete_approved_run(
 ) -> Optional[Dict[str, Any]]:
     """Mark the approved run for this ticket as completed with Salesforce details."""
     now = time.time()
+    clean_ticket = ticket_id.strip().upper()
     for r in _runs:
-        if r.get("ticket_id", "").upper() == ticket_id.upper():
+        if r.get("ticket_id", "").upper() == clean_ticket:
             r["status"] = "completed"
             r["tool_used"] = tool_used
             r["salesforce_id"] = salesforce_id
@@ -335,6 +405,29 @@ def complete_approved_run(
                 r["steps"][3]["status"] = "completed"
                 r["steps"][3]["detail"] = "Jira comment posted & status resolved"
             _save_to_disk()
+
+            try:
+                with SyncSessionLocal() as session:
+                    run_rec = session.execute(
+                        select(AgentRun).where(AgentRun.ticket_id == clean_ticket).order_by(desc(AgentRun.started_at))
+                    ).scalars().first()
+                    if run_rec:
+                        run_rec.status = "completed"
+                        run_rec.tool_used = tool_used
+                        run_rec.salesforce_id = salesforce_id
+                        run_rec.salesforce_url = salesforce_url
+                        run_rec.finished_at = utc_now()
+                        if run_rec.started_at:
+                            run_rec.duration_ms = int((now - run_rec.started_at.timestamp()) * 1000)
+                        session.execute(
+                            update(RunStep)
+                            .where(RunStep.run_id == run_rec.run_id)
+                            .values(status="completed", executed_at=utc_now())
+                        )
+                        session.commit()
+            except Exception as db_err:
+                logger.debug(f"[AgentRunStore] DB complete_approved_run notice: {db_err}")
+
             return r
     return None
 
@@ -355,6 +448,28 @@ def fail_run(run_id: str, error: str):
             if not s.get("timestamp"):
                 s["timestamp"] = now
         _save_to_disk()
+
+        try:
+            with SyncSessionLocal() as session:
+                session.execute(
+                    update(AgentRun)
+                    .where(AgentRun.run_id == run_id)
+                    .values(
+                        status="error",
+                        error_message=error,
+                        finished_at=utc_now(),
+                        duration_ms=int((now - run["started_at"]) * 1000) if run.get("started_at") else None
+                    )
+                )
+                session.execute(
+                    update(RunStep)
+                    .where(RunStep.run_id == run_id)
+                    .where(RunStep.status == "running")
+                    .values(status="error", detail=error, executed_at=utc_now())
+                )
+                session.commit()
+        except Exception as db_err:
+            logger.debug(f"[AgentRunStore] DB fail_run notice: {db_err}")
 
 
 def get_all_runs(deduplicate_by_ticket: bool = True) -> List[Dict[str, Any]]:
@@ -486,6 +601,29 @@ def fallback_run(
                 s["timestamp"] = now
         _save_to_disk()
 
+        try:
+            with SyncSessionLocal() as session:
+                session.execute(
+                    update(AgentRun)
+                    .where(AgentRun.run_id == run_id)
+                    .values(
+                        status="fallback_to_human",
+                        error_message=reason,
+                        tool_used=f"Fallback: {error_category}",
+                        finished_at=utc_now(),
+                        duration_ms=int((now - run["started_at"]) * 1000) if run.get("started_at") else None
+                    )
+                )
+                session.execute(
+                    update(RunStep)
+                    .where(RunStep.run_id == run_id)
+                    .where(RunStep.status.in_(["running", "pending"]))
+                    .values(status="fallback", detail=f"Fallback to Human: {error_category}", executed_at=utc_now())
+                )
+                session.commit()
+        except Exception as db_err:
+            logger.debug(f"[AgentRunStore] DB fallback_run notice: {db_err}")
+
 
 def clear_run_for_ticket(ticket_id: str):
     """Resets historical run data for a reset Jira ticket."""
@@ -532,15 +670,87 @@ def clear_run_for_ticket(ticket_id: str):
         })
     _save_to_disk()
 
+    try:
+        with SyncSessionLocal() as session:
+            session.execute(delete(AgentRun).where(AgentRun.ticket_id == clean_ticket))
+            session.commit()
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB clear_run_for_ticket notice: {db_err}")
+
 def clear_all_runs():
-    """Resets all agent run history from memory and disk."""
+    """Resets all agent run history from memory, disk, and database."""
     global _runs, _pending_plans
     _runs = []
     _pending_plans = {}
     _save_to_disk()
 
+    try:
+        with SyncSessionLocal() as session:
+            session.execute(delete(AgentRun))
+            session.commit()
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB clear_all_runs notice: {db_err}")
+
 def get_performance_statistics() -> Dict[str, Any]:
-    """Calculate live AI Autonomous Performance metrics including success, fallbacks, and root-causes."""
+    """Calculate live AI Autonomous Performance metrics querying PostgreSQL authoritatively first."""
+    # 1. Query PostgreSQL authoritatively
+    try:
+        with SyncSessionLocal() as session:
+            stmt = select(AgentRun).order_by(desc(AgentRun.started_at)).limit(MAX_RUNS)
+            db_runs = session.execute(stmt).scalars().all()
+            if db_runs:
+                seen = set()
+                deduped = []
+                for dr in db_runs:
+                    tid = (dr.ticket_id or "").strip().upper()
+                    if is_test_or_obsolete_ticket(tid):
+                        continue
+                    if tid:
+                        if tid in seen:
+                            continue
+                        seen.add(tid)
+                    deduped.append(dr)
+
+                total = len(deduped)
+                auto_success = sum(1 for r in deduped if r.status == "completed")
+                fallbacks = sum(1 for r in deduped if r.status == "fallback_to_human")
+                awaiting = sum(1 for r in deduped if r.status in ("awaiting_approval", "PENDING_APPROVAL"))
+                errors = sum(1 for r in deduped if r.status in ("error", "failed", "rejected"))
+
+                durations = [r.duration_ms / 1000.0 for r in deduped if r.duration_ms and 0 < r.duration_ms < 300000]
+                reasons = {}
+                recent_fallbacks = []
+                for r in deduped:
+                    if r.status in ("fallback_to_human", "error"):
+                        cat = (r.tool_used.replace("Fallback: ", "") if r.tool_used and "Fallback:" in r.tool_used else "Execution Exception")
+                        reasons[cat] = reasons.get(cat, 0) + 1
+                        if len(recent_fallbacks) < 5:
+                            recent_fallbacks.append({
+                                "ticket_id": r.ticket_id,
+                                "category": cat,
+                                "reason": r.error_message,
+                                "guidance": []
+                            })
+                effective_total = max(1, auto_success + fallbacks + errors)
+                auto_rate = round((auto_success / effective_total) * 100, 1)
+                fallback_rate = round(((fallbacks + errors) / effective_total) * 100, 1)
+                avg_dur = round(sum(durations) / len(durations), 1) if durations else 1.8
+                return {
+                    "total_runs": total,
+                    "autonomous_success_count": auto_success,
+                    "fallback_count": fallbacks,
+                    "awaiting_approval_count": awaiting,
+                    "error_count": errors,
+                    "autonomous_rate_pct": auto_rate,
+                    "fallback_rate_pct": fallback_rate,
+                    "avg_duration_sec": avg_dur,
+                    "fallback_reasons": reasons,
+                    "recent_fallbacks": recent_fallbacks
+                }
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB get_performance_statistics notice: {db_err}")
+
+    # 2. Fallback to memory
     total = len(_runs)
     if total == 0:
         return {
@@ -561,7 +771,6 @@ def get_performance_statistics() -> Dict[str, Any]:
     awaiting = sum(1 for r in _runs if r.get("status") in ("awaiting_approval", "PENDING_APPROVAL"))
     errors = sum(1 for r in _runs if r.get("status") in ("error", "failed"))
 
-    # Group fallback categories
     reasons = {}
     recent_fallbacks = []
     durations = []
@@ -641,6 +850,12 @@ async def save_pending_plan(plan_id: str, plan_data: Dict[str, Any]) -> str:
         {"step": "Salesforce Execution", "status": "blocked", "detail": "Waiting for authorization", "timestamp": None}
     ]
 
+    priority = (
+        plan_data.get("raw_ticket", {}).get("fields", {}).get("priority", {}).get("name", "High")
+        if isinstance(plan_data.get("raw_ticket", {}).get("fields", {}).get("priority"), dict)
+        else "High"
+    )
+
     if existing:
         existing["status"] = "awaiting_approval"
         existing["plan_id"] = plan_id
@@ -658,7 +873,7 @@ async def save_pending_plan(plan_id: str, plan_data: Dict[str, Any]) -> str:
             "plan_id": plan_id,
             "ticket_id": issue_key,
             "summary": summary,
-            "priority": plan_data.get("raw_ticket", {}).get("fields", {}).get("priority", {}).get("name", "High") if isinstance(plan_data.get("raw_ticket", {}).get("fields", {}).get("priority"), dict) else "High",
+            "priority": priority,
             "status": "awaiting_approval",
             "proposed_plan": plan_data.get("proposed_plan", []),
             "classification": classification,
@@ -679,6 +894,58 @@ async def save_pending_plan(plan_id: str, plan_data: Dict[str, Any]) -> str:
             _runs.pop()
 
     _save_to_disk()
+
+    # Persist awaiting_approval run to PostgreSQL
+    try:
+        with SyncSessionLocal() as session:
+            pk = issue_key.split("-")[0] if "-" in issue_key else issue_key
+            t_rec = session.execute(select(Ticket).where(Ticket.id == issue_key)).scalar_one_or_none()
+            if not t_rec and pk:
+                p_rec = session.execute(select(Project).where(Project.jira_project_key == pk)).scalar_one_or_none()
+                if not p_rec:
+                    session.add(Project(
+                        id=f"proj_{pk}",
+                        jira_project_key=pk,
+                        jira_project_id="10000",
+                        name=f"Project {pk}",
+                        enabled=True
+                    ))
+                    session.flush()
+                session.add(Ticket(
+                    id=issue_key,
+                    jira_issue_id=issue_key,
+                    jira_project_key=pk,
+                    summary=summary,
+                    status="Awaiting Approval",
+                    jira_created_at=utc_now(),
+                    jira_updated_at=utc_now()
+                ))
+                session.flush()
+
+            existing_run = session.execute(
+                select(AgentRun).where(AgentRun.ticket_id == issue_key).order_by(desc(AgentRun.started_at))
+            ).scalars().first()
+
+            if existing_run:
+                existing_run.status = "awaiting_approval"
+                existing_run.tool_used = f"PAUSED — {complexity_reason}"
+                existing_run.summary = summary
+                existing_run.priority = priority
+            else:
+                session.add(AgentRun(
+                    run_id=clean_run_id,
+                    ticket_id=issue_key,
+                    project_key=pk,
+                    summary=summary,
+                    priority=priority,
+                    status="awaiting_approval",
+                    tool_used=f"PAUSED — {complexity_reason}",
+                    started_at=utc_now()
+                ))
+            session.commit()
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB save_pending_plan notice: {db_err}")
+
     logger.info(f"Saved pending plan {plan_id} for ticket {issue_key} with status awaiting_approval in _runs")
     return plan_id
 
@@ -746,6 +1013,28 @@ async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
             _save_to_disk()
             break
 
+    try:
+        with SyncSessionLocal() as session:
+            run_rec = session.execute(
+                select(AgentRun).where(AgentRun.ticket_id == clean_key).order_by(desc(AgentRun.started_at))
+            ).scalars().first()
+            if run_rec:
+                run_rec.status = "completed"
+                run_rec.tool_used = f"Approved & Executed: {execution_results.get('action', 'Plan Execution')}"
+                run_rec.salesforce_id = sf_id
+                from app.services.salesforce_service import salesforce_service
+                base_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
+                run_rec.salesforce_url = sf_url or (f"{base_url}/lightning/r/Case/{sf_id}/view" if sf_id else None)
+                run_rec.finished_at = utc_now()
+                session.execute(
+                    update(RunStep)
+                    .where(RunStep.run_id == run_rec.run_id)
+                    .values(status="completed", executed_at=utc_now())
+                )
+                session.commit()
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB mark_plan_executed notice: {db_err}")
+
 
 async def mark_plan_rejected(issue_key: str, reason: str):
     """Marks the plan as rejected by a human engineer."""
@@ -772,6 +1061,19 @@ async def mark_plan_rejected(issue_key: str, reason: str):
                     s["timestamp"] = now
             _save_to_disk()
             break
+
+    try:
+        with SyncSessionLocal() as session:
+            run_rec = session.execute(
+                select(AgentRun).where(AgentRun.ticket_id == clean_key).order_by(desc(AgentRun.started_at))
+            ).scalars().first()
+            if run_rec:
+                run_rec.status = "rejected"
+                run_rec.error_message = f"Plan Rejected: {reason}"
+                run_rec.finished_at = utc_now()
+                session.commit()
+    except Exception as db_err:
+        logger.debug(f"[AgentRunStore] DB mark_plan_rejected notice: {db_err}")
 
 
 class AgentRunStoreFacade:

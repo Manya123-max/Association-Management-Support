@@ -122,30 +122,36 @@ class AgentOrchestrator:
                     
                     if isinstance(payload, dict):
                         payload.setdefault("issue_key", issue_key)
+                        if plan.get("applied_sf_id") or plan.get("salesforce_id"):
+                            payload.setdefault("applied_sf_id", plan.get("applied_sf_id") or plan.get("salesforce_id"))
+                            payload.setdefault("salesforce_id", plan.get("applied_sf_id") or plan.get("salesforce_id"))
+                        if plan.get("uncertain_write"):
+                            payload["uncertain_write"] = True
 
                     if action in ["ASSIGN_PERM_SET", "reset_password", "unlock_user", "CREATE_USER"]:
                         from app.services.agents.identity_access_agent import identity_access_agent
                         res = await identity_access_agent.execute_identity_task(action, payload, project_id)
                         step_res["result"] = res
-                        if not primary_sf_id and res.get("sf_id"):
-                            primary_sf_id = res["sf_id"]
+                        if not primary_sf_id and (res.get("sf_id") or res.get("salesforce_id")):
+                            primary_sf_id = res.get("sf_id") or res.get("salesforce_id")
                             primary_url = res.get("url")
                     elif action == "TOOLING_DDL_FIELD":
                         from app.services.agents.schema_admin_agent import schema_admin_agent
                         res = await schema_admin_agent.execute_schema_task(action, obj_name, payload, project_id)
                         step_res["result"] = res
-                        if not primary_sf_id and res.get("sf_id"):
-                            primary_sf_id = res["sf_id"]
+                        if not primary_sf_id and (res.get("sf_id") or res.get("salesforce_id")):
+                            primary_sf_id = res.get("sf_id") or res.get("salesforce_id")
                             primary_url = res.get("url")
                     elif action in ["CREATE_RECORD", "BULK_INSERT", "PATCH_RECORD", "PARSE_EXCEL_SHEET", "PARSE_EXCEL", "BULK_LOAD", "DATA_LOAD", "BATCH_CREATE", "PARSE_SPREADSHEET"]:
                         from app.services.agents.data_ops_agent import data_ops_agent
                         res = await data_ops_agent.execute_data_task(action, obj_name, payload, project_id)
                         step_res["result"] = res
-                        if res.get("sf_id") or res.get("url"):
-                            if not primary_sf_id and res.get("sf_id"):
-                                primary_sf_id = res["sf_id"]
-                            if res.get("url"):
-                                primary_url = res.get("url")
+                        found_sf_id = res.get("sf_id") or res.get("salesforce_id") or res.get("id")
+                        if found_sf_id:
+                            if not primary_sf_id:
+                                primary_sf_id = found_sf_id
+                        if res.get("url"):
+                            primary_url = res.get("url")
                     elif action in ["DIAGNOSE_FEATURE", "FEATURE_TOGGLE"]:
                         from app.services.agents.app_feature_agent import app_feature_agent
                         res = await app_feature_agent.execute_feature_task(action, payload, project_id)
@@ -155,31 +161,79 @@ class AgentOrchestrator:
                             "error": f"Unsupported or unrecognized plan action: '{action}'"
                         }
                         step_res["result"] = res
+
+                    # Durably record external mutation immediately upon external success
+                    if primary_sf_id:
+                        try:
+                            from app.services.approval_store import approval_store
+                            approval_store.mark_externally_applied(
+                                issue_key=issue_key,
+                                salesforce_id=primary_sf_id,
+                                details={"step": step_num, "action": action, "url": primary_url}
+                            )
+                        except Exception as persist_err:
+                            logger.warning(f"Could not persist externally_applied state immediately: {persist_err}")
+
                     # Check step result success flag
                     if isinstance(res, dict) and res.get("success") is False:
                         err_msg = res.get("error") or f"Step {step_num} ({action}) returned failure"
-                        step_res["status"] = "failed"
+                        is_uncertain = bool(res.get("uncertain", False)) or res.get("status") in ("uncertain_timeout", "unresolved_uncertain_write")
+                        step_res["status"] = res.get("status") or "failed"
                         step_res["error"] = err_msg
+                        step_res["uncertain"] = is_uncertain
                         executed_results.append(step_res)
+
+                        if is_uncertain and not primary_sf_id:
+                            try:
+                                from app.services.approval_store import approval_store
+                                approval_store.mark_externally_uncertain(
+                                    issue_key=issue_key,
+                                    details={"step": step_num, "action": action, "target_system": target_sys, "object_name": obj_name},
+                                    error=err_msg
+                                )
+                            except Exception as persist_err:
+                                logger.warning(f"Could not persist externally_uncertain state immediately: {persist_err}")
+
                         return {
                             "success": False,
                             "verified": False,
-                            "status": "failed",
+                            "uncertain": is_uncertain,
+                            "status": res.get("status") or "failed",
                             "issue_key": issue_key,
+                            "sf_id": primary_sf_id,
+                            "url": primary_url,
                             "error": err_msg,
                             "failed_step": step_res,
                             "results": executed_results
                         }
                 except Exception as ex:
                     logger.error(f"Error executing step {step_num} for {issue_key}: {ex}")
-                    step_res["status"] = "failed"
+                    from app.services.salesforce_service import salesforce_service
+                    is_unc = salesforce_service._is_uncertain_exception(ex) if target_sys == "Salesforce" else False
+                    step_res["status"] = "uncertain_timeout" if is_unc else "failed"
                     step_res["error"] = str(ex)
+                    step_res["uncertain"] = is_unc
                     executed_results.append(step_res)
+
+                    if is_unc and not primary_sf_id:
+                        try:
+                            from app.services.approval_store import approval_store
+                            approval_store.mark_externally_uncertain(
+                                issue_key=issue_key,
+                                details={"step": step_num, "action": action, "target_system": target_sys, "object_name": obj_name},
+                                error=str(ex)
+                            )
+                        except Exception as persist_err:
+                            logger.warning(f"Could not persist externally_uncertain state immediately: {persist_err}")
+
                     return {
                         "success": False,
                         "verified": False,
-                        "status": "failed",
+                        "uncertain": is_unc,
+                        "status": "uncertain_timeout" if is_unc else "failed",
                         "issue_key": issue_key,
+                        "sf_id": primary_sf_id,
+                        "url": primary_url,
                         "error": str(ex),
                         "failed_step": step_res,
                         "results": executed_results
@@ -189,6 +243,43 @@ class AgentOrchestrator:
 
         if not primary_url:
             primary_url = f"{salesforce_service.base_lightning_url}/lightning/o/Case/home"
+
+        any_simulated = any(
+            (isinstance(s.get("result"), dict) and (s.get("result", {}).get("simulated") or s.get("result", {}).get("status") == "simulated"))
+            for s in executed_results
+        )
+        any_verification_failed = any(
+            (isinstance(s.get("result"), dict) and s.get("result", {}).get("status") == "verification_failed")
+            for s in executed_results
+        )
+
+        if any_verification_failed:
+            return {
+                "success": False,
+                "verified": False,
+                "simulated": False,
+                "status": "verification_failed",
+                "issue_key": issue_key,
+                "sf_id": primary_sf_id,
+                "url": primary_url,
+                "steps_executed": len(executed_results),
+                "results": executed_results,
+                "error": "One or more steps failed read-back verification against external system"
+            }
+
+        if any_simulated:
+            return {
+                "success": False,
+                "verified": False,
+                "simulated": True,
+                "status": "simulated",
+                "issue_key": issue_key,
+                "sf_id": None,
+                "url": primary_url,
+                "steps_executed": len(executed_results),
+                "results": executed_results,
+                "message": "Plan execution simulated; external system was not modified."
+            }
 
         notification_service.add_notification(
             ticket_id=issue_key,
@@ -223,7 +314,7 @@ class AgentOrchestrator:
         - Step 3: Synchronize Case record & metadata with SFDC Data Sync Agent
         - Step 4: Validate infrastructure health with CertManager & Infra Agent
         """
-        ticket_id = ticket_data.get("id") or ticket_data.get("key") or "KAN-4"
+        ticket_id = ticket_data.get("id") or ticket_data.get("key") or ticket_data.get("ticket_id") or "INCIDENT-1"
         raw_text = ticket_data.get("summary") or ticket_data.get("description") or "Incident Payload"
 
         sanitized = await log_sanitizer_agent.sanitize_logs(raw_text)
@@ -232,7 +323,8 @@ class AgentOrchestrator:
             "summary": sanitized.get("sanitized_text", raw_text)
         })
         sync_res = await sfdc_sync_agent.synchronize_ticket(ticket_data)
-        infra_res = await infra_cert_agent.inspect_and_renew_cert("api.forcecloudlabs.com")
+        cert_domain = ticket_data.get("domain") or getattr(settings, "domain_name", "api.internal.service")
+        infra_res = await infra_cert_agent.inspect_and_renew_cert(cert_domain)
 
         return {
             "orchestrator": "Multi-Agent Topology Router v2.4",
@@ -248,13 +340,28 @@ class AgentOrchestrator:
 
     def get_agent_status_summary(self) -> List[Dict[str, Any]]:
         """Returns agent operational health metrics matching multi-agent architecture."""
+        active_t = None
+        try:
+            from app.services.agent_run_store import agent_run_store
+            runs = agent_run_store.get_all_runs()
+            for r in runs:
+                if r.get("status") in ("running", "awaiting_approval", "PENDING_APPROVAL"):
+                    active_t = r.get("ticket_id")
+                    break
+            if not active_t and runs:
+                active_t = runs[0].get("ticket_id")
+        except Exception:
+            pass
+
+        ticket_tag = active_t or "Idle"
+
         return [
             {
                 "id": "agent-00",
                 "name": "Coordinator & Classification Agent",
                 "role": "Master Ticket Router & Policy Gatekeeper",
                 "status": "Active",
-                "activeTicket": "KAN-4",
+                "activeTicket": ticket_tag,
                 "uptime": "100%",
                 "totalTokens": "2.15M",
                 "avgLatency": "210ms",
@@ -267,7 +374,7 @@ class AgentOrchestrator:
                 "name": "Nexus AI Engine v3.4",
                 "role": "Primary Autonomous Remediation & Reasoning",
                 "status": "Active",
-                "activeTicket": "KAN-4",
+                "activeTicket": ticket_tag,
                 "uptime": "99.98%",
                 "totalTokens": "1.42M",
                 "avgLatency": "480ms",
@@ -280,7 +387,7 @@ class AgentOrchestrator:
                 "name": "SFDC Data Sync Agent",
                 "role": "Salesforce & Jira Cross-Platform Synchronization",
                 "status": "Active",
-                "activeTicket": "KAN-4",
+                "activeTicket": ticket_tag,
                 "uptime": "100%",
                 "totalTokens": "0 (Deterministic)",
                 "avgLatency": "180ms",
@@ -293,7 +400,7 @@ class AgentOrchestrator:
                 "name": "Log Sanitizer & Auto-Fixer",
                 "role": "Log Ingestion & Privacy Masking",
                 "status": "Active",
-                "activeTicket": "KAN-4",
+                "activeTicket": ticket_tag,
                 "uptime": "99.95%",
                 "totalTokens": "0 (Deterministic)",
                 "avgLatency": "95ms",
@@ -306,7 +413,7 @@ class AgentOrchestrator:
                 "name": "CertManager & Infrastructure Agent",
                 "role": "Security & Certificate Automated Lifecycle",
                 "status": "Active",
-                "activeTicket": "KAN-4",
+                "activeTicket": ticket_tag,
                 "uptime": "100%",
                 "totalTokens": "0 (Deterministic)",
                 "avgLatency": "320ms",
@@ -319,7 +426,7 @@ class AgentOrchestrator:
                 "name": "Salesforce Data Loader Agent",
                 "role": "Spreadsheet-to-CRM Bulk Ingestion Engine",
                 "status": "Active",
-                "activeTicket": "KAN-9",
+                "activeTicket": ticket_tag,
                 "uptime": "99.99%",
                 "totalTokens": "450K",
                 "avgLatency": "390ms",
@@ -332,7 +439,7 @@ class AgentOrchestrator:
                 "name": "Identity & Access Governance Agent",
                 "role": "User Provisioning & Entitlement Manager",
                 "status": "Active",
-                "activeTicket": "NRUC-1",
+                "activeTicket": ticket_tag,
                 "uptime": "100%",
                 "totalTokens": "620K",
                 "avgLatency": "290ms",
@@ -345,7 +452,7 @@ class AgentOrchestrator:
                 "name": "App Feature & Schema DDL Agent",
                 "role": "Custom Object & Field Schema Mutation Engine",
                 "status": "Active",
-                "activeTicket": "KAN-10",
+                "activeTicket": ticket_tag,
                 "uptime": "99.90%",
                 "totalTokens": "980K",
                 "avgLatency": "410ms",

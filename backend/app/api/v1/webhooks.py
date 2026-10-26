@@ -1,9 +1,10 @@
 import hmac
 import hashlib
 import logging
-from fastapi import APIRouter, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status, Depends
 from typing import Dict, Any, Optional
 from app.config import settings
+from app.core.auth import get_current_user
 
 logger = logging.getLogger("jira_webhook")
 logger.setLevel(logging.INFO)
@@ -124,7 +125,8 @@ async def handle_jira_webhook(
         raise HTTPException(status_code=400, detail="Invalid webhook JSON payload.")
 
 @router.get("/jira/recent", response_model=Dict[str, Any])
-async def get_recent_webhooks():
+async def get_recent_webhooks(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns recent webhooks. Requires authentication."""
     return {
         "total": len(received_webhooks),
         "events": received_webhooks[:20]

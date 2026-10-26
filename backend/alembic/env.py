@@ -54,12 +54,23 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+import os
+import logging
+from sqlalchemy import text
+
+logger = logging.getLogger("alembic.env")
+
+# 64-bit integer constant for PostgreSQL advisory locking during migration runs.
+# Prevents concurrent migration runners from applying DDL simultaneously.
+MIGRATION_ADVISORY_LOCK_ID = int(os.getenv("CMS_MIGRATION_LOCK_ID", "84729103"))
+
+
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
     In this scenario we need to create an Engine
     and associate a connection with the context.
-
+    Uses PostgreSQL session-level advisory locking to prevent concurrent migration runs.
     """
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
@@ -68,12 +79,33 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
+        is_postgres = connection.dialect.name == "postgresql"
+        lock_acquired = False
 
-        with context.begin_transaction():
-            context.run_migrations()
+        if is_postgres:
+            logger.info("Acquiring PostgreSQL migration advisory lock (%s)...", MIGRATION_ADVISORY_LOCK_ID)
+            connection.execute(text(f"SELECT pg_advisory_lock({MIGRATION_ADVISORY_LOCK_ID})"))
+            connection.commit()
+            lock_acquired = True
+            logger.info("Acquired PostgreSQL migration advisory lock (%s).", MIGRATION_ADVISORY_LOCK_ID)
+
+        try:
+            context.configure(
+                connection=connection, target_metadata=target_metadata
+            )
+
+            with context.begin_transaction():
+                context.run_migrations()
+        finally:
+            if is_postgres and lock_acquired:
+                try:
+                    if connection.in_transaction():
+                        connection.rollback()
+                    connection.execute(text(f"SELECT pg_advisory_unlock({MIGRATION_ADVISORY_LOCK_ID})"))
+                    connection.commit()
+                    logger.info("Released PostgreSQL migration advisory lock (%s).", MIGRATION_ADVISORY_LOCK_ID)
+                except Exception as unlock_err:
+                    logger.warning("Failed to release migration advisory lock explicitly: %s", unlock_err)
 
 
 if context.is_offline_mode():

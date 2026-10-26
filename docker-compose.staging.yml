@@ -1,0 +1,131 @@
+services:
+  staging-qdrant:
+    image: qdrant/qdrant:v1.11.1
+    container_name: cms_staging_qdrant
+    restart: unless-stopped
+    expose:
+      - "6333"
+      - "6334"
+    volumes:
+      - qdrant_staging_data:/qdrant/storage
+    networks:
+      - cms-staging-network
+
+  staging-redis:
+    image: redis:7.2-alpine
+    container_name: cms_staging_redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${STAGING_REDIS_PASSWORD:?STAGING_REDIS_PASSWORD must be explicitly set in staging environment file}
+    expose:
+      - "6379"
+    volumes:
+      - redis_staging_data:/data
+    networks:
+      - cms-staging-network
+
+  staging-db:
+    image: postgres:16.4-alpine
+    container_name: cms_staging_postgres
+    restart: unless-stopped
+    ports:
+      - "${STAGING_POSTGRES_HOST_PORT:-5435}:5432"
+    expose:
+      - "5432"
+    environment:
+      - POSTGRES_USER=${STAGING_POSTGRES_USER:-cms_staging_user}
+      - POSTGRES_PASSWORD=${STAGING_POSTGRES_PASSWORD:?STAGING_POSTGRES_PASSWORD must be explicitly set in staging environment file}
+      - POSTGRES_DB=${STAGING_POSTGRES_DB:-cms_staging_db}
+    volumes:
+      - postgres_staging_data:/var/lib/postgresql/data
+    networks:
+      - cms-staging-network
+
+  staging-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cms_staging_backend
+    restart: unless-stopped
+    ports:
+      - "${STAGING_BACKEND_HOST_PORT:-8002}:8000"
+    depends_on:
+      - staging-qdrant
+      - staging-redis
+      - staging-db
+    env_file:
+      - ${STAGING_ENV_FILE:-.env.staging}
+    environment:
+      - BACKEND_HOST=0.0.0.0
+      - BACKEND_PORT=8000
+      - ENVIRONMENT=staging
+      - STAGING_ENV_FILE=${STAGING_ENV_FILE:-.env.staging}
+      - QDRANT_HOST=staging-qdrant
+      - QDRANT_PORT=6333
+      - REDIS_HOST=staging-redis
+      - REDIS_PASSWORD=${STAGING_REDIS_PASSWORD:?STAGING_REDIS_PASSWORD must be explicitly set in staging environment file}
+      - POSTGRES_HOST=staging-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${STAGING_POSTGRES_USER:-cms_staging_user}
+      - POSTGRES_PASSWORD=${STAGING_POSTGRES_PASSWORD:?STAGING_POSTGRES_PASSWORD must be explicitly set in staging environment file}
+      - POSTGRES_DB=${STAGING_POSTGRES_DB:-cms_staging_db}
+      - DATABASE_URL=${DATABASE_URL:-}
+    volumes:
+      - cms_staging_data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - cms-staging-network
+
+  staging-migration:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cms_staging_migration
+    profiles:
+      - migration
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      - staging-db
+    env_file:
+      - ${STAGING_ENV_FILE:-.env.staging}
+    environment:
+      - BACKEND_HOST=0.0.0.0
+      - BACKEND_PORT=8000
+      - ENVIRONMENT=staging
+      - STAGING_ENV_FILE=${STAGING_ENV_FILE:-.env.staging}
+      - POSTGRES_HOST=staging-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${STAGING_POSTGRES_USER:-cms_staging_user}
+      - POSTGRES_PASSWORD=${STAGING_POSTGRES_PASSWORD:?STAGING_POSTGRES_PASSWORD must be explicitly set in staging environment file}
+      - POSTGRES_DB=${STAGING_POSTGRES_DB:-cms_staging_db}
+      - DATABASE_URL=${DATABASE_URL:-}
+    networks:
+      - cms-staging-network
+
+  staging-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: cms_staging_frontend
+    restart: unless-stopped
+    ports:
+      - "${STAGING_FRONTEND_HOST_PORT:-3002}:80"
+    depends_on:
+      - staging-backend
+    networks:
+      - cms-staging-network
+
+volumes:
+  cms_staging_data:
+    name: cms_staging_data
+  qdrant_staging_data:
+    name: qdrant_staging_data
+  redis_staging_data:
+    name: redis_staging_data
+  postgres_staging_data:
+    name: postgres_staging_data
+
+networks:
+  cms-staging-network:
+    name: cms-staging-network
+    driver: bridge

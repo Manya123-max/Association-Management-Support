@@ -14,7 +14,7 @@ from app.services.salesforce_service import salesforce_service
 logger = logging.getLogger("mcp_gateway")
 logger.setLevel(logging.INFO)
 
-router = APIRouter(prefix="/mcp", tags=["Model Context Protocol (MCP) Gateway"])
+router = APIRouter(prefix="/mcp", tags=["Model Context Protocol (MCP) Gateway"], dependencies=[Depends(get_current_user)])
 
 WRITE_TOOLS = {
     "salesforce_create_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",

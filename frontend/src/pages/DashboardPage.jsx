@@ -17,8 +17,8 @@ export function DashboardPage() {
   }, []);
 
   const totalCount = tickets ? tickets.length : 0;
-  const resolvedTickets = tickets ? tickets.filter(t => t.isResolvedByClaude || t.status === 'Resolved' || (t.sfdcCaseId && (t.sfdcCaseId.startsWith('500') || t.sfdcCaseId.startsWith('00Q') || t.sfdcCaseId.startsWith('001') || t.sfdcCaseId.startsWith('01I') || t.sfdcCaseId.startsWith('a04')))) : [];
-  const fallbackTickets = tickets ? tickets.filter(t => !resolvedTickets.includes(t) && (t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'fallback_to_human')) : [];
+  const resolvedTickets = tickets ? tickets.filter(t => !t.isSimulated && !t.verificationFailed && (t.isResolvedByClaude || t.status === 'Resolved' || t.status === 'Done' || t.status === 'Closed')) : [];
+  const fallbackTickets = tickets ? tickets.filter(t => !resolvedTickets.includes(t) && (t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'fallback_to_human' || t.status === 'simulated' || t.status === 'verification_failed')) : [];
 
   const effectiveResolved = Math.max(resolvedTickets.length, (perfData?.autonomous_success_count || 0));
   const resolvedCount = effectiveResolved;
@@ -48,7 +48,7 @@ export function DashboardPage() {
       {/* Operational Header Section */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-2 border-b border-outline-variant/15">
         <div className="space-y-1 min-w-0">
-          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">OmniCycle AI Dashboard</h1>
+          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">Customer Support Management Dashboard</h1>
           <p className="text-sm font-normal text-on-surface-variant">
             Monitor live tickets, autonomous reasoning loops, automated resolutions, and human approval queues.
           </p>
@@ -128,7 +128,9 @@ export function DashboardPage() {
             <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">Avg Res. Speed</span>
           </div>
           <div className="py-1">
-            <span className="text-3xl font-bold font-mono text-secondary">1.4s</span>
+            <span className="text-3xl font-bold font-mono text-secondary">
+              {perfData?.avg_duration_sec ? `${perfData.avg_duration_sec}s` : '—'}
+            </span>
           </div>
           <div className="flex items-center justify-between text-[11px] font-medium text-on-surface-variant pt-2 border-t border-outline-variant/15">
             <span>AI Execution</span>
@@ -203,7 +205,7 @@ export function DashboardPage() {
           <div className="pt-2 flex items-center justify-between text-on-surface-variant text-xs font-medium border-t border-outline-variant/10">
             <span className="flex items-center gap-1.5">
               <span className="material-symbols-outlined text-sm text-secondary">offline_bolt</span>
-              AI Agent Active on Jira Project KAN
+              AI Agent Active on Configured Projects
             </span>
           </div>
         </div>
@@ -268,7 +270,7 @@ export function DashboardPage() {
         <div className="p-5 border-b border-outline-variant/15 bg-surface-container-low/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <h2 className="text-base font-bold text-on-surface">Live Operational Incident Feed</h2>
-            <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-xs font-bold uppercase tracking-wider">Jira Project KAN</span>
+            <span className="px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-xs font-bold uppercase tracking-wider">Enabled Projects</span>
           </div>
         </div>
 
@@ -314,9 +316,20 @@ export function DashboardPage() {
                       </span>
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-secondary-container text-on-secondary-container font-bold">
-                        {t.isResolvedByClaude || t.status === 'Resolved' ? 'Resolved' : t.status}
-                      </span>
+                      {t.isResolvedByClaude || t.status === 'Resolved' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-secondary-container text-on-secondary-container font-bold">
+                          Resolved
+                        </span>
+                      ) : (t.requiresApproval || t.status === 'Waiting for Customer' || t.status === 'Pending Approval' || t.status === 'Awaiting Approval') ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-error-container text-on-error-container font-extrabold border border-error/30" title="Internal Human Approval Required (Jira workflow: Waiting for Customer)">
+                          <span className="material-symbols-outlined text-xs">gavel</span>
+                          <span>Awaiting Internal Approval</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs bg-surface-container text-on-surface font-semibold">
+                          {t.status}
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       <div className="flex items-center gap-1 text-xs font-semibold text-on-surface">
@@ -363,7 +376,7 @@ export function DashboardPage() {
             <span>Showing <strong className="text-on-surface font-bold">1-{totalCount}</strong> of <strong className="text-on-surface font-bold">{totalCount}</strong> live items</span>
             <span className="text-outline-variant">•</span>
             <span className="flex items-center gap-1 text-secondary font-bold">
-              <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>4CE Cloud Lab Org Connected
+              <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>Salesforce Org Connected
             </span>
           </div>
         </div>

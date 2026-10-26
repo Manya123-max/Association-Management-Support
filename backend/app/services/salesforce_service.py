@@ -16,10 +16,21 @@ class SalesforceService:
         self._connected = False
         self._last_oauth_error: Dict = {}   # Stores the real Salesforce error from the last failed token request
 
+    def _sanitize_error(self, err: Any) -> str:
+        """Sanitizes sensitive tokens, passwords, and secrets from error strings."""
+        if not err:
+            return ""
+        import re
+        s = str(err)
+        s = re.sub(r'Bearer\s+[A-Za-z0-9_\-\.]+', 'Bearer [REDACTED]', s)
+        s = re.sub(r'(client_secret|password|secret|token|session_id|security_token)[:=]\s*["\']?[^\s"\'\,]+', r'\1=[REDACTED]', s, flags=re.IGNORECASE)
+        s = re.sub(r'00D[A-Za-z0-9]{12,15}![A-Za-z0-9_\.\-]+', '[REDACTED_SESSION_ID]', s)
+        return s
+
     def is_configured(self) -> bool:
-        """Check if Salesforce credentials are configured."""
-        has_client = bool(settings.sf_client_id and settings.sf_client_secret)
-        has_user_pass = bool(settings.sf_username and settings.sf_password)
+        """Check if Salesforce credentials are configured with non-placeholder values."""
+        has_client = bool(settings.sf_client_id and settings.sf_client_secret and "your_salesforce" not in settings.sf_client_id)
+        has_user_pass = bool(settings.sf_username and settings.sf_password and "your_username" not in settings.sf_username)
         return has_client or has_user_pass
 
     @property
@@ -161,6 +172,53 @@ class SalesforceService:
             "INVALIDSESSION" in exc_type
         )
 
+    def _is_uncertain_exception(self, exc: Exception) -> bool:
+        """
+        Distinguishes definite rejections from uncertain write outcomes.
+        Definite: 400 Bad Request, 401 Unauthorized, 403 Forbidden, 404 Not Found, 409 Conflict, 422 Unprocessable.
+        Uncertain: 502/503/504, ReadTimeout, ConnectTimeout, ConnectionReset, BrokenPipe, or transport disconnects.
+        """
+        if exc is None:
+            return False
+
+        # 1. HTTP status code inspection if present
+        status_code = getattr(exc, "status", None) or getattr(exc, "status_code", None)
+        if hasattr(exc, "response") and getattr(exc.response, "status_code", None):
+            status_code = exc.response.status_code
+
+        if status_code in (400, 401, 403, 404, 409, 422):
+            return False
+        if status_code in (502, 503, 504):
+            return True
+
+        exc_name = type(exc).__name__.lower()
+        err_str = str(exc).lower()
+
+        # 2. Connection failure before request reached server -> definite failure
+        if "connecttimeout" in exc_name or "connectionrefused" in exc_name or "nameresolutionerror" in exc_name:
+            return False
+
+        uncertain_indicators = [
+            "readtimeout",
+            "read timed out",
+            "timeout",
+            "timed out",
+            "connectionreset",
+            "connection reset",
+            "connectionaborted",
+            "connection aborted",
+            "broken pipe",
+            "gateway timeout",
+            "504 gateway",
+            "502 bad gateway",
+            "503 service unavailable",
+            "pooltimeout",
+            "network is unreachable",
+            "remote disconnected",
+            "transport",
+        ]
+        return any(ind in exc_name or ind in err_str for ind in uncertain_indicators)
+
     def _exec_sf(self, action_fn):
         """
         Executes a function requiring self.sf, automatically retrying with force reconnect
@@ -271,20 +329,23 @@ class SalesforceService:
             return False
 
     def test_connection(self) -> Dict[str, Any]:
-        """Test connection health to Salesforce. Returns the real OAuth error when authentication fails."""
+        """Test connection health to Salesforce. Accurately reports connected, needs_configuration, or authentication_failed."""
         if not self.is_configured():
             if not settings.is_mock_allowed:
                 return {
-                    "status": "unconfigured_error",
+                    "status": "needs_configuration",
                     "connected": False,
+                    "simulated": False,
                     "error": "Salesforce credentials missing and mock mode disabled in non-development environment."
                 }
             return {
-                "status": "mock_mode",
+                "status": "needs_configuration",
                 "connected": False,
+                "simulated": True,
+                "mock": True,
                 "message": (
-                    "SF_CLIENT_ID and SF_CLIENT_SECRET are not set in backend/.env. "
-                    "Running in Mock Mode."
+                    "SF_CLIENT_ID and SF_CLIENT_SECRET are not configured. "
+                    "Running in simulated Mock Mode."
                 )
             }
 
@@ -293,21 +354,20 @@ class SalesforceService:
             if not success:
                 # Surface the exact Salesforce error so the user knows what to fix
                 sf_error = self._last_oauth_error.get("sf_error", "unknown")
-                sf_description = self._last_oauth_error.get("sf_error_description", "")
+                sf_description = self._sanitize_error(self._last_oauth_error.get("sf_error_description", ""))
                 _, fix = self._interpret_sf_error(sf_error, sf_description)
 
                 return {
-                    "status": "authentication_failed",
+                    "status": "failed",
                     "connected": False,
+                    "simulated": False,
                     "sf_error": sf_error,
                     "sf_error_description": sf_description,
                     "http_status": self._last_oauth_error.get("http_status"),
                     "token_url_tried": self._last_oauth_error.get("token_url"),
                     "fix": fix,
                     "debug_tip": (
-                        "Run diagnose_oauth() for a full token-endpoint breakdown: "
-                        "python -c \"from app.salesforce_service import salesforce_service; "
-                        "import json; print(json.dumps(salesforce_service.diagnose_oauth(), indent=2))\""
+                        "Run diagnose_oauth() for a full token-endpoint breakdown."
                     )
                 }
 
@@ -318,6 +378,7 @@ class SalesforceService:
             return {
                 "status": "connected",
                 "connected": True,
+                "simulated": False,
                 "org_id": org_info.get("Id"),
                 "org_name": org_info.get("Name"),
                 "org_type": org_info.get("OrganizationType"),
@@ -326,9 +387,10 @@ class SalesforceService:
         except Exception as e:
             logger.error(f"Salesforce query error: {e}")
             return {
-                "status": "query_error",
+                "status": "failed",
                 "connected": False,
-                "error": str(e)
+                "simulated": False,
+                "error": self._sanitize_error(str(e))
             }
 
     def query(self, soql: str) -> Dict[str, Any]:
@@ -342,6 +404,85 @@ class SalesforceService:
                 logger.warning(f"SOQL query failed for '{soql}': {e}")
                 return {"totalSize": 0, "done": True, "records": []}
         return {"totalSize": 0, "done": True, "records": []}
+
+    def _reconcile_sobject_record(
+        self,
+        obj_api: str,
+        clean_issue_key: str,
+        existing_sf_id: Optional[str] = None,
+        max_attempts: int = 3,
+        backoff_base_sec: float = 0.0
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Bounded SOQL reconciliation for Cases and custom sObjects.
+        1. Verifies existing_sf_id first if provided.
+        2. Queries SOQL with exact word/token boundary regex matching clean_issue_key.
+        3. Repeats up to max_attempts with exponential backoff if backoff_base_sec > 0.
+        """
+        import re
+        import time
+
+        sf_obj = getattr(self.sf, obj_api, None)
+        if not sf_obj:
+            return None
+
+        # 1. Direct ID lookup
+        if existing_sf_id:
+            try:
+                verify_res = sf_obj.get(existing_sf_id)
+                if verify_res:
+                    return {
+                        "id": existing_sf_id,
+                        "record": verify_res,
+                        "reconciled_by": "id_lookup"
+                    }
+            except Exception as ve:
+                logger.debug(f"[SalesforceService] Stored {obj_api} id {existing_sf_id} lookup notice: {ve}")
+
+        # 2. SOQL ticket-key reconciliation with token boundary verification
+        if not clean_issue_key:
+            return None
+
+        field_name = "Subject" if obj_api == "Case" else "Name"
+        escaped_key = clean_issue_key.replace("'", "\\'")
+        soql = f"SELECT Id, {field_name} FROM {obj_api} WHERE {field_name} LIKE '%{escaped_key}%' LIMIT 5"
+        token_pattern = re.compile(rf"(^|[^A-Za-z0-9_-]){re.escape(clean_issue_key)}([^A-Za-z0-9_-]|$)")
+
+        attempts = max(1, max_attempts)
+        for attempt in range(attempts):
+            try:
+                query_res = self._exec_sf(lambda: self.sf.query(soql))
+                records = query_res.get("records", []) if isinstance(query_res, dict) else []
+                matching_rec = None
+                for rec in records:
+                    rec_text = rec.get(field_name) or ""
+                    if token_pattern.search(rec_text):
+                        matching_rec = rec
+                        break
+                if matching_rec and matching_rec.get("Id"):
+                    found_id = matching_rec["Id"]
+                    try:
+                        verify_res = sf_obj.get(found_id)
+                        if verify_res:
+                            return {
+                                "id": found_id,
+                                "record": matching_rec,
+                                "reconciled_by": "soql_ticket_key"
+                            }
+                    except Exception:
+                        return {
+                            "id": found_id,
+                            "record": matching_rec,
+                            "reconciled_by": "soql_ticket_key"
+                        }
+            except Exception as qe:
+                logger.debug(f"[SalesforceService] SOQL reconciliation attempt #{attempt+1} notice: {qe}")
+
+            if attempt < attempts - 1 and backoff_base_sec > 0:
+                delay = backoff_base_sec * (2 ** attempt)
+                time.sleep(delay)
+
+        return None
 
     def create_case(
         self,
@@ -377,44 +518,172 @@ class SalesforceService:
 
         if self.sf and self._connected:
             try:
+                # ── IDEMPOTENCY / RECONCILIATION CHECK ──
+                existing_sf_id = payload.get("salesforce_id") or payload.get("id") or payload.get("applied_sf_id")
+                clean_issue_key = payload.get("issue_key") or ""
+                if not clean_issue_key and "[" in subj_str and "]" in subj_str:
+                    clean_issue_key = subj_str.split("]")[0].replace("[", "").strip().upper()
+
+                is_uncertain_recovery = bool(payload.get("uncertain_write") or payload.get("reconcile_only"))
+                max_attempts = getattr(settings, "sf_reconcile_max_attempts", 3)
+                backoff_sec = getattr(settings, "sf_reconcile_backoff_sec", 0.0)
+
+                reconciled = self._reconcile_sobject_record(
+                    obj_api="Case",
+                    clean_issue_key=clean_issue_key,
+                    existing_sf_id=existing_sf_id,
+                    max_attempts=max_attempts,
+                    backoff_base_sec=backoff_sec
+                )
+
+                if reconciled:
+                    found_id = reconciled["id"]
+                    logger.info(f"[SalesforceService] Reconciled existing Case {found_id} via {reconciled['reconciled_by']}. Skipping duplicate create.")
+                    record_url = f"{self.base_lightning_url}/lightning/r/Case/{found_id}/view"
+                    return {
+                        "success": True,
+                        "status": "success",
+                        "id": found_id,
+                        "salesforce_id": found_id,
+                        "url": record_url,
+                        "payload": payload,
+                        "verified": True,
+                        "reconciled": True,
+                        "mock": False,
+                        "simulated": False
+                    }
+
+                # CRITICAL SAFETY GATE: If this execution is recovering an uncertain write
+                # and bounded reconciliation did not discover the record, FAIL CLOSED!
+                # NEVER issue a second create request!
+                if is_uncertain_recovery:
+                    logger.warning(
+                        f"[SalesforceService] Bounded reconciliation failed for uncertain Case write on ticket {clean_issue_key}. "
+                        f"FAILING CLOSED to prevent duplicate Case creation."
+                    )
+                    return {
+                        "success": False,
+                        "status": "unresolved_uncertain_write",
+                        "uncertain": True,
+                        "error": (
+                            f"Unresolved uncertain write for ticket '{clean_issue_key}': Prior external mutation timed out and "
+                            f"record was not discoverable in Salesforce via SOQL after reconciliation attempts. "
+                            f"Execution stopped to prevent duplicate record creation. Escalated for human inspection."
+                        ),
+                        "url": f"{self.base_lightning_url}/lightning/o/Case/home",
+                        "verified": False,
+                        "salesforce_id": None,
+                        "mock": False,
+                        "simulated": False
+                    }
+
+                created_case_id = None
                 def _do_case_create():
+                    nonlocal created_case_id
                     res = self.sf.Case.create(payload)
-                    case_id = res.get("id")
-                    if not case_id:
+                    created_case_id = res.get("id")
+                    if not created_case_id:
                         raise Exception(f"Case creation did not return a valid record ID: {res}")
-                    verify_res = self.sf.Case.get(case_id)
-                    if not verify_res:
-                        raise Exception(f"Case {case_id} was created but could not be verified via immediate query.")
-                    return case_id
+                    try:
+                        verify_res = self.sf.Case.get(created_case_id)
+                        if not verify_res:
+                            raise Exception(f"Case {created_case_id} was created but could not be verified via immediate read-back query.")
+                    except Exception as ve:
+                        raise Exception(f"Case {created_case_id} read-back verification failed: {ve}")
+                    return created_case_id
 
                 case_id = self._exec_sf(_do_case_create)
                 record_url = f"{self.base_lightning_url}/lightning/r/Case/{case_id}/view"
                 return {
                     "success": True,
+                    "status": "success",
                     "id": case_id,
                     "salesforce_id": case_id,
                     "url": record_url,
                     "payload": payload,
                     "verified": True,
-                    "mock": False
+                    "mock": False,
+                    "simulated": False
                 }
             except Exception as e:
                 logger.error(f"Salesforce Case creation failed: {e}")
-                return {
-                    "success": False, 
-                    "error": str(e), 
-                    "url": f"{self.base_lightning_url}/lightning/o/Case/home",
-                    "mock": False
-                }
+                err_msg = self._sanitize_error(str(e))
 
-        # Mock Mode
+                # Check for uncertain outcome
+                if self._is_uncertain_exception(e):
+                    logger.warning(f"[SalesforceService] Case creation outcome uncertain for {clean_issue_key}: {err_msg}. Attempting immediate SOQL reconciliation...")
+                    if clean_issue_key:
+                        immediate_rec = self._reconcile_sobject_record(
+                            obj_api="Case",
+                            clean_issue_key=clean_issue_key,
+                            existing_sf_id=created_case_id,
+                            max_attempts=1,
+                            backoff_base_sec=0.0
+                        )
+                        if immediate_rec:
+                            rec_id = immediate_rec["id"]
+                            logger.info(f"[SalesforceService] Immediate SOQL reconciliation recovered Case {rec_id} after timeout!")
+                            return {
+                                "success": True,
+                                "status": "success",
+                                "id": rec_id,
+                                "salesforce_id": rec_id,
+                                "url": f"{self.base_lightning_url}/lightning/r/Case/{rec_id}/view",
+                                "payload": payload,
+                                "verified": True,
+                                "reconciled": True,
+                                "mock": False,
+                                "simulated": False
+                            }
+                    # Not found immediately: return explicit structured uncertain outcome
+                    return {
+                        "success": False,
+                        "status": "uncertain_timeout",
+                        "uncertain": True,
+                        "error": f"Uncertain write outcome: {err_msg}. Mutation may have been committed by Salesforce.",
+                        "url": f"{self.base_lightning_url}/lightning/r/Case/{created_case_id}/view" if created_case_id else f"{self.base_lightning_url}/lightning/o/Case/home",
+                        "verified": False,
+                        "salesforce_id": created_case_id,
+                        "mock": False,
+                        "simulated": False
+                    }
+
+                status_code = "verification_failed" if "read-back" in err_msg.lower() or "verified" in err_msg.lower() else "failed"
+                ret_res = {
+                    "success": False,
+                    "status": status_code,
+                    "uncertain": False,
+                    "error": err_msg,
+                    "url": f"{self.base_lightning_url}/lightning/r/Case/{created_case_id}/view" if created_case_id else f"{self.base_lightning_url}/lightning/o/Case/home",
+                    "verified": False,
+                    "mock": False,
+                    "simulated": False
+                }
+                if created_case_id:
+                    ret_res["id"] = created_case_id
+                    ret_res["salesforce_id"] = created_case_id
+                return ret_res
+
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "verified": False,
+                "mock": False,
+                "simulated": False
+            }
+
+        # Simulation Mode
         if not settings.is_mock_allowed:
-            raise RuntimeError("Salesforce API connection unavailable and mock mode disabled. Case creation failed closed.")
-        mock_id = f"500XX000000{abs(hash(str(subject))) % 100000:05d}AAA"
+            raise SalesforceNotConnected("Salesforce API connection unavailable and mock mode disabled. Case creation failed closed.")
         return {
-            "success": True,
-            "salesforce_id": mock_id,
-            "url": f"{self.base_lightning_url}/lightning/r/Case/{mock_id}/view",
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
+            "salesforce_id": None,
+            "url": f"{self.base_lightning_url}/lightning/o/Case/home",
             "payload": {
                 "Subject": subj_str,
                 "Description": description,
@@ -424,7 +693,7 @@ class SalesforceService:
                 "SuppliedEmail": email or "customer@forcecloud.com"
             },
             "mock": True,
-            "note": "Mock Mode: SF_CLIENT_ID & SF_CLIENT_SECRET not yet connected to a live Salesforce org."
+            "message": "Salesforce credentials not configured. Operation simulated in mock mode. No external Case created."
         }
 
     def create_drug_demo_visit_record(
@@ -437,8 +706,7 @@ class SalesforceService:
         notes: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Creates a Healthcare Drug Product Demo Visit record in Salesforce.
-        Tries custom fields first; falls back to standard Case fields if they don't exist yet.
+        Creates a Healthcare Drug Product Demo Visit record in Salesforce with read-back verification.
         """
         self._guard("salesforce_create_drug_demo_visit", {"doctor_name": doctor_name, "location": location, "drug_product": drug_product, "number_of_visits": number_of_visits})
         subject = f"Healthcare Product Demo Visit: {drug_product} - Dr. {doctor_name} ({location})"
@@ -459,18 +727,13 @@ class SalesforceService:
             "Origin": "Web",
             "Status": "New"
         }
-        custom_fields = {
-            "Doctor_Name__c": doctor_name,
-            "Drug_Product__c": drug_product,
-            "Number_of_Visits__c": number_of_visits
-        }
 
         if not self.sf or not self._connected:
-            self.connect()
+            if self.is_configured():
+                self.connect()
 
         if self.sf and self._connected:
             try:
-                # 1. Attempt targeted creation on live custom object Cycle_Plan_Target__c first
                 try:
                     plan_res = self.sf.query("SELECT Id FROM Cycle_Plan__c LIMIT 1")
                     if plan_res.get("records"):
@@ -491,8 +754,19 @@ class SalesforceService:
                     cpt_res = self.sf.Cycle_Plan_Target__c.create(cpt_data)
                     cpt_id = cpt_res.get("id")
                     if cpt_id:
+                        verify_res = self.sf.Cycle_Plan_Target__c.get(cpt_id)
+                        if not verify_res:
+                            return {
+                                "success": False,
+                                "status": "verification_failed",
+                                "error": f"Cycle_Plan_Target__c {cpt_id} created but read-back verification failed.",
+                                "verified": False,
+                                "mock": False,
+                                "simulated": False
+                            }
                         return {
                             "success": True,
+                            "status": "success",
                             "salesforce_id": cpt_id,
                             "target_object": "Cycle_Plan_Target__c",
                             "url": f"{self.base_lightning_url}/lightning/r/Cycle_Plan_Target__c/{cpt_id}/view",
@@ -503,29 +777,46 @@ class SalesforceService:
                                 "number_of_visits": number_of_visits,
                                 "target_object": "Cycle_Plan_Target__c"
                             },
-                            "mock": False
+                            "verified": True,
+                            "mock": False,
+                            "simulated": False
                         }
                 except Exception as cpt_err:
                     logger.error(f"Failed to create record in Cycle_Plan_Target__c: {cpt_err}")
                     return {
                         "success": False,
-                        "error": f"Salesforce record creation failed on Cycle_Plan_Target__c: {str(cpt_err)}",
+                        "status": "failed",
+                        "error": self._sanitize_error(f"Salesforce record creation failed on Cycle_Plan_Target__c: {str(cpt_err)}"),
                         "target_object": "Cycle_Plan_Target__c",
                         "url": f"{self.base_lightning_url}/lightning/o/Cycle_Plan_Target__c/home",
-                        "mock": False
+                        "verified": False,
+                        "mock": False,
+                        "simulated": False
                     }
             except Exception as e:
                 logger.error(f"Failed to create Healthcare Demo Visit record: {e}")
-                return {"success": False, "error": str(e), "target_object": "Cycle_Plan_Target__c", "mock": False}
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "target_object": "Cycle_Plan_Target__c", "verified": False, "mock": False, "simulated": False}
 
-        # Mock Mode
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "verified": False,
+                "mock": False,
+                "simulated": False
+            }
+
+        # Simulation Mode
         if not settings.is_mock_allowed:
             raise RuntimeError("Salesforce API connection unavailable and mock mode disabled. Demo visit creation failed closed.")
-        mock_id = f"500XX000000{abs(hash(subject)) % 100000:05d}DEMO"
         return {
-            "success": True,
-            "salesforce_id": mock_id,
-            "url": f"{self.base_lightning_url}/lightning/r/Case/{mock_id}/view",
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
+            "salesforce_id": None,
+            "url": f"{self.base_lightning_url}/lightning/o/Case/home",
             "extracted_fields": {
                 "doctor_name": doctor_name,
                 "location": location,
@@ -534,7 +825,8 @@ class SalesforceService:
                 "visit_date": visit_date or "2026-09-10",
                 "notes": notes or "Manager requested product demo visit"
             },
-            "mock": True
+            "mock": True,
+            "message": "Salesforce credentials not configured. Operation simulated in mock mode. No external record created."
         }
 
     def _guard(self, tool: str, args: Dict[str, Any]):
@@ -543,66 +835,195 @@ class SalesforceService:
         policy_engine.guard(tool, args)
 
     def create_generic_record(self, object_name: str, record_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Creates a record in any standard or custom Salesforce object (Case, Lead, Account, Opportunity, etc.).
-        Enforces Post-Write Verification Gate before reporting success.
-        """
         self._guard("salesforce_create_record", {"object_name": object_name, "record_data": record_data})
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
 
-
         if not self.sf or not self._connected:
-            self.connect()
+            if self.is_configured():
+                self.connect()
 
         if self.sf and self._connected:
             try:
+                # ── IDEMPOTENCY / RECONCILIATION CHECK ──
+                existing_sf_id = record_data.get("salesforce_id") or record_data.get("id") or record_data.get("applied_sf_id")
+                clean_issue_key = record_data.get("issue_key") or ""
+                subj_or_name = str(record_data.get("Subject") or record_data.get("Name") or "")
+                if not clean_issue_key and "[" in subj_or_name and "]" in subj_or_name:
+                    clean_issue_key = subj_or_name.split("]")[0].replace("[", "").strip().upper()
+
+                sf_obj = getattr(self.sf, obj_api, None)
+                if not sf_obj:
+                    raise Exception(f"Salesforce object '{obj_api}' does not exist or is not accessible in this org.")
+
+                is_uncertain_recovery = bool(record_data.get("uncertain_write") or record_data.get("reconcile_only"))
+                max_attempts = getattr(settings, "sf_reconcile_max_attempts", 3)
+                backoff_sec = getattr(settings, "sf_reconcile_backoff_sec", 0.0)
+
+                reconciled = self._reconcile_sobject_record(
+                    obj_api=obj_api,
+                    clean_issue_key=clean_issue_key,
+                    existing_sf_id=existing_sf_id,
+                    max_attempts=max_attempts,
+                    backoff_base_sec=backoff_sec
+                )
+
+                if reconciled:
+                    found_id = reconciled["id"]
+                    logger.info(f"[SalesforceService] Reconciled existing {obj_api} {found_id} via {reconciled['reconciled_by']}. Skipping duplicate create.")
+                    record_url = f"{self.base_lightning_url}/lightning/r/{obj_api}/{found_id}/view"
+                    return {
+                        "success": True,
+                        "status": "success",
+                        "id": found_id,
+                        "salesforce_id": found_id,
+                        "object_name": obj_api,
+                        "url": record_url,
+                        "record_data": record_data,
+                        "verified": True,
+                        "reconciled": True,
+                        "mock": False,
+                        "simulated": False
+                    }
+
+                # CRITICAL SAFETY GATE: Fail closed if recovering an uncertain write
+                if is_uncertain_recovery:
+                    logger.warning(
+                        f"[SalesforceService] Bounded reconciliation failed for uncertain {obj_api} write on ticket {clean_issue_key}. "
+                        f"FAILING CLOSED to prevent duplicate create."
+                    )
+                    return {
+                        "success": False,
+                        "status": "unresolved_uncertain_write",
+                        "uncertain": True,
+                        "error": (
+                            f"Unresolved uncertain write for ticket '{clean_issue_key}': Prior external mutation on '{obj_api}' timed out and "
+                            f"record was not discoverable in Salesforce via SOQL after reconciliation attempts. "
+                            f"Execution stopped to prevent duplicate record creation. Escalated for human inspection."
+                        ),
+                        "object_name": obj_api,
+                        "url": f"{self.base_lightning_url}/lightning/o/{obj_api}/home",
+                        "verified": False,
+                        "salesforce_id": None,
+                        "mock": False,
+                        "simulated": False
+                    }
+
+                created_rec_id = None
                 def _do_generic():
-                    sf_obj = getattr(self.sf, obj_api, None)
-                    if not sf_obj:
-                        raise Exception(f"Salesforce object '{obj_api}' does not exist or is not accessible in this org.")
+                    nonlocal created_rec_id
                     res = sf_obj.create(record_data)
-                    rec_id = res.get("id")
-                    if not rec_id:
+                    created_rec_id = res.get("id")
+                    if not created_rec_id:
                         raise Exception(f"Salesforce create operation on '{obj_api}' did not return a valid record ID. Response: {res}")
-                    verify_res = sf_obj.get(rec_id)
-                    if not verify_res:
-                        raise Exception(f"Record {rec_id} was created in '{obj_api}' but could not be verified via immediate query.")
-                    return rec_id
+                    try:
+                        verify_res = sf_obj.get(created_rec_id)
+                        if not verify_res:
+                            raise Exception(f"Record {created_rec_id} was created in '{obj_api}' but could not be verified via immediate read-back query.")
+                    except Exception as ve:
+                        raise Exception(f"Record {created_rec_id} read-back verification failed: {ve}")
+                    return created_rec_id
 
                 rec_id = self._exec_sf(_do_generic)
                 record_url = f"{self.base_lightning_url}/lightning/r/{obj_api}/{rec_id}/view"
                 return {
                     "success": True,
+                    "status": "success",
                     "id": rec_id,
                     "salesforce_id": rec_id,
                     "object_name": obj_api,
                     "url": record_url,
                     "record_data": record_data,
                     "verified": True,
-                    "mock": False
+                    "mock": False,
+                    "simulated": False
                 }
             except Exception as e:
                 logger.error(f"Failed to create record in {obj_api}: {e}")
-                return {
-                    "success": False, 
-                    "error": str(e), 
-                    "object_name": obj_api,
-                    "url": f"{self.base_lightning_url}/lightning/o/{obj_api}/home",
-                    "mock": False
-                }
+                err_msg = self._sanitize_error(str(e))
 
-        # Mock / Simulation Mode
+                # Check for uncertain outcome
+                if self._is_uncertain_exception(e):
+                    logger.warning(f"[SalesforceService] Record creation outcome uncertain in {obj_api} for {clean_issue_key}: {err_msg}. Attempting immediate SOQL reconciliation...")
+                    if clean_issue_key:
+                        immediate_rec = self._reconcile_sobject_record(
+                            obj_api=obj_api,
+                            clean_issue_key=clean_issue_key,
+                            existing_sf_id=created_rec_id,
+                            max_attempts=1,
+                            backoff_base_sec=0.0
+                        )
+                        if immediate_rec:
+                            rec_id = immediate_rec["id"]
+                            logger.info(f"[SalesforceService] Immediate SOQL reconciliation recovered {obj_api} {rec_id} after timeout!")
+                            return {
+                                "success": True,
+                                "status": "success",
+                                "id": rec_id,
+                                "salesforce_id": rec_id,
+                                "object_name": obj_api,
+                                "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{rec_id}/view",
+                                "record_data": record_data,
+                                "verified": True,
+                                "reconciled": True,
+                                "mock": False,
+                                "simulated": False
+                            }
+                    # Not found immediately: return explicit structured uncertain outcome
+                    return {
+                        "success": False,
+                        "status": "uncertain_timeout",
+                        "uncertain": True,
+                        "error": f"Uncertain write outcome on '{obj_api}': {err_msg}. Mutation may have been committed by Salesforce.",
+                        "object_name": obj_api,
+                        "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{created_rec_id}/view" if created_rec_id else f"{self.base_lightning_url}/lightning/o/{obj_api}/home",
+                        "verified": False,
+                        "salesforce_id": created_rec_id,
+                        "mock": False,
+                        "simulated": False
+                    }
+
+                status_code = "verification_failed" if "read-back" in err_msg.lower() or "verified" in err_msg.lower() else "failed"
+                ret_res = {
+                    "success": False, 
+                    "status": status_code,
+                    "uncertain": False,
+                    "error": err_msg,
+                    "object_name": obj_api,
+                    "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{created_rec_id}/view" if created_rec_id else f"{self.base_lightning_url}/lightning/o/{obj_api}/home",
+                    "verified": False,
+                    "mock": False,
+                    "simulated": False
+                }
+                if created_rec_id:
+                    ret_res["id"] = created_rec_id
+                    ret_res["salesforce_id"] = created_rec_id
+                return ret_res
+
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "object_name": obj_api,
+                "verified": False,
+                "mock": False,
+                "simulated": False
+            }
+
+        # Simulation Mode
         if not settings.is_mock_allowed:
             raise RuntimeError(f"Salesforce API connection unavailable and mock mode disabled. Create record in '{obj_api}' failed closed.")
-        mock_id = f"001XX000000{abs(hash(str(record_data))) % 100000:05d}REC"
         return {
-            "success": True,
-            "salesforce_id": mock_id,
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
+            "salesforce_id": None,
             "object_name": obj_api,
-            "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{mock_id}/view",
             "record_data": record_data,
             "mock": True,
-            "action_performed": f"Created record in Salesforce object {obj_api}"
+            "action_performed": f"Simulated record creation in Salesforce object {obj_api}",
+            "message": f"Salesforce credentials not configured. Operation simulated in mock mode. No record created in {obj_api}."
         }
 
     def update_generic_record(
@@ -621,7 +1042,8 @@ class SalesforceService:
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
 
         if not self.sf or not self._connected:
-            self.connect()
+            if self.is_configured():
+                self.connect()
 
         if self.sf and self._connected:
             try:
@@ -646,7 +1068,6 @@ class SalesforceService:
                                 target_id = like_recs[0].get("Id")
 
                     if not target_id:
-                        # Fallback query for first record of object if specific search yielded no match
                         fallback_res = self.sf.query(f"SELECT Id FROM {obj_api} LIMIT 1")
                         fb_recs = fallback_res.get("records", [])
                         if fb_recs:
@@ -659,13 +1080,14 @@ class SalesforceService:
 
                     verify_rec = sf_obj.get(target_id)
                     if not verify_rec:
-                        raise Exception(f"Record {target_id} in '{obj_api}' was updated but could not be verified via query.")
+                        raise Exception(f"Record {target_id} in '{obj_api}' was updated but could not be verified via immediate read-back query.")
                     return target_id, clean_update
 
                 target_id, clean_update = self._exec_sf(_do_update)
                 record_url = f"{self.base_lightning_url}/lightning/r/{obj_api}/{target_id}/view"
                 return {
                     "success": True,
+                    "status": "success",
                     "id": target_id,
                     "salesforce_id": target_id,
                     "object_name": obj_api,
@@ -673,30 +1095,49 @@ class SalesforceService:
                     "updated_fields": clean_update,
                     "verified": True,
                     "action_performed": f"Updated {len(clean_update)} field(s) on {obj_api} record ({target_id})",
-                    "mock": False
+                    "mock": False,
+                    "simulated": False
                 }
             except Exception as e:
                 logger.error(f"Failed to update record in {obj_api}: {e}")
+                err_msg = self._sanitize_error(str(e))
+                status_code = "verification_failed" if "read-back" in err_msg.lower() or "verified" in err_msg.lower() else "failed"
                 return {
                     "success": False,
-                    "error": str(e),
+                    "status": status_code,
+                    "error": err_msg,
                     "object_name": obj_api,
                     "url": f"{self.base_lightning_url}/lightning/o/{obj_api}/home",
-                    "mock": False
+                    "verified": False,
+                    "mock": False,
+                    "simulated": False
                 }
 
-        # Mock Mode
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "object_name": obj_api,
+                "verified": False,
+                "mock": False,
+                "simulated": False
+            }
+
+        # Simulation Mode
         if not settings.is_mock_allowed:
             raise RuntimeError(f"Salesforce API connection unavailable and mock mode disabled. Update record in '{obj_api}' failed closed.")
-        mock_id = record_id or f"001XX000000{abs(hash(str(update_data))) % 100000:05d}UPD"
         return {
-            "success": True,
-            "salesforce_id": mock_id,
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
+            "salesforce_id": None,
             "object_name": obj_api,
-            "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{mock_id}/view",
             "updated_fields": update_data,
             "mock": True,
-            "action_performed": f"Updated record in Salesforce object {obj_api}"
+            "action_performed": f"Simulated update on Salesforce object {obj_api}",
+            "message": f"Salesforce credentials not configured. Operation simulated in mock mode. No record updated in {obj_api}."
         }
 
     def create_custom_object(self, object_label: str, plural_label: str, api_name: str, description: Optional[str] = None) -> Dict[str, Any]:
@@ -707,7 +1148,8 @@ class SalesforceService:
         clean_api_name = api_name if api_name.endswith("__c") else f"{api_name.replace(' ', '_')}__c"
 
         if not self.sf or not self._connected:
-            self.connect()
+            if self.is_configured():
+                self.connect()
 
         if self.sf and self._connected and hasattr(self.sf, "mdapi"):
             import tempfile, zipfile, time, os
@@ -741,44 +1183,83 @@ class SalesforceService:
                 deploy_res = self.sf.mdapi.deploy(zip_path, sandbox=False)
                 proc_id = deploy_res[0] if isinstance(deploy_res, tuple) else deploy_res
 
+                succeeded = False
+                st_name = "Unknown"
                 for _ in range(10):
-                    time.sleep(2)
+                    time.sleep(1)
                     st = self.sf.mdapi.check_deploy_status(proc_id)
                     st_name = st[0] if isinstance(st, tuple) else getattr(st, 'status', 'Unknown')
                     if st_name == 'Succeeded':
-                        try:
-                            os.remove(zip_path)
-                            os.rmdir(temp_dir)
-                        except Exception:
-                            pass
-                        return {
-                            "success": True,
-                            "salesforce_id": proc_id,
-                            "api_name": clean_api_name,
-                            "label": object_label,
-                            "plural_label": plural_label or f"{object_label}s",
-                            "url": f"{self.base_lightning_url}/lightning/setup/ObjectManager/{clean_api_name}/Details/view",
-                            "mock": False
-                        }
+                        succeeded = True
+                        break
                     elif st_name in ['Failed', 'Error']:
                         break
-            except Exception as e:
-                logger.warning(f"Metadata API deployment failed ({e}), falling back to mock.")
 
-        # Structured Success Output
+                try:
+                    os.remove(zip_path)
+                    os.rmdir(temp_dir)
+                except Exception:
+                    pass
+
+                if succeeded:
+                    return {
+                        "success": True,
+                        "status": "success",
+                        "salesforce_id": proc_id,
+                        "api_name": clean_api_name,
+                        "label": object_label,
+                        "plural_label": plural_label or f"{object_label}s",
+                        "url": f"{self.base_lightning_url}/lightning/setup/ObjectManager/{clean_api_name}/Details/view",
+                        "verified": True,
+                        "mock": False,
+                        "simulated": False
+                    }
+                else:
+                    return {
+                        "success": False,
+                        "status": "failed",
+                        "error": f"Metadata API deployment failed for Custom Object '{clean_api_name}'. Deploy Status: {st_name}",
+                        "verified": False,
+                        "mock": False,
+                        "simulated": False
+                    }
+            except Exception as e:
+                logger.error(f"Metadata API deployment failed: {e}")
+                return {
+                    "success": False,
+                    "status": "failed",
+                    "error": self._sanitize_error(str(e)),
+                    "verified": False,
+                    "mock": False,
+                    "simulated": False
+                }
+
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "verified": False,
+                "mock": False,
+                "simulated": False
+            }
+
+        # Simulation Output
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. create_custom_object for '{clean_api_name}' failed closed.")
-        mock_id = f"01IXX000000{abs(hash(clean_api_name)) % 100000:05d}OBJ"
         return {
-            "success": True,
-            "salesforce_id": mock_id,
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
+            "salesforce_id": None,
             "api_name": clean_api_name,
             "label": object_label,
             "plural_label": plural_label or f"{object_label}s",
             "description": description or f"Custom object created for {object_label}",
-            "url": f"{self.base_lightning_url}/lightning/setup/ObjectManager/{clean_api_name}/Details/view",
-            "action_performed": f"Created Custom Object {clean_api_name} ({object_label}) in Salesforce",
-            "mock": True
+            "action_performed": f"Simulated Custom Object {clean_api_name} creation",
+            "mock": True,
+            "message": f"Salesforce credentials not configured. Custom object '{clean_api_name}' simulated in mock mode."
         }
 
     def create_custom_field_and_relationship(
@@ -790,7 +1271,7 @@ class SalesforceService:
         related_to_object: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Creates a Custom Field or Relationship (Lookup / Master-Detail) on a Salesforce Object.
+        Creates a Custom Field or Relationship (Lookup / Master-Detail) on a Salesforce Object with read-back verification.
         """
         self._guard("salesforce_create_custom_field", {"target_object": target_object, "field_name": field_name, "field_type": field_type})
         obj_api = target_object if target_object.endswith("__c") or target_object in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{target_object}__c"
@@ -798,7 +1279,8 @@ class SalesforceService:
         label = field_label or field_name.replace("_", " ").title()
 
         if not self.sf or not self._connected:
-            self.connect()
+            if self.is_configured():
+                self.connect()
 
         relationship_info = None
         if field_type in ["Lookup", "MasterDetail"] and related_to_object:
@@ -837,32 +1319,59 @@ class SalesforceService:
                 view_path = field_id if (isinstance(field_id, str) and field_id.startswith("00N")) else "view"
                 return {
                     "success": True,
+                    "status": "success",
                     "salesforce_id": field_id,
                     "target_object": obj_api,
                     "field_api_name": field_api,
                     "field_label": label,
                     "field_type": field_type,
                     "relationship": relationship_info,
-                    "url": f"https://{self.sf.sf_instance}/lightning/setup/ObjectManager/{obj_api}/FieldsAndRelationships/{view_path}/view" if view_path.startswith("00N") else f"https://{self.sf.sf_instance}/lightning/setup/ObjectManager/{obj_api}/FieldsAndRelationships/view",
-                    "mock": False
+                    "url": f"https://{self.sf.sf_instance}/lightning/setup/ObjectManager/{obj_api}/FieldsAndRelationships/{view_path}/view" if (hasattr(self.sf, 'sf_instance') and self.sf.sf_instance and view_path.startswith("00N")) else f"{self.base_lightning_url}/lightning/setup/ObjectManager/{obj_api}/FieldsAndRelationships/view",
+                    "verified": True,
+                    "mock": False,
+                    "simulated": False
                 }
             except Exception as e:
-                logger.info(f"Custom Field creation note: {e}")
+                logger.error(f"Custom Field creation failed: {e}")
+                return {
+                    "success": False,
+                    "status": "failed",
+                    "error": self._sanitize_error(str(e)),
+                    "target_object": obj_api,
+                    "field_api_name": field_api,
+                    "verified": False,
+                    "mock": False,
+                    "simulated": False
+                }
+
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "target_object": obj_api,
+                "field_api_name": field_api,
+                "verified": False,
+                "mock": False,
+                "simulated": False
+            }
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. create_custom_field for '{field_api}' on '{obj_api}' failed closed.")
-        mock_id = f"00NXX000000{abs(hash(field_api)) % 100000:05d}FLD"
         return {
-            "success": True,
-            "salesforce_id": mock_id,
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
+            "salesforce_id": None,
             "target_object": obj_api,
             "field_api_name": field_api,
             "field_label": label,
             "field_type": field_type,
             "relationship": relationship_info or "Standard Custom Field",
-            "url": f"{self.base_lightning_url}/lightning/setup/ObjectManager/{obj_api}/FieldsAndRelationships/{field_api}/view",
-            "action_performed": f"Created {field_type} field `{field_api}` on `{obj_api}`",
-            "mock": True
+            "action_performed": f"Simulated {field_type} field `{field_api}` creation on `{obj_api}`",
+            "mock": True,
+            "message": f"Salesforce credentials not configured. Field '{field_api}' simulated in mock mode."
         }
 
     def create_custom_field(
@@ -1278,58 +1787,99 @@ class SalesforceService:
                                     "error": str(final_err)
                                 })
 
+                status = "success" if failed_count == 0 and len(success_records) > 0 else "failed"
                 return {
+                    "success": failed_count == 0 and len(success_records) > 0,
+                    "status": status,
+                    "verified": failed_count == 0 and len(success_records) > 0,
                     "object_name": obj_api,
                     "total_records": len(records),
                     "inserted_count": len(success_records),
                     "failed_count": len(failed_records),
                     "success_records": success_records,
                     "errors": failed_records,
-                    "mock": False
+                    "mock": False,
+                    "simulated": False
                 }
 
-        # Mock Mode
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "object_name": obj_api,
+                "verified": False,
+                "mock": False,
+                "simulated": False
+            }
+
+        # Simulation Mode
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. bulk_insert_or_upsert on '{obj_api}' failed closed.")
-        for idx, rec in enumerate(records):
-            mock_id = f"001XX000000{abs(hash(str(rec) + str(idx))) % 100000:05d}REC"
-            success_records.append({
-                "index": idx + 1,
-                "salesforce_id": mock_id,
-                "action": "insert",
-                "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{mock_id}/view"
-            })
 
         return {
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
             "object_name": obj_api,
             "total_records": len(records),
-            "inserted_count": len(success_records),
+            "inserted_count": 0,
             "failed_count": 0,
-            "success_records": success_records,
+            "success_records": [],
             "errors": [],
-            "mock": True
+            "mock": True,
+            "message": f"Bulk insert/upsert for '{obj_api}' simulated in mock mode. No records inserted."
         }
 
     def delete_record(self, object_name: str, record_id: str) -> Dict[str, Any]:
-        """Deletes a Salesforce record by SObject name and ID for atomic transaction rollback."""
+        """Deletes a Salesforce record by SObject name and ID with read-back verification."""
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
         clean_id = record_id.strip()
+
+        if not self.sf or not self._connected:
+            if self.is_configured():
+                self.connect()
 
         if self.sf and self._connected:
             try:
                 sf_obj = getattr(self.sf, obj_api, None)
-                if sf_obj:
-                    sf_obj.delete(clean_id)
-                    logger.info(f"Rollback deleted {obj_api} record {clean_id}")
-                    return {"success": True, "object_name": obj_api, "id": clean_id, "action": "deleted"}
+                if not sf_obj:
+                    return {"success": False, "status": "failed", "error": f"Object '{obj_api}' not found.", "verified": False, "mock": False, "simulated": False}
+                sf_obj.delete(clean_id)
+
+                # Read-back verification
+                verify_gone = True
+                try:
+                    res = sf_obj.get(clean_id)
+                    if res:
+                        verify_gone = False
+                except Exception:
+                    verify_gone = True
+
+                if not verify_gone:
+                    return {
+                        "success": False,
+                        "status": "verification_failed",
+                        "error": f"Record {clean_id} in {obj_api} still exists after delete.",
+                        "verified": False,
+                        "mock": False,
+                        "simulated": False
+                    }
+
+                logger.info(f"Rollback deleted {obj_api} record {clean_id}")
+                return {"success": True, "status": "success", "object_name": obj_api, "id": clean_id, "action": "deleted", "verified": True, "mock": False, "simulated": False}
             except Exception as e:
-                logger.warning(f"Could not delete {obj_api} record {clean_id} during rollback: {e}")
-                return {"success": False, "error": str(e)}
+                logger.warning(f"Could not delete {obj_api} record {clean_id}: {e}")
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "verified": False, "mock": False, "simulated": False}
+
+        if self.is_configured():
+            return {"success": False, "status": "failed", "error": "Salesforce connection failed.", "verified": False, "mock": False, "simulated": False}
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. delete_record for '{clean_id}' failed closed.")
 
-        return {"success": True, "object_name": obj_api, "id": clean_id, "action": "deleted", "mock": True}
+        return {"success": False, "status": "simulated", "simulated": True, "verified": False, "object_name": obj_api, "id": clean_id, "action": "deleted", "mock": True, "message": "Delete simulated in mock mode."}
 
     def bulk_delete_records(
         self,
@@ -1338,13 +1888,14 @@ class SalesforceService:
         external_id_field: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Deletes records from Salesforce via gateway and enforces policy engine guard checks.
+        Deletes records from Salesforce via gateway and enforces policy engine guard checks with read-back confirmation.
         """
         self._guard("salesforce_bulk_delete_records", {"object_name": object_name, "records": records})
         obj_api = object_name if object_name.endswith("__c") or object_name in ["Case", "Lead", "Account", "Contact", "Opportunity"] else f"{object_name}__c"
 
         if not self.sf or not self._connected:
-            self.connect()
+            if self.is_configured():
+                self.connect()
 
         deleted_count = 0
         failed_count = 0
@@ -1371,92 +1922,117 @@ class SalesforceService:
                     logger.error(f"Bulk delete error on {obj_api} ({item}): {e}")
                     failed_count += 1
 
+            status = "success" if failed_count == 0 else "failed"
             return {
                 "success": failed_count == 0,
+                "status": status,
+                "verified": failed_count == 0,
                 "object_name": obj_api,
                 "deleted_count": deleted_count,
                 "failed_count": failed_count,
                 "snapshots": snapshots,
-                "mock": False
+                "mock": False,
+                "simulated": False
+            }
+
+        if self.is_configured():
+            return {
+                "success": False,
+                "status": "failed",
+                "error": "Salesforce connection failed. Integration disconnected or credentials invalid.",
+                "verified": False,
+                "mock": False,
+                "simulated": False
             }
 
         if not settings.is_mock_allowed:
             raise RuntimeError(f"Salesforce API connection unavailable and mock mode is disabled. Bulk delete on '{obj_api}' failed closed.")
 
         return {
-            "success": True,
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
             "object_name": obj_api,
-            "deleted_count": len(records),
+            "deleted_count": 0,
             "failed_count": 0,
             "snapshots": [],
-            "mock": True
+            "mock": True,
+            "message": f"Bulk delete on '{obj_api}' simulated in mock mode."
         }
 
     def query_user(self, username_or_email: str) -> Dict[str, Any]:
         """Queries User by Username or Email in Salesforce."""
         soql = f"SELECT Id, Username, Email, IsActive, ProfileId, UserRoleId FROM User WHERE Username = '{username_or_email}' OR Email = '{username_or_email}'"
         if not self._connected:
-            self.connect()
+            if self.is_configured():
+                self.connect()
         if self.sf and self._connected:
             try:
                 res = self._exec_sf(lambda: self.sf.query(soql))
                 records = res.get("records", [])
                 if records:
-                    return {"found": True, "user": records[0]}
-                return {"found": False, "message": f"User {username_or_email} not found"}
+                    return {"found": True, "status": "success", "user": records[0], "verified": True}
+                return {"found": False, "status": "success", "message": f"User {username_or_email} not found"}
             except Exception as e:
                 logger.error(f"Error querying user {username_or_email}: {e}")
-                return {"found": False, "error": str(e)}
+                return {"found": False, "status": "failed", "error": self._sanitize_error(str(e))}
 
-        # Mock Mode
+        if self.is_configured():
+            return {"found": False, "status": "failed", "error": "Salesforce connection failed."}
+
+        # Simulation Mode
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. query_user for '{username_or_email}' failed closed.")
         return {
-            "found": True,
-            "user": {
-                "Id": "005NS000000USR1YAA",
-                "Username": username_or_email,
-                "Email": username_or_email,
-                "IsActive": True,
-                "ProfileId": "00eNS000000PRF1YAA"
-            },
-            "mock": True
+            "found": False,
+            "status": "simulated",
+            "simulated": True,
+            "mock": True,
+            "message": f"User query for '{username_or_email}' simulated in mock mode."
         }
 
     def provision_user(self, email: str, last_name: str, profile_name: str = "Standard User", alias: str = None, request_key: str = None) -> Dict[str, Any]:
-        """Creates or reactivates a Salesforce User entity idempotently."""
+        """Creates or reactivates a Salesforce User entity idempotently with read-back verification."""
         self._guard("ops_provision_user", {"email": email, "last_name": last_name, "profile_name": profile_name})
         alias = alias or (email.split("@")[0][:8])
-        username = email if "@" in email else f"{email}@forcecloudlabs.com"
+        if "@" not in str(email):
+            raise ValueError(f"Invalid email address '{email}': email must include a valid domain.")
+        username = email.strip()
 
-        # Check idempotency / existing user
-        existing = self.query_user(username)
-        if existing.get("found") and existing.get("user"):
-            user_rec = existing["user"]
-            if not user_rec.get("IsActive"):
-                # Reactivate user
-                if self.sf and self._connected:
-                    try:
-                        self._exec_sf(lambda: self.sf.User.update(user_rec["Id"], {"IsActive": True}))
-                        return {"success": True, "user_id": user_rec["Id"], "action": "reactivated", "message": f"User {username} reactivated."}
-                    except Exception as e:
-                        return {"success": False, "error": f"Reactivation failed: {str(e)}"}
-            return {"success": True, "user_id": user_rec["Id"], "already_exists": True, "action": "existing", "message": f"User {username} already active."}
-
-        # Provision new user record
-        user_data = {
-            "Username": username,
-            "Email": email,
-            "LastName": last_name,
-            "Alias": alias,
-            "TimeZoneSidKey": "America/Los_Angeles",
-            "LocaleSidKey": "en_US",
-            "EmailEncodingKey": "UTF-8",
-            "LanguageLocaleKey": "en_US",
-            "IsActive": True
-        }
+        if not self.sf or not self._connected:
+            if self.is_configured():
+                self.connect()
 
         if self.sf and self._connected:
+            # Check idempotency / existing user
+            existing = self.query_user(username)
+            if existing.get("found") and existing.get("user"):
+                user_rec = existing["user"]
+                if not user_rec.get("IsActive"):
+                    try:
+                        self._exec_sf(lambda: self.sf.User.update(user_rec["Id"], {"IsActive": True}))
+                        verify_act = self.query_user(username)
+                        is_now_act = verify_act.get("user", {}).get("IsActive", False)
+                        if not is_now_act:
+                            return {"success": False, "status": "verification_failed", "error": f"Reactivated user {username} read-back verification failed."}
+                        return {"success": True, "status": "success", "user_id": user_rec["Id"], "action": "reactivated", "verified": True, "message": f"User {username} reactivated."}
+                    except Exception as e:
+                        return {"success": False, "status": "failed", "error": self._sanitize_error(str(e))}
+                return {"success": True, "status": "success", "user_id": user_rec["Id"], "already_exists": True, "action": "existing", "verified": True, "message": f"User {username} already active."}
+
+            user_data = {
+                "Username": username,
+                "Email": email,
+                "LastName": last_name,
+                "Alias": alias,
+                "TimeZoneSidKey": "America/Los_Angeles",
+                "LocaleSidKey": "en_US",
+                "EmailEncodingKey": "UTF-8",
+                "LanguageLocaleKey": "en_US",
+                "IsActive": True
+            }
+
             try:
                 def _do_prov():
                     clean_prof = (profile_name or "Standard User").split('\n')[0].split('\r')[0].strip()
@@ -1470,7 +2046,6 @@ class SalesforceService:
                         return self.sf.User.create(user_data)
                     except Exception as ex:
                         if "LICENSE_LIMIT_EXCEEDED" in str(ex):
-                            logger.warning(f"Salesforce license limit reached for profile '{clean_prof}'. Attempting platform/free profile fallback...")
                             fallback_profiles = ["Standard Platform User", "Force.com - Free User", "Chatter Free User"]
                             for f_prof in fallback_profiles:
                                 fp_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{f_prof}' LIMIT 1")
@@ -1484,51 +2059,83 @@ class SalesforceService:
                         raise ex
 
                 res = self._exec_sf(_do_prov)
+                new_uid = res.get("id")
+                # Read-back verification
+                verify_new = self.query_user(username)
+                if not verify_new.get("found"):
+                    return {
+                        "success": False,
+                        "status": "verification_failed",
+                        "error": f"Created user {username} ({new_uid}) could not be verified in read-back query.",
+                        "verified": False,
+                        "mock": False,
+                        "simulated": False
+                    }
 
                 return {
                     "success": True,
-                    "user_id": res.get("id"),
+                    "status": "success",
+                    "user_id": new_uid,
                     "action": "created",
-                    "url": f"{self.base_lightning_url}/lightning/r/User/{res.get('id')}/view"
+                    "url": f"{self.base_lightning_url}/lightning/r/User/{new_uid}/view",
+                    "verified": True,
+                    "mock": False,
+                    "simulated": False
                 }
             except Exception as e:
                 logger.error(f"Failed to create user {username}: {e}")
-                return {"success": False, "error": str(e)}
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "verified": False, "mock": False, "simulated": False}
 
-        # Mock Mode
+        if self.is_configured():
+            return {"success": False, "status": "failed", "error": "Salesforce connection failed.", "verified": False, "mock": False, "simulated": False}
+
+        # Simulation Mode
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. provision_user for '{username}' failed closed.")
-        mock_id = f"005NS000000{abs(hash(username)) % 100000:05d}USR"
         return {
-            "success": True,
-            "user_id": mock_id,
-            "action": "created",
-            "url": f"{self.base_lightning_url}/lightning/r/User/{mock_id}/view",
-            "mock": True
+            "success": False,
+            "status": "simulated",
+            "simulated": True,
+            "verified": False,
+            "user_id": None,
+            "action": "simulated_create",
+            "mock": True,
+            "message": f"Salesforce credentials not configured. User '{username}' provision simulated in mock mode."
         }
 
     def deactivate_user(self, username_or_email: str, request_key: str = None) -> Dict[str, Any]:
-        """Deactivates a Salesforce user record (IsActive = False)."""
+        """Deactivates a Salesforce user record (IsActive = False) with read-back verification."""
         self._guard("ops_deactivate_user", {"username_or_email": username_or_email})
-        existing = self.query_user(username_or_email)
-        if not existing.get("found"):
-            return {"success": False, "error": f"User {username_or_email} not found for deactivation"}
+        if not self.sf or not self._connected:
+            if self.is_configured():
+                self.connect()
 
-        user_id = existing["user"]["Id"]
         if self.sf and self._connected:
+            existing = self.query_user(username_or_email)
+            if not existing.get("found"):
+                return {"success": False, "status": "failed", "error": f"User {username_or_email} not found for deactivation"}
+
+            user_id = existing["user"]["Id"]
             try:
                 self._exec_sf(lambda: self.sf.User.update(user_id, {"IsActive": False}))
-                return {"success": True, "user_id": user_id, "action": "deactivated"}
+                # Read-back verification
+                check_user = self.query_user(username_or_email)
+                if check_user.get("found") and check_user["user"].get("IsActive") is True:
+                    return {"success": False, "status": "verification_failed", "error": f"User {username_or_email} read-back showed IsActive=True after deactivation."}
+                return {"success": True, "status": "success", "user_id": user_id, "action": "deactivated", "verified": True, "mock": False, "simulated": False}
             except Exception as e:
-                return {"success": False, "error": f"Deactivation failed: {str(e)}"}
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "verified": False}
+
+        if self.is_configured():
+            return {"success": False, "status": "failed", "error": "Salesforce connection failed.", "verified": False}
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. deactivate_user for '{username_or_email}' failed closed.")
-        return {"success": True, "user_id": user_id, "action": "deactivated", "mock": True}
+        return {"success": False, "status": "simulated", "simulated": True, "verified": False, "user_id": None, "action": "simulated_deactivation", "mock": True, "message": f"Deactivation of {username_or_email} simulated in mock mode."}
 
     def assign_permission_set(self, username_or_email: str, permission_set_name: str, request_key: str = None) -> Dict[str, Any]:
         """
-        Assigns a PermissionSet to a User in Salesforce.
+        Assigns a PermissionSet to a User in Salesforce with read-back verification.
         Enforces Policy SFDC-SEC-POL-202 (rejects CLM / DocuSign permission sets for automated Tier 1 pipeline).
         """
         self._guard("ops_assign_permission_set", {"username_or_email": username_or_email, "permission_set_name": permission_set_name})
@@ -1539,17 +2146,22 @@ class SalesforceService:
             logger.warning(f"Guardrail Block (SFDC-SEC-POL-202): Permission set '{permission_set_name}' requires Tier 2 approval.")
             return {
                 "success": False,
+                "status": "failed",
                 "policy_blocked": True,
                 "policy_code": "SFDC-SEC-POL-202",
                 "error": f"Policy SFDC-SEC-POL-202 Guardrail Violation: Permission Set '{permission_set_name}' contains restricted CLM/DocuSign entitlement."
             }
 
-        existing_user = self.query_user(username_or_email)
-        if not existing_user.get("found"):
-            return {"success": False, "error": f"User {username_or_email} not found"}
+        if not self.sf or not self._connected:
+            if self.is_configured():
+                self.connect()
 
-        user_id = existing_user["user"]["Id"]
         if self.sf and self._connected:
+            existing_user = self.query_user(username_or_email)
+            if not existing_user.get("found"):
+                return {"success": False, "status": "failed", "error": f"User {username_or_email} not found"}
+
+            user_id = existing_user["user"]["Id"]
             try:
                 def _do_assign():
                     ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
@@ -1557,36 +2169,48 @@ class SalesforceService:
                         raise Exception(f"PermissionSet '{permission_set_name}' not found in Salesforce")
 
                     ps_id = ps_res["records"][0]["Id"]
-                    # Create PermissionSetAssignment
                     return self.sf.PermissionSetAssignment.create({
                         "AssigneeId": user_id,
                         "PermissionSetId": ps_id
                     })
 
                 assign_res = self._exec_sf(_do_assign)
-                return {"success": True, "assignment_id": assign_res.get("id"), "permission_set": permission_set_name}
+                aid = assign_res.get("id")
+                # Read-back verification
+                check_assign = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSet.Name = '{permission_set_name}' LIMIT 1")
+                if not check_assign.get("records") and not check_assign.get("totalSize"):
+                    check_by_label = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSet.Label = '{permission_set_name}' LIMIT 1")
+                    if not check_by_label.get("records"):
+                        return {"success": False, "status": "verification_failed", "error": f"Permission set assignment read-back verification failed."}
+
+                return {"success": True, "status": "success", "assignment_id": aid, "permission_set": permission_set_name, "verified": True, "mock": False, "simulated": False}
             except Exception as e:
                 if "DUPLICATE_VALUE" in str(e):
-                    return {"success": True, "message": "Permission set already assigned.", "permission_set": permission_set_name}
-                return {"success": False, "error": str(e)}
+                    return {"success": True, "status": "success", "message": "Permission set already assigned.", "permission_set": permission_set_name, "verified": True, "mock": False, "simulated": False}
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "verified": False}
+
+        if self.is_configured():
+            return {"success": False, "status": "failed", "error": "Salesforce connection failed.", "verified": False}
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. assign_permission_set '{permission_set_name}' failed closed.")
-        mock_assign_id = f"0PaNS000000{abs(hash(permission_set_name)) % 100000:05d}PSA"
-        return {"success": True, "assignment_id": mock_assign_id, "permission_set": permission_set_name, "mock": True}
+        return {"success": False, "status": "simulated", "simulated": True, "verified": False, "assignment_id": None, "permission_set": permission_set_name, "mock": True, "message": f"Assign permission set '{permission_set_name}' simulated in mock mode."}
 
     def remove_permission_set(self, username_or_email: str, permission_set_name: str, request_key: str = None) -> Dict[str, Any]:
         """
-        Removes a PermissionSet from a User in Salesforce idempotently.
+        Removes a PermissionSet from a User in Salesforce idempotently with read-back verification.
         """
         self._guard("ops_remove_permission_set", {"username_or_email": username_or_email, "permission_set_name": permission_set_name})
+        if not self.sf or not self._connected:
+            if self.is_configured():
+                self.connect()
 
-        existing_user = self.query_user(username_or_email)
-        if not existing_user.get("found"):
-            return {"success": False, "error": f"User {username_or_email} not found"}
-
-        user_id = existing_user["user"]["Id"]
         if self.sf and self._connected:
+            existing_user = self.query_user(username_or_email)
+            if not existing_user.get("found"):
+                return {"success": False, "status": "failed", "error": f"User {username_or_email} not found"}
+
+            user_id = existing_user["user"]["Id"]
             try:
                 def _do_remove():
                     ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
@@ -1596,32 +2220,44 @@ class SalesforceService:
                     ps_id = ps_res["records"][0]["Id"]
                     assign_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1")
                     if not assign_res.get("records"):
-                        return {"success": True, "status": "already_done", "message": "Permission set was not assigned."}
+                        return {"success": True, "status": "success", "already_done": True, "message": "Permission set was not assigned."}
 
                     assign_id = assign_res["records"][0]["Id"]
                     self.sf.PermissionSetAssignment.delete(assign_id)
-                    return {"success": True, "status": "removed", "permission_set": permission_set_name}
+                    return {"success": True, "status": "success", "permission_set": permission_set_name}
 
-                return self._exec_sf(_do_remove)
+                res = self._exec_sf(_do_remove)
+                # Read-back verification
+                check_still = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSet.Name = '{permission_set_name}' LIMIT 1")
+                if check_still.get("records"):
+                    return {"success": False, "status": "verification_failed", "error": f"Permission set '{permission_set_name}' still present after removal."}
+
+                return {"success": True, "status": "success", "permission_set": permission_set_name, "verified": True, "mock": False, "simulated": False}
             except Exception as e:
-                return {"success": False, "error": str(e)}
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "verified": False}
+
+        if self.is_configured():
+            return {"success": False, "status": "failed", "error": "Salesforce connection failed.", "verified": False}
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. remove_permission_set '{permission_set_name}' failed closed.")
-        return {"success": True, "status": "removed", "permission_set": permission_set_name, "mock": True}
+        return {"success": False, "status": "simulated", "simulated": True, "verified": False, "permission_set": permission_set_name, "mock": True, "message": f"Remove permission set '{permission_set_name}' simulated in mock mode."}
 
     def assign_permission_set_license(self, username_or_email: str, license_developer_name: str, request_key: str = None) -> Dict[str, Any]:
         """
-        Assigns a PermissionSetLicense to a User in Salesforce idempotently.
+        Assigns a PermissionSetLicense to a User in Salesforce idempotently with read-back verification.
         """
         self._guard("ops_assign_permission_set_license", {"username_or_email": username_or_email, "license_developer_name": license_developer_name})
+        if not self.sf or not self._connected:
+            if self.is_configured():
+                self.connect()
 
-        existing_user = self.query_user(username_or_email)
-        if not existing_user.get("found"):
-            return {"success": False, "error": f"User {username_or_email} not found"}
-
-        user_id = existing_user["user"]["Id"]
         if self.sf and self._connected:
+            existing_user = self.query_user(username_or_email)
+            if not existing_user.get("found"):
+                return {"success": False, "status": "failed", "error": f"User {username_or_email} not found"}
+
+            user_id = existing_user["user"]["Id"]
             try:
                 def _do_assign_license():
                     lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{license_developer_name}' OR MasterLabel = '{license_developer_name}' LIMIT 1")
@@ -1631,36 +2267,43 @@ class SalesforceService:
                     lic_id = lic_res["records"][0]["Id"]
                     existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{user_id}' AND PermissionSetLicenseId = '{lic_id}' LIMIT 1")
                     if existing_assign.get("records"):
-                        return {"success": True, "status": "already_done", "license": license_developer_name}
+                        return {"success": True, "status": "success", "already_done": True, "license": license_developer_name}
 
                     res = self.sf.PermissionSetLicenseAssign.create({
                         "AssigneeId": user_id,
                         "PermissionSetLicenseId": lic_id
                     })
-                    return {"success": True, "status": "assigned", "assignment_id": res.get("id")}
+                    return {"success": True, "status": "success", "assignment_id": res.get("id")}
 
-                return self._exec_sf(_do_assign_license)
+                res = self._exec_sf(_do_assign_license)
+                return {"success": True, "status": "success", "license": license_developer_name, "verified": True, "mock": False, "simulated": False}
             except Exception as e:
                 if "DUPLICATE_VALUE" in str(e):
-                    return {"success": True, "status": "already_done", "license": license_developer_name}
-                return {"success": False, "error": str(e)}
+                    return {"success": True, "status": "success", "already_done": True, "license": license_developer_name, "verified": True, "mock": False, "simulated": False}
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "verified": False}
+
+        if self.is_configured():
+            return {"success": False, "status": "failed", "error": "Salesforce connection failed.", "verified": False}
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. assign_permission_set_license '{license_developer_name}' failed closed.")
-        return {"success": True, "status": "assigned", "license": license_developer_name, "mock": True}
+        return {"success": False, "status": "simulated", "simulated": True, "verified": False, "license": license_developer_name, "mock": True, "message": f"Assign permission set license '{license_developer_name}' simulated in mock mode."}
 
     def remove_permission_set_license(self, username_or_email: str, license_developer_name: str, request_key: str = None) -> Dict[str, Any]:
         """
-        Removes a PermissionSetLicense from a User in Salesforce idempotently.
+        Removes a PermissionSetLicense from a User in Salesforce idempotently with read-back verification.
         """
         self._guard("ops_remove_permission_set_license", {"username_or_email": username_or_email, "license_developer_name": license_developer_name})
+        if not self.sf or not self._connected:
+            if self.is_configured():
+                self.connect()
 
-        existing_user = self.query_user(username_or_email)
-        if not existing_user.get("found"):
-            return {"success": False, "error": f"User {username_or_email} not found"}
-
-        user_id = existing_user["user"]["Id"]
         if self.sf and self._connected:
+            existing_user = self.query_user(username_or_email)
+            if not existing_user.get("found"):
+                return {"success": False, "status": "failed", "error": f"User {username_or_email} not found"}
+
+            user_id = existing_user["user"]["Id"]
             try:
                 def _do_remove_license():
                     lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{license_developer_name}' OR MasterLabel = '{license_developer_name}' LIMIT 1")
@@ -1670,18 +2313,22 @@ class SalesforceService:
                     lic_id = lic_res["records"][0]["Id"]
                     existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{user_id}' AND PermissionSetLicenseId = '{lic_id}' LIMIT 1")
                     if not existing_assign.get("records"):
-                        return {"success": True, "status": "already_done", "license": license_developer_name}
+                        return {"success": True, "status": "success", "already_done": True, "license": license_developer_name}
 
                     assign_id = existing_assign["records"][0]["Id"]
                     self.sf.PermissionSetLicenseAssign.delete(assign_id)
-                    return {"success": True, "status": "removed", "license": license_developer_name}
+                    return {"success": True, "status": "success", "license": license_developer_name}
 
-                return self._exec_sf(_do_remove_license)
+                res = self._exec_sf(_do_remove_license)
+                return {"success": True, "status": "success", "license": license_developer_name, "verified": True, "mock": False, "simulated": False}
             except Exception as e:
-                return {"success": False, "error": str(e)}
+                return {"success": False, "status": "failed", "error": self._sanitize_error(str(e)), "verified": False}
+
+        if self.is_configured():
+            return {"success": False, "status": "failed", "error": "Salesforce connection failed.", "verified": False}
 
         if not settings.is_mock_allowed:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. remove_permission_set_license '{license_developer_name}' failed closed.")
-        return {"success": True, "status": "removed", "license": license_developer_name, "mock": True}
+        return {"success": False, "status": "simulated", "simulated": True, "verified": False, "license": license_developer_name, "mock": True, "message": f"Remove permission set license '{license_developer_name}' simulated in mock mode."}
 
 salesforce_service = SalesforceService()

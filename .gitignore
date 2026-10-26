@@ -1,10 +1,15 @@
 # Environment & Secrets
 .env
 *.env
+.env.staging
+*.env.staging
 backend/.env
+backend/.env.staging
 !.env.example
 !*.env.example
 !backend/.env.example
+!.env.staging.example
+!*.env.staging.example
 
 # Dependencies & Build Outputs
 node_modules/
@@ -25,6 +30,7 @@ backend/data/undo_logs/
 !backend/data/.gitkeep
 *.deprecated
 describe_results.json
+/tool_registry.json
 scratch_*
 _archive/
 

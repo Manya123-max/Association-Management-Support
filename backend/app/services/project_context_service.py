@@ -59,7 +59,7 @@ class ProjectContextService:
         or project key to a valid project_id/jira_project_key.
         """
         if not key_or_id:
-            return "KAN"
+            return ""
 
         clean_str = key_or_id.strip().upper()
         if "-" in clean_str:

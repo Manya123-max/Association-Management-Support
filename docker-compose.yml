@@ -57,8 +57,8 @@ services:
     env_file:
       - .env
     environment:
-      - DEV_AUTH_BYPASS=true
-      - DEV_USER_ROLE=admin
+      - DEV_AUTH_BYPASS=${DEV_AUTH_BYPASS:-false}
+      - DEV_USER_ROLE=${DEV_USER_ROLE:-viewer}
       - BACKEND_HOST=0.0.0.0
       - BACKEND_PORT=8000
       - ENVIRONMENT=${ENVIRONMENT:-development}
@@ -72,6 +72,26 @@ services:
       - cms-data:/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - cms-network
+
+  cms-migration:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cms_migration
+    profiles:
+      - migration
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      - cms-db
+    env_file:
+      - .env
+    environment:
+      - BACKEND_HOST=0.0.0.0
+      - BACKEND_PORT=8000
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:-cms_postgres_password_secure_2026}@cms-db:5432/${POSTGRES_DB:-cms_db}
     networks:
       - cms-network
 
