@@ -5,7 +5,7 @@ export function ApprovalModal({ isOpen, onClose, onApprove, ticket }) {
 
   const action = ticket.proposedAction || {
     tool: ticket.agentAssigned ? `${ticket.agentAssigned} Execution` : "Salesforce Operations & Access Mutation",
-    diff: `Target System: Salesforce CRM (4CE Cloud Lab)\nTicket Key: ${ticket.id}\nAction: Execute staged resolution for "${ticket.title || ticket.id}"\nGovernance Tier: Tier 2 (Human Authorization Required)`,
+    diff: `Target System: Salesforce CRM (4CECloud Labs)\nTicket Key: ${ticket.id}\nAction: Execute staged resolution for "${ticket.title || ticket.id}"\nGovernance Tier: Tier 2 (Human Authorization Required)`,
     safetyScore: "99.2%",
     impact: "Audited Salesforce CRM Mutation with Mandatory Readback Check"
   };

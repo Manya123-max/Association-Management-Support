@@ -405,7 +405,7 @@ export function ResolutionWorkspacePage() {
             AI Agent Live Pipeline
           </span>
           <span className="text-outline-variant">|</span>
-          <span className="text-on-surface-variant">Salesforce Org: <code className="font-mono text-xs font-bold text-on-surface">4CE Cloud Lab</code></span>
+          <span className="text-on-surface-variant">Salesforce Org: <code className="font-mono text-xs font-bold text-on-surface">4CECloud Labs</code></span>
         </div>
       </div>
 
@@ -942,7 +942,7 @@ export function ResolutionWorkspacePage() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Target Org</span>
-                <span className="text-on-surface font-semibold">4CE Cloud Lab</span>
+                <span className="text-on-surface font-semibold">4CECloud Labs</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Priority</span>

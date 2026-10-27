@@ -65,17 +65,17 @@ def test_production_environment_write_gating():
     logger.info("--- 3. Testing Production Environment Write Gating ---")
 
     # Write operation in sandbox without approver -> ALLOW
-    res_sandbox = policy_engine.evaluate("salesforce_create_record", {"object_name": "Case", "record_data": {"Subject": "Test"}}, {"actor": "agent", "env": "sandbox"})
+    res_sandbox = policy_engine.evaluate("salesforce_create_record", {"object_name": "Case", "record_data": {"Subject": "Test"}}, {"actor": "agent", "env": "sandbox", "explicit_case_intent": True})
     assert res_sandbox["decision"] == PolicyDecision.ALLOW
 
     # Write operation in production without approver -> REQUIRE_APPROVAL (Tier 2)
-    res_prod = policy_engine.evaluate("salesforce_create_record", {"object_name": "Case", "record_data": {"Subject": "Test"}}, {"actor": "agent", "env": "production"})
+    res_prod = policy_engine.evaluate("salesforce_create_record", {"object_name": "Case", "record_data": {"Subject": "Test"}}, {"actor": "agent", "env": "production", "explicit_case_intent": True})
     assert res_prod["decision"] == PolicyDecision.REQUIRE_APPROVAL
     assert res_prod["tier"] == 2
     assert res_prod["code"] == "PRODUCTION_WRITE_REQUIRES_APPROVAL"
 
     # Write operation in production with approver -> ALLOW
-    res_prod_approved = policy_engine.evaluate("salesforce_create_record", {"object_name": "Case", "record_data": {"Subject": "Test"}}, {"actor": "agent", "env": "production", "approver": "approver@company.com"})
+    res_prod_approved = policy_engine.evaluate("salesforce_create_record", {"object_name": "Case", "record_data": {"Subject": "Test"}}, {"actor": "agent", "env": "production", "approver": "approver@company.com", "explicit_case_intent": True})
     assert res_prod_approved["decision"] == PolicyDecision.ALLOW
 
     logger.info("  [PASS] Production environment write operations successfully gated under Tier 2 Human Approval")

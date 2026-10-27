@@ -309,4 +309,33 @@ class PolicyEngine:
 policy_engine = PolicyEngine()
 determine_tier_from_operations = policy_engine.determine_tier_from_operations
 
+DISALLOWED_BUILTIN_TOOLS = ["Bash", "Write", "Edit", "WebFetch", "bash", "write", "edit", "web_fetch"]
+
+def pre_tool_use_policy_hook(tool_name: str, tool_input: Dict[str, Any], context: Optional[Dict[str, Any]] = None, **kwargs) -> Dict[str, Any]:
+    """
+    Claude Agent SDK PreToolUse Hook:
+    Evaluates policy before any tool execution.
+    Enforces deterministic hard DENY on forbidden tools/prompt injection and gates Tier 2/3 approvals.
+    """
+    ctx = context or kwargs.get("ctx") or get_execution_context()
+    if tool_name in DISALLOWED_BUILTIN_TOOLS:
+        raise PolicyViolationError("BUILTIN_TOOL_DISABLED", f"Access Denied: Built-in tool '{tool_name}' is permanently disabled.")
+    PolicyEngine.guard(tool_name, tool_input, ctx)
+    return {"allow": True, "tool": tool_name}
+
+def post_tool_use_audit_hook(
+    tool_name: str,
+    tool_input: Dict[str, Any],
+    tool_result: Dict[str, Any],
+    context: Optional[Dict[str, Any]] = None,
+    latency_ms: float = 0.0
+) -> Dict[str, Any]:
+    """
+    Claude Agent SDK PostToolUse Hook:
+    Records immutable audit logging for tool executions.
+    """
+    logger.info(f"[PolicyAuditHook] Tool '{tool_name}' executed. Success={tool_result.get('success', True)} Latency={latency_ms:.1f}ms")
+    return {"audited": True, "tool": tool_name, "latency_ms": latency_ms}
+
+
 

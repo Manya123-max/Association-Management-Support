@@ -60,6 +60,16 @@ class Settings(BaseSettings):
     def is_mock_allowed(self) -> bool:
         return str(self.environment).lower() == "development" and self.allow_mocks
 
+    def model_for_step(self, step: str) -> str:
+        """
+        Picks the configured model per execution step (fast model for classification/extraction,
+        standard agent model for execution/planning).
+        """
+        s = str(step).lower()
+        if s in ["classify", "classification", "extract", "extraction", "map_headers", "fast"]:
+            return self.model_fast or self.anthropic_model
+        return self.model_agent or self.anthropic_model
+
     model_config = {
         "env_file": (os.path.join(os.path.dirname(__file__), "../.env"), ".env"),
         "env_file_encoding": "utf-8",

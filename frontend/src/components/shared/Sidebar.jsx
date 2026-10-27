@@ -70,8 +70,8 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
               </button>
             )}
             <div className="flex flex-col min-w-0">
-              <span className="font-title-md text-title-md text-on-surface truncate leading-tight font-bold">OmniCycle AI</span>
-              <span className="font-label-xs text-label-xs text-secondary truncate uppercase tracking-wider font-semibold">Powered by 4CE Cloud Lab</span>
+              <span className="font-title-md text-title-md text-on-surface truncate leading-tight font-bold">ResolveNow AI</span>
+              <span className="font-label-xs text-label-xs text-secondary truncate uppercase tracking-wider font-semibold">Powered by 4CECloud Labs</span>
             </div>
           </div>
           {onClose && (

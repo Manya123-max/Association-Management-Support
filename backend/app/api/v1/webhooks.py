@@ -11,6 +11,28 @@ logger.setLevel(logging.INFO)
 router = APIRouter(prefix="/webhooks", tags=["Jira Webhooks"])
 
 received_webhooks: list = []
+_ticket_locks: Dict[str, Any] = {}
+
+async def _safe_process_ticket_worker(ticket_key: str):
+    import asyncio
+    clean_k = ticket_key.upper().strip()
+    if clean_k not in _ticket_locks:
+        _ticket_locks[clean_k] = asyncio.Lock()
+
+    lock = _ticket_locks[clean_k]
+    if lock.locked():
+        logger.info(f"[WebhookWorker] Ticket {clean_k} has an active execution lock. Skipping concurrent trigger.")
+        return
+
+    async with lock:
+        try:
+            from app.services.agents.agent_orchestrator import agent_orchestrator
+            from app.core.agent_limits import run_with_limits
+            logger.info(f"[WebhookWorker] Acquired execution lock for {clean_k}. Starting agent resolution...")
+            await run_with_limits(agent_orchestrator.process_ticket(clean_k), timeout_seconds=120.0, ticket_id=clean_k)
+        except Exception as ex:
+            logger.error(f"[WebhookWorker] Execution error for ticket {clean_k}: {ex}")
+
 
 def verify_jira_signature(raw_body: bytes, signature_header: Optional[str]) -> bool:
     """
@@ -108,8 +130,7 @@ async def handle_jira_webhook(
         triggered_action = "none"
         if issue_key != "UNKNOWN" and event_name in ["jira:issue_created", "jira:issue_updated"] and has_auto_label and not is_service_account:
             import asyncio
-            from app.services.agents.agent_orchestrator import agent_orchestrator
-            asyncio.create_task(agent_orchestrator.process_ticket(issue_key))
+            asyncio.create_task(_safe_process_ticket_worker(issue_key))
             triggered_action = "coordinator_queued"
 
         return {

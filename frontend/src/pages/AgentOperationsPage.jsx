@@ -308,7 +308,7 @@ export function AgentOperationsPage() {
             <div className="flex items-baseline gap-2">
               <span className="text-3xl font-extrabold text-secondary">Connected</span>
             </div>
-            <span className="text-xs text-on-surface-variant font-medium">4CE Cloud Lab Org</span>
+            <span className="text-xs text-on-surface-variant font-medium">4CECloud Labs Org</span>
           </div>
         </div>
       </div>

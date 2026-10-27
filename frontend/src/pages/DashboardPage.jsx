@@ -48,7 +48,7 @@ export function DashboardPage() {
       {/* Operational Header Section */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-2 border-b border-outline-variant/15">
         <div className="space-y-1 min-w-0">
-          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">OmniCycle AI Dashboard</h1>
+          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">ResolveNow AI Dashboard</h1>
           <p className="text-sm font-normal text-on-surface-variant">
             Monitor live tickets, autonomous reasoning loops, automated resolutions, and human approval queues.
           </p>
@@ -363,7 +363,7 @@ export function DashboardPage() {
             <span>Showing <strong className="text-on-surface font-bold">1-{totalCount}</strong> of <strong className="text-on-surface font-bold">{totalCount}</strong> live items</span>
             <span className="text-outline-variant">•</span>
             <span className="flex items-center gap-1 text-secondary font-bold">
-              <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>4CE Cloud Lab Org Connected
+              <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>4CECloud Labs Org Connected
             </span>
           </div>
         </div>

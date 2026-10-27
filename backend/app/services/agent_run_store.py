@@ -151,8 +151,16 @@ def start_run(ticket_id: str, summary: str, priority: str) -> str:
     return run_id
 
 
-def update_step(run_id: str, step_index: int, status: str, detail: str = ""):
-    """Update a single step's status inside a run, marking previous steps completed."""
+def update_step(
+    run_id: str,
+    step_index: int,
+    status: str,
+    detail: str = "",
+    prompt_version: Optional[str] = None,
+    tokens: Optional[Dict[str, int]] = None,
+    latency_ms: Optional[float] = None
+):
+    """Update a single step's status inside a run, marking previous steps completed with optional tracing."""
     run = _find(run_id)
     if run and step_index < len(run["steps"]):
         now = time.time()
@@ -168,12 +176,24 @@ def update_step(run_id: str, step_index: int, status: str, detail: str = ""):
         run["steps"][step_index]["timestamp"] = now
         if detail:
             run["steps"][step_index]["detail"] = detail
+        if prompt_version:
+            run["prompt_version"] = prompt_version
+        if tokens:
+            run["token_usage"] = tokens
+        if latency_ms is not None:
+            run["steps"][step_index]["latency_ms"] = latency_ms
         _save_to_disk()
 
 
-def complete_run(run_id: str, tool_used: str, salesforce_id: Optional[str],
-                 salesforce_url: Optional[str]):
-    """Mark a run as completed successfully."""
+def complete_run(
+    run_id: str,
+    tool_used: str,
+    salesforce_id: Optional[str],
+    salesforce_url: Optional[str],
+    prompt_version: Optional[str] = None,
+    tokens: Optional[Dict[str, int]] = None
+):
+    """Mark a run as completed successfully with optional tracing telemetry."""
     run = _find(run_id)
     if run:
         now = time.time()
@@ -183,6 +203,10 @@ def complete_run(run_id: str, tool_used: str, salesforce_id: Optional[str],
         run["salesforce_url"] = salesforce_url
         run["finished_at"] = now
         run["duration_ms"] = int((now - run["started_at"]) * 1000)
+        if prompt_version:
+            run["prompt_version"] = prompt_version
+        if tokens:
+            run["token_usage"] = tokens
         for s in run["steps"]:
             if s["status"] in ("running", "pending"):
                 s["status"] = "completed"

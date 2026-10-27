@@ -1,6 +1,8 @@
 import asyncio
+import pytest
 from app.services.agents.ticket_classifier import ticket_classifier
 
+@pytest.mark.asyncio
 async def test_classifier():
     test_tickets = [
         {'summary': 'Terms and Condition Changes', 'project_id': 'Clarien'},
