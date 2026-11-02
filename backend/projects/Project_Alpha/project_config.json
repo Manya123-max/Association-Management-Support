@@ -1,0 +1,23 @@
+{
+  "project_id": "Project_Alpha",
+  "jira_project_key": "ALPHA",
+  "project_name": "Sales Cloud Core Infrastructure",
+  "salesforce_org": {
+    "org_id": "00D8b0000019Alpha",
+    "instance_url": "https://alpha-sales-dev-ed.my.salesforce.com",
+    "api_version": "59.0",
+    "sandbox_mode": true
+  },
+  "security_policies": {
+    "password_min_length": 10,
+    "max_elevated_permissions_allowed": ["Sales_Manager", "Standard_User"],
+    "prohibited_permissions_autonomous": ["Modify All Data", "Manage Users", "Customize Application"],
+    "require_approval_for_ddl": true
+  },
+  "licenses": {
+    "total_user_licenses": 50,
+    "allocated_user_licenses": 38
+  },
+  "default_target_objects": ["Lead", "Account"],
+  "vector_namespace": "project_alpha_kb"
+}

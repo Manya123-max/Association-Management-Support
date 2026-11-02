@@ -85,6 +85,64 @@ class JiraMCPToolRegistry:
                     },
                     "required": ["issue_key", "target_status"]
                 }
+            },
+            {
+                "name": "jira_list_attachments",
+                "description": "Returns metadata for all files attached to a Jira issue (filename, id, MIME type, size).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "issue_key": {"type": "string", "description": "Jira issue key e.g. DEEP-2"}
+                    },
+                    "required": ["issue_key"]
+                }
+            },
+            {
+                "name": "jira_get_attachment",
+                "description": "Downloads an attachment, extracts parsed text (XLSX, CSV, PDF, TXT), sanitizes log output, and truncates safely.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "issue_key": {"type": "string", "description": "Jira issue key e.g. DEEP-2"},
+                        "attachment_id": {"type": "string", "description": "Attachment ID or filename"},
+                        "max_chars": {"type": "integer", "default": 20000, "description": "Maximum characters of parsed text to return"}
+                    },
+                    "required": ["issue_key", "attachment_id"]
+                }
+            },
+            {
+                "name": "jira_list_projects",
+                "description": "List all Jira projects accessible by the service account (returns project key, id, name, type).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "jira_add_attachment",
+                "description": "Uploads an execution report file or diagnostic text summary to a Jira issue.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "issue_key": {"type": "string", "description": "Jira issue key e.g. DEEP-2"},
+                        "file_path_or_text": {"type": "string", "description": "File path on disk or raw text payload"},
+                        "filename": {"type": "string", "default": "agent_execution_summary.txt", "description": "Filename for attached report"}
+                    },
+                    "required": ["issue_key", "file_path_or_text"]
+                }
+            },
+            {
+                "name": "jira_update_issue",
+                "description": "Updates an existing Jira issue's fields (summary, description, custom fields) and optionally transitions the workflow status via transition_id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "issue_key": {"type": "string", "description": "Jira issue key e.g. JIRA-1024 or KAN-6"},
+                        "fields": {"type": "object", "description": "Dictionary of fields to update, e.g. {'summary': 'Updated Title', 'description': 'Updated Desc'}"},
+                        "transition_id": {"type": "string", "description": "Optional workflow transition ID to execute"}
+                    },
+                    "required": ["issue_key", "fields"]
+                }
             }
         ]
 
@@ -94,7 +152,12 @@ class JiraMCPToolRegistry:
         logger.info(f"Executing MCP Tool '{tool_name}' with args: {arguments}")
         
         try:
-            if tool_name == "jira_get_issue":
+            if tool_name == "jira_list_projects":
+                projects = await jira_service.get_projects()
+                return {"success": True, "projects": projects}
+
+            elif tool_name == "jira_get_issue":
+
                 issue_key = arguments.get("issue_key")
                 result = await jira_service.get_issue(issue_key)
                 return {"success": True, "result": result}
@@ -125,6 +188,30 @@ class JiraMCPToolRegistry:
                 issue_key = arguments.get("issue_key")
                 target_status = arguments.get("target_status")
                 result = await jira_service.transition_issue(issue_key, target_status)
+                return {"success": True, "result": result}
+
+            elif tool_name == "jira_list_attachments":
+                issue_key = arguments.get("issue_key")
+                attachments = await jira_service.list_attachments(issue_key)
+                return {"success": True, "issue_key": issue_key, "count": len(attachments), "attachments": attachments}
+
+            elif tool_name == "jira_get_attachment":
+                issue_key = arguments.get("issue_key")
+                att_id = arguments.get("attachment_id")
+                max_chars = arguments.get("max_chars", 20000)
+                return await jira_service.get_attachment(issue_key, att_id, max_chars=max_chars)
+
+            elif tool_name == "jira_add_attachment":
+                issue_key = arguments.get("issue_key")
+                payload = arguments.get("file_path_or_text")
+                filename = arguments.get("filename", "agent_execution_summary.txt")
+                return await jira_service.add_attachment(issue_key, payload, filename=filename)
+
+            elif tool_name == "jira_update_issue":
+                issue_key = arguments.get("issue_key")
+                fields = arguments.get("fields", {})
+                transition_id = arguments.get("transition_id")
+                result = await jira_service.update_issue(issue_key=issue_key, fields=fields, transition_id=transition_id)
                 return {"success": True, "result": result}
                 
             else:

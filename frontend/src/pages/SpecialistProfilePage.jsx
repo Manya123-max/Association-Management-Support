@@ -6,64 +6,64 @@ export function SpecialistProfilePage() {
       {/* Title */}
       <div className="flex flex-col space-y-1 bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs">
         <h1 className="text-2xl lg:text-3xl font-extrabold text-on-surface tracking-tight">
-          Support Specialist Profile & Headshot Showcase
+          System Governance &amp; Reviewer Context
         </h1>
         <p className="text-sm font-normal text-on-surface-variant">
-          Operational profile, queue assignments, human-in-the-loop oversight stats, and high-resolution avatar assets.
+          Operational role governance, active policy reviewer configuration, and Tier-2 escalation identity context.
         </p>
       </div>
 
       {/* Profile Card */}
       <div className="bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col md:flex-row items-start md:items-center gap-6">
-        <img
-          src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80"
-          alt="Alex Chen Specialist Headshot"
-          className="w-28 h-28 rounded-xl object-cover border-2 border-outline-variant/30 shadow-xs"
-          onError={(e) => {
-            e.target.onerror = null;
-            e.target.src = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80";
-          }}
-        />
+        <div className="w-20 h-20 rounded-xl bg-secondary/15 flex items-center justify-center text-secondary border border-secondary/30 shadow-xs shrink-0">
+          <span className="material-symbols-outlined text-4xl">admin_panel_settings</span>
+        </div>
 
         <div className="space-y-2 flex-1 min-w-0">
           <div className="flex items-center gap-3 flex-wrap">
-            <h2 className="text-xl font-bold text-on-surface">Alex Chen</h2>
-            <span className="px-2.5 py-0.5 rounded-lg bg-secondary-fixed text-on-secondary-fixed font-mono text-xs font-bold">
-              Active Shift: 08:00 - 17:00 EST
+            <h2 className="text-xl font-bold text-on-surface">Authenticated Tier-2 Reviewer Context</h2>
+            <span className="px-2.5 py-0.5 rounded-lg bg-secondary/15 text-secondary font-mono text-xs font-bold border border-secondary/30">
+              Active Context: L2_Engineer
             </span>
           </div>
           <p className="font-mono text-xs text-secondary font-bold">
-            Tier-3 Autonomous AI Support Engineer & SRE Specialist
+            Policy Enforcement &amp; Human Approval Gate
           </p>
           <p className="text-xs text-on-surface-variant leading-relaxed">
-            Responsible for approving critical agent patches, supervising automated K8s rollbacks, and verifying Salesforce Service Cloud data sync integrity.
+            Authorized to review and approve complex DDL mutations, high-effort field creations, and sensitive enterprise entitlement updates evaluated by policy engine.
           </p>
         </div>
       </div>
 
-      {/* Oversight Performance Statistics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Governance Principles */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between">
-          <span className="text-xs uppercase font-extrabold tracking-wider text-on-surface-variant">Assigned Queues</span>
-          <div className="text-xl font-extrabold text-on-surface pt-2">P1/P2 Critical</div>
+          <div className="flex items-center justify-between pb-2">
+            <span className="text-xs uppercase font-extrabold tracking-wider text-on-surface-variant">Tier-1 Operations</span>
+            <span className="material-symbols-outlined text-lg text-secondary">bolt</span>
+          </div>
+          <div className="text-sm font-bold text-on-surface pt-2">Autonomous Execution</div>
+          <p className="text-xs text-on-surface-variant pt-1">Standard case ingestion and pre-approved runbooks execute autonomously with post-write verification.</p>
         </div>
 
         <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between">
-          <span className="text-xs uppercase font-extrabold tracking-wider text-on-surface-variant">Agent Approvals</span>
-          <div className="text-xl font-extrabold text-secondary pt-2">142 Approved</div>
+          <div className="flex items-center justify-between pb-2">
+            <span className="text-xs uppercase font-extrabold tracking-wider text-on-surface-variant">Tier-2 Operations</span>
+            <span className="material-symbols-outlined text-lg text-error">gavel</span>
+          </div>
+          <div className="text-sm font-bold text-on-surface pt-2">Approval Required</div>
+          <p className="text-xs text-on-surface-variant pt-1">DDL schema alterations, multi-object bulk ops, and sensitive permission set assignments require human review.</p>
         </div>
 
         <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between">
-          <span className="text-xs uppercase font-extrabold tracking-wider text-on-surface-variant">Avg Signoff Time</span>
-          <div className="text-xl font-extrabold text-on-surface pt-2">42 seconds</div>
-        </div>
-
-        <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between">
-          <span className="text-xs uppercase font-extrabold tracking-wider text-on-surface-variant">Target Met</span>
-          <div className="text-xl font-extrabold text-secondary pt-2">99.8%</div>
+          <div className="flex items-center justify-between pb-2">
+            <span className="text-xs uppercase font-extrabold tracking-wider text-on-surface-variant">Audit Verification</span>
+            <span className="material-symbols-outlined text-lg text-secondary">verified</span>
+          </div>
+          <div className="text-sm font-bold text-on-surface pt-2">Readback &amp; Hash Binding</div>
+          <p className="text-xs text-on-surface-variant pt-1">All execution plans are bound by cryptographic hash and verified against live Salesforce SObjects prior to issue resolution.</p>
         </div>
       </div>
     </div>
   );
 }
-

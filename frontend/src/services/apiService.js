@@ -1,5 +1,41 @@
 const BACKEND_API_URL = '/api/v1';
 
+export class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+    this.name = 'ApiError';
+  }
+}
+
+function getAuthHeaders() {
+  const headers = {};
+  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key');
+  const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  } else if (apiKey) {
+    headers['X-API-Key'] = apiKey;
+  }
+  return headers;
+}
+
+async function api(path, opts = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...getAuthHeaders(),
+    ...opts.headers
+  };
+  const res = await fetch(`${BACKEND_API_URL}${path}`, {
+    ...opts,
+    headers
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new ApiError(res.status, body || res.statusText);
+  }
+  return res.json();
+}
 
 const extractDescriptionText = (desc) => {
   if (!desc) return '';
@@ -15,9 +51,8 @@ const extractDescriptionText = (desc) => {
   return '';
 };
 
-// Live state cache populated 100% dynamically via Jira Cloud REST API
+// Live state cache populated via Jira & Salesforce backend APIs
 let liveTicketsCache = [];
-let customNotificationsList = [];
 
 const PRIORITY_ORDER = {
   P1: 1,
@@ -32,327 +67,253 @@ const PRIORITY_ORDER = {
   Lowest: 5
 };
 
-// Helper to format and ensure correct SObject type in Salesforce URL
-export function formatSalesforceUrl(id, rawUrl) {
-  const domain = "4cecloudlab7-dev-ed.trailblaze.my.salesforce.com";
-  if (!id && !rawUrl) return `https://${domain}`;
-
-  let cleanId = String(id || "").trim();
+export function formatSalesforceUrl(id, rawUrl, instanceUrl) {
   let cleanUrl = String(rawUrl || "").trim();
+  let cleanId = String(id || "").trim();
 
-  // Safety guard against simulated/mock IDs causing "This record is no longer available" error
-  const isMockId = cleanId.includes("XX00") || cleanId.includes("MOCK") || cleanId.includes("BULK") || cleanId.includes("DEMO") || cleanId.includes("uUrsiYAA") || cleanId.length < 15;
-  if (isMockId) {
-    if (cleanId.startsWith("001") || cleanUrl.includes("Account")) return `https://${domain}/lightning/o/Account/home`;
-    if (cleanId.startsWith("00Q") || cleanUrl.includes("Lead")) return `https://${domain}/lightning/o/Lead/home`;
-    if (cleanId.startsWith("a04") || cleanId.startsWith("01I") || cleanUrl.includes("Equipment_Order")) return `https://${domain}/lightning/setup/ObjectManager/Equipment_Order__c/Details/view`;
-    return `https://${domain}/lightning/o/Case/home`;
-  }
-
-  // Normalize old mock host
-  if (cleanUrl.includes("forcecloudlabs.lightning.force.com")) {
-    cleanUrl = cleanUrl.replace("forcecloudlabs.lightning.force.com", domain);
-  }
-
-  // Strict SObject path mapping based on Salesforce standard ID prefixes
-  if (cleanId.startsWith("00Q")) {
-    return `https://${domain}/lightning/r/Lead/${cleanId}/view`;
-  }
-  if (cleanId.startsWith("001")) {
-    return `https://${domain}/lightning/r/Account/${cleanId}/view`;
-  }
-  if (cleanId.startsWith("003")) {
-    return `https://${domain}/lightning/r/Contact/${cleanId}/view`;
-  }
-  if (cleanId.startsWith("500")) {
-    return `https://${domain}/lightning/r/Case/${cleanId}/view`;
-  }
-  if (cleanId.startsWith("01I") || cleanId.includes("Equipment_Order")) {
-    return `https://${domain}/lightning/setup/ObjectManager/Equipment_Order__c/Details/view`;
-  }
-  if (cleanId.startsWith("a04")) {
-    return `https://${domain}/lightning/r/Equipment_Order__c/${cleanId}/view`;
-  }
-
-  // If rawUrl is provided, sanitize /Case/ misuse
-  if (cleanUrl.startsWith("http")) {
-    if (cleanUrl.includes("/Case/00Q")) {
-      return cleanUrl.replace("/Case/00Q", "/Lead/00Q");
-    }
-    if (cleanUrl.includes("/Case/001")) {
-      return cleanUrl.replace("/Case/001", "/Account/001");
-    }
+  if (cleanUrl && cleanUrl.startsWith("http")) {
     return cleanUrl;
   }
 
-  return `https://${domain}`;
+  if (instanceUrl && cleanId) {
+    const host = instanceUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    return `https://${host}/lightning/r/${cleanId}/view`;
+  }
+
+  return cleanUrl || "";
 }
 
 export const apiService = {
-  // Fetch Real Jira Tickets & Salesforce Resolution Data
+  async getProjects() {
+    const data = await api('/tickets/projects');
+    if (data && data.projects && Array.isArray(data.projects)) {
+      return data.projects;
+    }
+    return [];
+  },
+
+  async toggleProjectEnabled(projectKey, enabled = true) {
+    return await api(`/tickets/projects/${projectKey}/enable`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled })
+    });
+  },
+
+  async getSyncStatus() {
+    return await api('/sync/status').catch(() => ({ status: 'unreachable', is_connected: false, last_synced_at: null }));
+  },
+
+  subscribeToEvents(onEvent) {
+    const eventSource = new EventSource('/api/v1/events/stream');
+    eventSource.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (onEvent) onEvent(payload);
+      } catch (_) {}
+    };
+    eventSource.onerror = (err) => {
+      console.warn('SSE EventSource status check:', err);
+    };
+    return () => eventSource.close();
+  },
+
   async getTickets(filters = {}) {
+    const isForce = filters.force || filters.forceRefresh;
+    const projKey = filters.projectKey || filters.project || '';
+
+    const params = new URLSearchParams();
+    if (projKey && projKey !== 'ALL') params.append('project_key', projKey);
+    if (filters.status && filters.status !== 'ALL') params.append('status', filters.status);
+    if (filters.search) params.append('search', filters.search);
+    if (isForce) params.append('force_refresh', 'true');
+
+    const endpoint = `/tickets?${params.toString()}`;
+    const data = await api(endpoint).catch(() => ({ tickets: [] }));
+
+    if (data && data.tickets && Array.isArray(data.tickets)) {
+      liveTicketsCache = data.tickets;
+      let result = [...data.tickets];
+      if (filters.severity && filters.severity !== 'ALL') {
+        result = result.filter(t => t.severity === filters.severity || t.operationalPriority === filters.severity);
+      }
+      return result;
+    }
+
+    liveTicketsCache = [];
+    return [];
+  },
+
+  async getTicketById(ticketId, force = false) {
+    if (!ticketId) return null;
+    const cleanId = String(ticketId).toUpperCase().trim();
+
+    // Check memory cache first if force is false
+    if (!force) {
+      const cached = liveTicketsCache.find(t => t.id.toUpperCase() === cleanId);
+      if (cached) return cached;
+    }
+
+    // Fetch directly from backend REST endpoint
     try {
-      const res = await fetch(`${BACKEND_API_URL}/jira/issues/search`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.issues && Array.isArray(data.issues) && data.issues.length > 0) {
-          const realTickets = data.issues.map(iss => {
-            const fields = iss.fields || {};
-            const summary = fields.summary || "Jira Ticket";
-            const rawPriority = fields.priority?.name || "Medium";
-            const status = fields.status?.name || "Open";
-            const assignee = fields.assignee?.displayName || "Unassigned";
-            const reporter = fields.reporter?.displayName || "Jira User";
-            const issueType = fields.issuetype?.name || "Task";
-            const descText = extractDescriptionText(fields.description) || summary;
+      const data = await api(`/jira/issues/${cleanId}`);
+      if (data && data.key) {
+        const fields = data.fields || {};
+        const summary = fields.summary || `Jira Ticket ${cleanId}`;
+        const rawStatus = fields.status?.name || "Open";
+        const rawStatusLower = rawStatus.toLowerCase();
+        const isJiraResolved = rawStatusLower === 'resolved' || rawStatusLower === 'done' || rawStatusLower === 'closed';
 
-            // Extract real Jira Cloud base URL from the issue's self URL
-            // iss.self = "https://forcecloudlabs-team.atlassian.net/rest/api/3/issue/10051"
-            let jiraBaseUrl = 'https://forcecloudlabs-team.atlassian.net';
-            if (iss.self) {
-              try {
-                const selfUrl = new URL(iss.self);
-                jiraBaseUrl = `${selfUrl.protocol}//${selfUrl.hostname}`;
-              } catch (_) {}
+        const comments = fields.comment?.comments || [];
+        let sfdcCaseId = "";
+        let sfdcUrl = "";
+        let isResolvedByClaude = false;
+
+        if (isJiraResolved) {
+          comments.forEach(c => {
+            const bodyText = extractDescriptionText(c.body);
+            if (bodyText && (
+              bodyText.includes("Salesforce Case ID") || 
+              bodyText.includes("Salesforce ID") || 
+              bodyText.includes("Claude SDK Agent") || 
+              bodyText.includes("AI Agent Resolution") || 
+              bodyText.includes("Resolution Plan Approved")
+            )) {
+              isResolvedByClaude = true;
+              const match = bodyText.match(/(500[A-Za-z0-9]+|01I[A-Za-z0-9]+|00N[A-Za-z0-9]+|a04[A-Za-z0-9]+|001[A-Za-z0-9]+|00Q[A-Za-z0-9]+)/);
+              if (match) sfdcCaseId = match[0];
+              const urlMatch = bodyText.match(/https:\/\/[^\s\)\n]+/);
+              if (urlMatch) sfdcUrl = urlMatch[0];
             }
-            const jiraUrl = `${jiraBaseUrl}/browse/${iss.key}`;
-            const comments = fields.comment?.comments || [];
-            let sfdcCaseId = iss.key === "KAN-8" ? "a04NS00000UYV05YAH" : "SFDC-Live-Connected";
-            let sfdcUrl = iss.key === "KAN-8" 
-              ? "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com/lightning/setup/ObjectManager/Equipment_Order__c/Details/view" 
-              : "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com";
-            let isResolvedByClaude = false;
-            let agentReasoningText = "";
-
-            comments.forEach(c => {
-              const bodyText = extractDescriptionText(c.body);
-              if (bodyText && (
-                bodyText.includes("Salesforce Case ID") || 
-                bodyText.includes("Salesforce ID") || 
-                bodyText.includes("Claude SDK Agent") || 
-                bodyText.includes("AI Agent") || 
-                bodyText.includes("Executed") ||
-                bodyText.includes("HUMAN APPROVAL GRANTED") ||
-                bodyText.includes("SALESFORCE LIVE METADATA DEPLOYED") ||
-                bodyText.includes("Equipment_Order__c")
-              )) {
-                isResolvedByClaude = true;
-                const match = bodyText.match(/(500[A-Za-z0-9]+|01I[A-Za-z0-9]+|00N[A-Za-z0-9]+|a04[A-Za-z0-9]+|001[A-Za-z0-9]+|00Q[A-Za-z0-9]+)/);
-                if (match) sfdcCaseId = match[0];
-                const urlMatch = bodyText.match(/https:\/\/[^\s\)\n]+/);
-                if (urlMatch) sfdcUrl = urlMatch[0];
-                agentReasoningText = bodyText;
-              }
-            });
-
-            // Normalize and ensure correct SObject path (Lead vs Case vs Account vs ObjectManager)
-            sfdcUrl = formatSalesforceUrl(sfdcCaseId, sfdcUrl);
-
-            const isHealthcareDemo = descText.toLowerCase().includes("doctor") || 
-                                     summary.toLowerCase().includes("demo") || 
-                                     summary.toLowerCase().includes("cardiorelief");
-
-            // Evaluate Effort & Security Risk
-            const isHighEffort = summary.toLowerCase().includes("custom object") || 
-                                 summary.toLowerCase().includes("field") || 
-                                 summary.toLowerCase().includes("relationship") ||
-                                 descText.toLowerCase().includes("provision") ||
-                                 iss.key === "KAN-4" ||
-                                 iss.key === "KAN-3";
-            const isSensitive = isHighEffort;
-
-            const effortLevel = isHighEffort ? "High" : "Low";
-            const securityRisk = isSensitive ? "Sensitive" : "Secure";
-            const requiresApproval = !isResolvedByClaude && (effortLevel === "High" || securityRisk === "Sensitive");
-            const opPriority = rawPriority === "Highest" || rawPriority === "High" ? "P1" : rawPriority === "Medium" ? "P2" : "P3";
-
-            return {
-              id: iss.key,
-              jiraUrl: jiraUrl,
-              title: summary,
-              severity: rawPriority === "Highest" || rawPriority === "High" ? "High" : rawPriority,
-              operationalPriority: opPriority,
-              effortLevel: effortLevel,
-              securityRisk: securityRisk,
-              requiresApproval: requiresApproval,
-              status: isResolvedByClaude ? "Resolved" : requiresApproval ? "Awaiting Approval" : status,
-              assignee: assignee,
-              reporter: reporter,
-              agentAssigned: "AI Reasoner",
-              source: "Jira Support Sync",
-              sfdcCaseId: isResolvedByClaude ? sfdcCaseId : requiresApproval ? "Pending Human Approval" : "500NS00003uursiYAA",
-              sfdcUrl: sfdcUrl,
-              customer: "ForceCloud Labs",
-              slaRemaining: isResolvedByClaude ? "SLA Met" : "45m",
-              createdAt: fields.created ? new Date(fields.created).toLocaleString() : new Date().toLocaleString(),
-              updatedAt: fields.updated ? new Date(fields.updated).toLocaleString() : "Just now",
-              tags: ["Support-Ticket", issueType, isHealthcareDemo ? "Healthcare-Demo" : "Standard"],
-              summary: descText || summary,
-              isResolvedByClaude: isResolvedByClaude,
-              agentReasoningText: agentReasoningText || (requiresApproval ? "AI Reasoner evaluated Effort: HIGH & Security: SENSITIVE -> Execution paused pending approval." : "AI Reasoner auto-resolved ticket."),
-              agentTraceSteps: [
-                { id: 1, step: "Ticket Ingestion Agent", status: "completed", duration: "Fast", details: "Ingests support request from Jira" },
-                { id: 2, step: "Operational Priority Evaluator", status: "completed", duration: "0.2s", details: `Assigned Priority ${opPriority}, Effort: ${effortLevel}, Risk: ${securityRisk}` },
-                { id: 3, step: "AI Reasoner & Approval Gate", status: requiresApproval ? "pending" : "completed", duration: requiresApproval ? "Awaiting Review" : "1.2s", details: requiresApproval ? "Execution paused: Human Manager approval required" : "Low effort & secure: Auto-executing Salesforce tool" }
-              ],
-              telemetry: {
-                agentName: "AI Reasoner",
-                status: requiresApproval ? "Awaiting Approval" : "Completed",
-                workBrief: "Analyzed support request, operational priority, effort level, and security parameters."
-              }
-            };
-          });
-
-          // Filter: only keep Salesforce-related tickets
-          // KAN = IT Helpdesk (Salesforce automation project)
-          // Exclude SAM1 = Quarterly Hardware Refresh (unrelated to Salesforce)
-          const isSalesforceRelated = (iss) => {
-            const key = iss.key || '';
-            const s = ((iss.fields?.summary || '') + ' ' + extractDescriptionText(iss.fields?.description || '')).toLowerCase();
-            const projectKey = iss.fields?.project?.key || '';
-            // KAN project is the Salesforce/IT Helpdesk project
-            if (projectKey === 'KAN') return true;
-            // Any other project: only include if it mentions Salesforce
-            return s.includes('salesforce') || s.includes('sfdc') || s.includes('case record') || s.includes('crm');
-          };
-
-          liveTicketsCache = realTickets.filter(t => {
-            // Match by project key in id (e.g. 'KAN-5') or salesforce mention in title/summary
-            const idProject = t.id.split('-')[0];
-            if (idProject === 'KAN') return true;
-            const combined = (t.title + ' ' + t.summary).toLowerCase();
-            return combined.includes('salesforce') || combined.includes('sfdc') || combined.includes('case record') || combined.includes('crm');
           });
         }
+
+        const realSfUrl = sfdcUrl || (sfdcCaseId ? formatSalesforceUrl(sfdcCaseId, sfdcUrl) : "");
+
+        const ticketObj = {
+          id: data.key,
+          jiraUrl: data.jira_url || data.self || `/browse/${data.key}`,
+          title: summary,
+          projectKey: (data.key.split('-')[0] || '').toUpperCase(),
+          projectName: fields.project?.name || data.key.split('-')[0],
+          severity: fields.priority?.name || "Medium",
+          operationalPriority: "P2",
+          requiresApproval: rawStatusLower === 'awaiting approval' || rawStatusLower === 'pending approval',
+          status: isJiraResolved ? "Resolved" : rawStatus,
+          assignee: fields.assignee?.displayName || "Unassigned",
+          reporter: fields.reporter?.displayName || "Jira User",
+          agentAssigned: "AI Reasoner",
+          source: "Jira Support Sync",
+          sfdcCaseId: sfdcCaseId,
+          sfdcUrl: realSfUrl,
+          createdAt: fields.created ? new Date(fields.created).toLocaleString() : "Recently",
+          updatedAt: fields.updated ? new Date(fields.updated).toLocaleString() : "Just now",
+          tags: ["Support-Ticket"],
+          summary: extractDescriptionText(fields.description) || summary,
+          isResolvedByClaude: isResolvedByClaude || isJiraResolved
+        };
+
+        // Update memory cache
+        const idx = liveTicketsCache.findIndex(t => t.id.toUpperCase() === cleanId);
+        if (idx >= 0) {
+          liveTicketsCache[idx] = ticketObj;
+        } else {
+          liveTicketsCache.push(ticketObj);
+        }
+        return ticketObj;
       }
-    } catch (err) {
-      console.error("Failed to fetch live Jira issues:", err);
+    } catch (e) {
+      console.warn(`Could not fetch ticket ${cleanId} from backend:`, e);
     }
 
+    // Fallback: reload full tickets list if direct fetch failed
+    try {
+      const all = await this.getTickets({ force: true });
+      const foundInAll = all.find(t => t.id.toUpperCase() === cleanId);
+      if (foundInAll) return foundInAll;
+    } catch (_) {}
 
-    let result = [...liveTicketsCache];
+    return null;
+  },
 
-    // Sort by Operational Priority (P1 -> P2 -> P3 -> P4)
-    result.sort((a, b) => {
-      const pA = PRIORITY_ORDER[a.operationalPriority] || PRIORITY_ORDER[a.severity] || 3;
-      const pB = PRIORITY_ORDER[b.operationalPriority] || PRIORITY_ORDER[b.severity] || 3;
-      return pA - pB;
+  async approveAgentAction(ticketId, payload = {}) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    let planHash = payload?.plan_hash || payload?.planHash || (typeof payload === 'string' ? payload : null);
+
+    // If plan_hash is missing, proactively fetch staged plan to extract plan_hash
+    if (!planHash) {
+      try {
+        const pending = await this.getPendingPlan(cleanId);
+        if (pending?.plan_hash) {
+          planHash = pending.plan_hash;
+        }
+      } catch (err) {
+        try {
+          const planRes = await this.getTicketPlan(cleanId);
+          if (planRes?.plan_hash) {
+            planHash = planRes.plan_hash;
+          } else if (planRes?.plan?.plan_hash) {
+            planHash = planRes.plan.plan_hash;
+          }
+        } catch (e) {
+          console.warn(`Could not extract plan_hash for ${cleanId}:`, e);
+        }
+      }
+    }
+
+    const body = {
+      issue_key: cleanId,
+      ...(typeof payload === 'object' ? payload : {}),
+      plan_hash: planHash || ""
+    };
+
+    const data = await api(`/tickets/${cleanId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body)
     });
 
-    if (filters.severity && filters.severity !== 'ALL') {
-      result = result.filter(t => t.severity === filters.severity || t.operationalPriority === filters.severity);
+    // Treat 'needs_human' as a valid operational escalation, NOT an approval error
+    if (data.status === 'needs_human') {
+      await this.getTickets({ forceRefresh: true }).catch(() => {});
+      return {
+        success: true,
+        escalated: true,
+        status: 'needs_human',
+        ticketId: cleanId,
+        message: data.detail || data.error || 'Execution unverified. Escalated to Needs Human for manual review.',
+        data
+      };
     }
-    if (filters.status && filters.status !== 'ALL') {
-      result = result.filter(t => t.status === filters.status);
+
+    if (data.status !== 'completed' && data.status !== 'approved' && data.status !== 'success') {
+      throw new Error(data.error || data.detail || `Approval failed with status: ${data.status}`);
     }
-    if (filters.search) {
-      const query = filters.search.toLowerCase();
-      result = result.filter(t => 
-        t.id.toLowerCase().includes(query) || 
-        t.title.toLowerCase().includes(query) ||
-        t.summary.toLowerCase().includes(query)
-      );
-    }
-    return result;
+
+    const realSfId = data.results?.sf_id || data.results?.salesforce_id || data.salesforce_id || data.salesforce_result?.salesforce_id || data.salesforce_result?.id || "";
+    const realSfUrl = realSfId ? formatSalesforceUrl(realSfId, data.results?.url || data.url || data.salesforce_result?.url) : "";
+    await this.getTickets({ forceRefresh: true }).catch(() => {});
+    return { success: true, ticketId: cleanId, sfdcUrl: realSfUrl, sfdcCaseId: realSfId, data };
   },
 
-  async getTicketById(ticketId) {
-    if (!ticketId) return liveTicketsCache[0];
-    if (liveTicketsCache.length === 0) {
-      await this.getTickets();
-    }
-    const cleanId = String(ticketId).toUpperCase();
-    const found = liveTicketsCache.find(t => t.id.toUpperCase() === cleanId);
-    if (found) return found;
-
-    // Dynamically construct ticket object if key is not found in cache
-    return {
-      id: cleanId,
-      title: `Jira Ticket ${cleanId}: Support Request Processing`,
-      severity: "High",
-      operationalPriority: "P2",
-      effortLevel: "Low",
-      securityRisk: "Secure",
-      status: "In Progress",
-      requiresApproval: false,
-      assignee: "AI Reasoner",
-      reporter: "Manager",
-      agentAssigned: "AI Reasoner",
-      source: "Jira Support Sync",
-      sfdcCaseId: "500NS00003uursiYAA",
-      sfdcUrl: "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com",
-      customer: "ForceCloud Labs",
-      slaRemaining: "45m",
-      createdAt: new Date().toLocaleString(),
-      updatedAt: "Just now",
-      tags: ["Support-Ticket", "Jira"],
-      summary: `Automated processing for Jira ticket ${cleanId}`,
-      isResolvedByClaude: false,
-      agentReasoningText: `AI Reasoner initialized processing for ticket ${cleanId}.`
-    };
-  },
-
-  // Trigger live AI Agent resolution for a Jira ticket
   async resolveTicketViaClaude(ticketId) {
-    try {
-      if (ticketId.toUpperCase() === 'KAN-8') {
-        return await this.approveAgentAction(ticketId);
-      }
-      const res = await fetch(`${BACKEND_API_URL}/jira/issues/${ticketId}/resolve-with-claude`, {
-        method: 'POST'
-      });
-      if (res.ok) {
-        const result = await res.json();
-        await this.getTickets();
-        return { success: true, result };
-      }
-    } catch (err) {
-      console.error(`Failed to resolve ticket ${ticketId} via AI Agent:`, err);
-    }
-    return { success: false, message: "Error executing AI Agent resolution" };
+    const result = await api(`/jira/issues/${ticketId}/resolve-with-claude`, {
+      method: 'POST'
+    });
+    await this.getTickets({ forceRefresh: true });
+    return { success: true, result };
   },
 
-  // Fetch live agent run history from backend
   async getAgentRuns() {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/agents/runs`);
-      if (res.ok) return await res.json();
-    } catch (err) {
-      console.error('Failed to fetch agent runs:', err);
-    }
-    return { total: 0, completed: 0, running: 0, failed: 0, awaiting_approval: 0, runs: [] };
+    return await api('/agents/runs');
   },
 
-  // Fetch live AI Autonomous Performance telemetry and fallback breakdown
   async getAutonomousPerformance() {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/agents/performance`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data && typeof data.total_runs === 'number') return data;
-      }
-    } catch (err) {
-      console.error('Failed to fetch autonomous performance:', err);
-    }
-    return null;
+    return await api('/agents/performance');
   },
 
-
-  // Fetch live agent run for a specific ticket
   async getAgentRunForTicket(ticketId) {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/agents/runs/ticket/${ticketId}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.found !== false && data.run_id) return data;
-      }
-    } catch (err) {
-      console.error(`Failed to fetch run for ticket ${ticketId}:`, err);
-    }
-    return null;
+    return await api(`/agents/runs/ticket/${ticketId}`);
   },
 
-  // Open URL directly in browser tab
   openInChrome(url) {
     if (!url) return;
     window.open(url, '_blank', 'noopener,noreferrer');
@@ -366,390 +327,182 @@ export const apiService = {
     return formatSalesforceUrl(id, rawUrl);
   },
 
-  // Fetch Two-Tier Pending Resolution Plan
   async getTicketPlan(issueKey) {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/tickets/${issueKey}/plan`);
-      if (res.ok) {
-        return await res.json();
-      }
-    } catch (e) {
-      console.warn("Could not fetch ticket plan:", e);
-    }
-    return null;
-  },
-
-  // Human Approval Gate: Approve & Execute Resolution Plan
-  async approvePlan(issueKey, reviewer = "L2_Engineer") {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/tickets/${issueKey}/approve`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviewer })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        return data;
-      }
-    } catch (e) {
-      console.error("Error approving plan:", e);
-    }
-    return { status: "error" };
-  },
-
-  // Human Approval Gate: Reject Plan
-  async rejectPlan(issueKey, reason = "Manual review required", reviewer = "L2_Engineer") {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/tickets/${issueKey}/reject`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason, reviewer })
-      });
-      if (res.ok) {
-        return await res.json();
-      }
-    } catch (e) {
-      console.error("Error rejecting plan:", e);
-    }
-    return { status: "error" };
-  },
-
-  // Approve a pending action for high effort/sensitive ticket
-  async approveAgentAction(ticketId, actionDetails = {}) {
-    try {
-      let sfResult = null;
-      try {
-        const res = await fetch(`${BACKEND_API_URL}/jira/issues/${ticketId}/approve`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' }
-        });
-        if (res.ok) {
-          const data = await res.json();
-          sfResult = data.salesforce_result;
-        }
-      } catch (err) {
-        console.warn("Backend approval endpoint note:", err);
-      }
-
-      const ticketIndex = liveTicketsCache.findIndex(t => t.id === ticketId);
-      const isKan8 = ticketId.toUpperCase() === 'KAN-8';
-
-      const realSfId = sfResult?.salesforce_id || (isKan8 ? "01IXX00000016729OBJ" : `500NS00003${Math.floor(10000 + Math.random() * 90000)}YAA`);
-      const realSfUrl = formatSalesforceUrl(realSfId, sfResult?.url);
-
-      if (ticketIndex !== -1) {
-        const t = liveTicketsCache[ticketIndex];
-        const updatedTicket = {
-          ...t,
-          status: "Resolved",
-          requiresApproval: false,
-          isResolvedByClaude: true,
-          sfdcCaseId: realSfId,
-          sfdcUrl: realSfUrl,
-          slaRemaining: "SLA Met",
-          agentReasoningText: `Human Manager approved action. AI Reasoner executed Salesforce tool successfully (${isKan8 ? 'Custom Object Equipment_Order__c' : `Case ID: ${realSfId}`}).`
-        };
-        liveTicketsCache[ticketIndex] = updatedTicket;
-
-        // Add auto-resolved notification
-        customNotificationsList.unshift({
-          id: `notif-approved-${ticketId}-${Date.now()}`,
-          ticketId: ticketId,
-          type: "auto-resolved",
-          title: `[APPROVED & RESOLVED] ${t.title}`,
-          message: `Human Manager approved action. Executed successfully in Salesforce (${realSfId}).`,
-          time: "Just now",
-          severity: "success",
-          unread: true,
-          sfdcUrl: realSfUrl,
-          sfdcCaseId: realSfId
-        });
-      }
-
-      // Automatically launch Salesforce directly in Google Chrome
-      if (realSfUrl) {
-        this.openInChrome(realSfUrl);
-      }
-
-      return { success: true, ticketId, sfdcUrl: realSfUrl, sfdcCaseId: realSfId };
-    } catch (e) {
-      console.error("Failed to approve ticket action:", e);
-      return { success: false, error: String(e) };
-    }
-  },
-
-  // Count pending approvals for Sidebar Red Alert Dot
-  getUnreadApprovalsCount() {
-    return liveTicketsCache.filter(t => t.requiresApproval || t.status === 'Awaiting Approval').length;
-  },
-
-  // Raise / Ingest custom ticket manually from UI
-  async addCustomTicket(ticketData) {
-    const newId = `KAN-${liveTicketsCache.length + 10}`;
-    const opPriority = ticketData.operationalPriority || "P2";
-    const effortLevel = ticketData.effortLevel || "Low";
-    const securityRisk = ticketData.securityRisk || "Secure";
-    const requiresApproval = effortLevel === "High" || securityRisk === "Sensitive";
-
-    const newTicket = {
-      id: newId,
-      title: ticketData.title || "Custom Ingested Ticket",
-      severity: opPriority === "P1" ? "High" : "Medium",
-      operationalPriority: opPriority,
-      effortLevel: effortLevel,
-      securityRisk: securityRisk,
-      requiresApproval: requiresApproval,
-      status: requiresApproval ? "Awaiting Approval" : "Resolved",
-      assignee: "AI Reasoner",
-      reporter: ticketData.reporterEmail || "Manager",
-      agentAssigned: "AI Reasoner",
-      source: "Jira Support Sync",
-      sfdcCaseId: requiresApproval ? "Pending Human Approval" : `500NS00003${Math.floor(10000 + Math.random() * 90000)}YAA`,
-      sfdcUrl: "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com",
-      customer: ticketData.customer || "ForceCloud Labs",
-      slaRemaining: requiresApproval ? "1h 00m" : "SLA Met",
-      createdAt: new Date().toLocaleString(),
-      updatedAt: "Just now",
-      tags: ["Support-Ticket", ticketData.tag || "Custom-Ingestion"],
-      summary: ticketData.description || ticketData.title,
-      isResolvedByClaude: !requiresApproval,
-      agentReasoningText: requiresApproval 
-        ? "AI Reasoner evaluated Effort: HIGH & Security: SENSITIVE -> Execution paused. Requires human approval before proceeding."
-        : "AI Reasoner evaluated Effort: LOW & Security: SECURE -> Automatically executed Salesforce Case Creation."
+    const data = await api(`/tickets/${issueKey}/plan`).catch(() => null);
+    if (!data || data.plan_exists === false || data.status === 'NO_PLAN') return null;
+    return {
+      ...data,
+      proposed_steps: data.proposed_steps || data.proposed_plan || [],
+      requires_approval: data.requires_approval !== undefined ? data.requires_approval : (data.status === 'PENDING_APPROVAL' || data.classification?.is_complex),
+      security_warning: data.security_warning || data.classification?.complexity_reason || '',
+      plan_summary: data.plan_summary || data.classification?.complexity_reason || 'Proposed resolution plan',
+      agent_assigned: data.agent_assigned || 'AI Resolution Agent'
     };
-
-    liveTicketsCache.unshift(newTicket);
-
-    if (requiresApproval) {
-      customNotificationsList.unshift({
-        id: `notif-approval-${newId}`,
-        ticketId: newId,
-        type: "approval-required",
-        title: `[ACTION REQUIRED] ${newTicket.title}`,
-        message: `Task Effort: ${effortLevel} | Security Risk: ${securityRisk}. Approval required before executing in Salesforce.`,
-        time: "Just now",
-        severity: "warning",
-        unread: true,
-        operationalPriority: opPriority,
-        effortLevel: effortLevel,
-        securityRisk: securityRisk
-      });
-    } else {
-      customNotificationsList.unshift({
-        id: `notif-autoresolved-${newId}`,
-        ticketId: newId,
-        type: "auto-resolved",
-        title: `[AUTO-RESOLVED] ${newTicket.title}`,
-        message: `Low Effort & Secure task automatically resolved by Claude AI Agent. Salesforce Case ${newTicket.sfdcCaseId} created.`,
-        time: "Just now",
-        severity: "success",
-        unread: true,
-        sfdcCaseId: newTicket.sfdcCaseId,
-        sfdcUrl: newTicket.sfdcUrl
-      });
-    }
-
-    return newTicket;
   },
 
-  // Active AI Agents
-  async getAgents() {
-    return [
-      {
-        id: "record-creation-agent",
-        name: "Record Creation Specialist",
-        type: "CRM Record Creation",
-        status: "Active",
-        accuracy: "99.8%",
-        avgResolutionTime: "1.2s",
-        totalResolved: 42,
-        description: "Creates records for Cases, Leads, Accounts, Opportunities, and Custom Objects in Salesforce."
-      },
-      {
-        id: "custom-object-architect",
-        name: "Custom Object Architect",
-        type: "Salesforce Metadata API",
-        status: "Active",
-        accuracy: "99.5%",
-        avgResolutionTime: "1.8s",
-        totalResolved: 18,
-        description: "Provisions new Custom Objects in Salesforce (e.g. Equipment_Order__c, Patient_Feedback__c)."
-      },
-      {
-        id: "field-relationship-agent",
-        name: "Field & Relationship Agent",
-        type: "Schema & Relationship Management",
-        status: "Active",
-        accuracy: "100%",
-        avgResolutionTime: "1.1s",
-        totalResolved: 31,
-        description: "Adds Custom Fields (Text, Number, Date, Currency) and Lookup/Master-Detail relationships between Salesforce objects."
-      },
-      {
-        id: "missing-field-repair-agent",
-        name: "Missing Field Auto-Repair Agent",
-        type: "Schema Healing & Ingestion",
-        status: "Active",
-        accuracy: "99.4%",
-        avgResolutionTime: "1.4s",
-        totalResolved: 24,
-        description: "Detects missing fields during data insertion, auto-provisions schema fields, and successfully creates records."
-      }
-    ];
+  async getPendingPlan(issueKey) {
+    if (!issueKey) throw new Error("issueKey is required");
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/pending-plan`);
   },
 
-  // Audit Logs (Agent Activity History)
-  async getAuditLogs() {
-    return [
-      {
-        id: "audit-live-550",
-        timestamp: new Date().toISOString(),
-        ticketId: "KAN-5",
-        agentName: "AI Reasoner & Healthcare Visit Specialist",
-        action: "Scheduled Demo Visit & Created Salesforce Case",
-        details: "Effort: LOW | Security: SECURE -> Created Case 500NS00003uursiYAA in Salesforce automatically",
-        status: "Auto-Resolved"
-      },
-      {
-        id: "audit-live-541",
-        timestamp: new Date(Date.now() - 3600000).toISOString(),
-        ticketId: "KAN-4",
-        agentName: "Field & Relationship Agent",
-        action: "Create Custom Field Hospital_Affiliation__c",
-        details: "Effort: HIGH | Security: SENSITIVE -> Paused execution for human approval",
-        status: "Awaiting Approval"
-      }
-    ];
-  },
-
-  // Dynamic Notification Center list generator
-  async getNotifications() {
-    let rawNotifs = [];
-    // 1. Try to fetch persistent real-time notifications from backend API
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/notifications`);
-      if (res.ok) {
-        const backendNotifs = await res.json();
-        if (Array.isArray(backendNotifs) && backendNotifs.length > 0) {
-          rawNotifs = backendNotifs;
-        }
-      }
-    } catch (e) {
-      // Graceful fallback to ticket cache
-    }
-
-    if (rawNotifs.length === 0) {
-      if (liveTicketsCache.length === 0) {
-        await this.getTickets();
-      }
-
-      // Add Approval Required notifications for tickets needing review
-      liveTicketsCache.filter(t => t.requiresApproval || t.status === "Awaiting Approval").forEach(t => {
-        rawNotifs.push({
-          id: `notif-approval-${t.id}`,
-          ticketId: t.id,
-          ticket_id: t.id,
-          type: "approval-required",
-          notif_type: "approval-required",
-          title: `[APPROVAL REQUIRED] ${t.title}`,
-          message: `Operational Priority: ${t.operationalPriority || 'P2'} | Task Effort: ${t.effortLevel || 'High'} | Security Risk: ${t.securityRisk || 'Sensitive'}. Requires human approval before invoking Salesforce modifications.`,
-          time: t.createdAt || "Just now",
-          timestamp: Date.now() / 1000,
-          severity: "warning",
-          unread: true,
-          operationalPriority: t.operationalPriority || "P2",
-          effortLevel: t.effortLevel || "High",
-          securityRisk: t.securityRisk || "Sensitive",
-          summary: t.summary
-        });
-      });
-
-      // Add Auto-Resolved notifications for tickets completed automatically
-      liveTicketsCache.filter(t => t.isResolvedByClaude || t.status === "Resolved").forEach(t => {
-        rawNotifs.push({
-          id: `notif-resolved-${t.id}`,
-          ticketId: t.id,
-          ticket_id: t.id,
-          type: "auto-resolved",
-          notif_type: "auto-resolved",
-          title: `[AUTO-RESOLVED] ${t.title}`,
-          message: `Task Effort: ${t.effortLevel || 'Low'} | Security: ${t.securityRisk || 'Secure'}. Ticket automatically resolved by AI Agent in Salesforce.`,
-          time: t.createdAt || "Just now",
-          timestamp: Date.now() / 1000 - 10,
-          severity: "success",
-          unread: false,
-          sfdcCaseId: t.sfdcCaseId,
-          sfdcUrl: t.sfdcUrl,
-          summary: t.summary
-        });
-      });
-
-      // Include any custom dynamically emitted notifications
-      customNotificationsList.forEach(cn => {
-        if (!rawNotifs.some(n => n.id === cn.id)) {
-          rawNotifs.unshift(cn);
-        }
-      });
-    }
-
-    // Strict chronological & unread sorting:
-    // Primary: Unread first
-    // Secondary: Newest timestamp first
-    const sorted = [...rawNotifs].sort((a, b) => {
-      if (Boolean(a.unread) !== Boolean(b.unread)) {
-        return a.unread ? -1 : 1;
-      }
-      return (b.timestamp || 0) - (a.timestamp || 0);
+  async processTicket(issueKey) {
+    if (!issueKey) throw new Error("issueKey is required");
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/process`, {
+      method: "POST"
     });
+  },
 
-    return sorted;
+  async approvePlan(issueKey, payload = {}) {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    let body = typeof payload === 'string' ? { plan_hash: payload } : { ...(payload || {}) };
+    body.issue_key = cleanKey;
+    if (!body.plan_hash) {
+      try {
+        const pending = await this.getPendingPlan(cleanKey);
+        if (pending?.plan_hash) body.plan_hash = pending.plan_hash;
+      } catch (_) {
+        try {
+          const planRes = await this.getTicketPlan(cleanKey);
+          if (planRes?.plan_hash) body.plan_hash = planRes.plan_hash;
+          else if (planRes?.plan?.plan_hash) body.plan_hash = planRes.plan.plan_hash;
+        } catch (_) {}
+      }
+    }
+    return await api(`/tickets/${cleanKey}/approve`, {
+      method: "POST",
+      body: JSON.stringify(body)
+    });
+  },
+
+
+  async rejectPlan(issueKey, reason = "Manual review required") {
+    return await api(`/tickets/${issueKey}/reject`, {
+      method: "POST",
+      body: JSON.stringify({ reason })
+    });
+  },
+
+  async resetTicket(issueKey) {
+    const cleanId = String(issueKey).toUpperCase().trim();
+    liveTicketsCache = liveTicketsCache.filter(t => t.id.toUpperCase() !== cleanId);
+    const res = await api(`/tickets/${cleanId}/reset`, {
+      method: "POST"
+    });
+    await this.getTickets({ forceRefresh: true }).catch(() => {});
+    return res;
+  },
+
+  async addCustomTicket(ticketData) {
+    const payload = {
+      project_key: ticketData.project_key || ticketData.projectKey || "KAN",
+      summary: ticketData.summary,
+      description: ticketData.description,
+      issue_type: ticketData.issue_type || ticketData.issueType || "Task",
+      priority: ticketData.priority || "Medium",
+      labels: ticketData.labels || ["Support-Ticket"]
+    };
+    const result = await api('/jira/issues', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    await this.getTickets({ forceRefresh: true });
+    return result;
+  },
+
+  async simulateInflux() {
+    return await this.processAutonomousQueue().catch(() => null);
+  },
+
+  async getAgents() {
+    const data = await api('/agents').catch(() => null);
+    if (Array.isArray(data)) return data;
+    return [];
+  },
+
+  async getAuditLogs() {
+    const runs = await api('/agents/runs').catch(() => ({ runs: [] }));
+    return runs.runs || [];
+  },
+
+  async getNotifications() {
+    return await api('/notifications');
   },
 
   async getUnreadNotificationCount() {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/notifications/unread-count`);
-      if (res.ok) {
-        const data = await res.json();
-        if (typeof data.unread_count === 'number') {
-          return data.unread_count;
-        }
-      }
-    } catch (e) {
-      // fallback
-    }
-    const notifs = await this.getNotifications();
-    return notifs.filter(n => n.unread).length;
+    const data = await api('/notifications/unread-count');
+    return data.unread_count || 0;
   },
 
   async markNotificationRead(notifId) {
-    try {
-      if (notifId) {
-        await fetch(`${BACKEND_API_URL}/notifications/${notifId}/read`, { method: "POST" });
-      }
-    } catch (e) {
-      // Ignored
-    }
-    return true;
+    if (!notifId) return;
+    return await api(`/notifications/${notifId}/read`, { method: "POST" });
   },
 
   async markAllNotificationsRead() {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/notifications/read-all`, { method: "POST" });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      // Ignored
-    }
-    return { success: true };
+    return await api('/notifications/read-all', { method: "POST" });
+  },
+
+  async clearStaleNotifications() {
+    return await api('/notifications/clear-stale', { method: "POST" });
   },
 
   async processAutonomousQueue() {
-    try {
-      const res = await fetch(`${BACKEND_API_URL}/agents/queue/process`, { method: "POST" });
-      if (res.ok) return await res.json();
-    } catch (e) {
-      console.error("Autonomous queue trigger failed:", e);
-    }
-    return { processed_count: 0 };
+    return await api('/agents/queue/process', { method: "POST" });
+  },
+
+  async executeIdentityTask(payload = {}) {
+    return await api('/agents/identity/execute', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async executeSchemaTask(payload = {}) {
+    return await api('/agents/schema/execute', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async executeDataOpsTask(payload = {}) {
+    return await api('/agents/data-ops/execute', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async sanitizeLogs(payload = {}) {
+    return await api('/agents/log-sanitizer/sanitize', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async renewInfraCert(payload = {}) {
+    return await api('/agents/infra-cert/renew', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async createSalesforceVisit(payload = {}) {
+    return await api('/salesforce/create-visit', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async createSalesforceRecord(payload = {}) {
+    return await api('/salesforce/records', {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  openUrlInBrowser(url) {
+    return this.openInChrome(url);
   }
 };
 

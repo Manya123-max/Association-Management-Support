@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useSearch } from '../../context/SearchContext';
 import { apiService } from '../../services/apiService';
 
-export function Header({ onSimulateInflux }) {
+export function Header({ onSimulateInflux, isSidebarOpen, toggleSidebar }) {
   const navigate = useNavigate();
   const { searchTerm, setSearchTerm } = useSearch();
   const [unreadCount, setUnreadCount] = useState(0);
@@ -28,10 +28,23 @@ export function Header({ onSimulateInflux }) {
   }, []);
 
   return (
-    <header className="fixed top-0 left-nav-sidebar-w right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl z-40 shadow-[0_1px_8px_rgba(0,0,0,0.04)] flex items-center justify-between px-8 gap-space-lg border-b border-outline-variant/20">
-      {/* Search Input */}
-      <div className="flex-1 max-w-xl">
-        <div className="relative flex items-center">
+    <header className={`fixed top-0 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl z-40 shadow-[0_1px_8px_rgba(0,0,0,0.04)] flex items-center justify-between px-6 gap-space-lg border-b border-outline-variant/20 transition-all duration-300 ease-in-out ${
+      isSidebarOpen ? 'left-64' : 'left-0'
+    }`}>
+      {/* Left side: Show Sidebar Toggle (when collapsed) & Search Input */}
+      <div className="flex items-center gap-3 flex-1 max-w-xl">
+        {!isSidebarOpen && (
+          <button
+            onClick={toggleSidebar}
+            className="h-8 w-8 flex items-center justify-center rounded-lg hover:bg-surface-container text-on-surface-variant hover:text-on-surface transition-all shrink-0 cursor-pointer"
+            title="Show sidebar"
+            type="button"
+          >
+            <span className="material-symbols-outlined text-xl">side_navigation</span>
+          </button>
+        )}
+
+        <div className="flex-1 relative flex items-center">
           <span className="material-symbols-outlined absolute left-space-md text-on-surface-variant text-base pointer-events-none">search</span>
           <input
             value={searchTerm}
@@ -74,7 +87,7 @@ export function Header({ onSimulateInflux }) {
           title={unreadCount > 0 ? `${unreadCount} unread notification${unreadCount > 1 ? 's' : ''}` : "Notification Center"}
           type="button"
         >
-          <span className={`material-symbols-outlined text-lg ${unreadCount > 0 ? 'text-error animate-bounce' : ''}`}>notifications</span>
+          <span className={`material-symbols-outlined text-lg ${unreadCount > 0 ? 'text-error font-bold' : ''}`}>notifications</span>
           {unreadCount > 0 && (
             <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-error text-white font-mono text-[10px] font-extrabold shadow-sm animate-pulse">
               {unreadCount > 9 ? '9+' : unreadCount}

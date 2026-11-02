@@ -4,6 +4,7 @@ from typing import Optional, List, Dict, Any
 class JiraIssueCreateRequest(BaseModel):
     summary: str = Field(..., description="Summary / Title of the Jira issue")
     description: str = Field(..., description="Detailed description of the issue")
+    project_key: Optional[str] = Field(default="KAN", description="Jira project key e.g. KAN, DEEP, NRUC")
     issue_type: str = Field(default="Task", description="Issue type (e.g. Bug, Task, Incident, Story)")
     priority: str = Field(default="Medium", description="Priority level (e.g. Critical, High, Medium, Low)")
     customer: Optional[str] = Field(default="Internal", description="Associated Customer Organization")

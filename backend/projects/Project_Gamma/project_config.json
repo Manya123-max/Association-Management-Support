@@ -1,0 +1,23 @@
+{
+  "project_id": "Project_Gamma",
+  "jira_project_key": "GAMMA",
+  "project_name": "Quality Management & Veeva QMS Transition",
+  "salesforce_org": {
+    "org_id": "00D8b0000030Gamma",
+    "instance_url": "https://gamma-veeva-dev-ed.my.salesforce.com",
+    "api_version": "59.0",
+    "sandbox_mode": true
+  },
+  "security_policies": {
+    "password_min_length": 14,
+    "max_elevated_permissions_allowed": ["Quality_Auditor", "Doc_Control"],
+    "prohibited_permissions_autonomous": ["Modify All Data", "Manage Users", "System Administrator"],
+    "require_approval_for_ddl": true
+  },
+  "licenses": {
+    "total_user_licenses": 25,
+    "allocated_user_licenses": 20
+  },
+  "default_target_objects": ["Equipment_Order__c"],
+  "vector_namespace": "project_gamma_kb"
+}

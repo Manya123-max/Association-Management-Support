@@ -1,0 +1,23 @@
+{
+  "project_id": "Project_Beta",
+  "jira_project_key": "BETA",
+  "project_name": "Service Cloud Support Desk",
+  "salesforce_org": {
+    "org_id": "00D8b0000020Beta",
+    "instance_url": "https://beta-service-dev-ed.my.salesforce.com",
+    "api_version": "59.0",
+    "sandbox_mode": true
+  },
+  "security_policies": {
+    "password_min_length": 12,
+    "max_elevated_permissions_allowed": ["Service_Agent", "Tier2_Support"],
+    "prohibited_permissions_autonomous": ["Modify All Data", "Manage Users", "Author Apex"],
+    "require_approval_for_ddl": true
+  },
+  "licenses": {
+    "total_user_licenses": 100,
+    "allocated_user_licenses": 82
+  },
+  "default_target_objects": ["Case"],
+  "vector_namespace": "project_beta_kb"
+}

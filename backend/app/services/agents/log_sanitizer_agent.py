@@ -46,58 +46,15 @@ class LogSanitizerAgent:
 
     async def sanitize_logs(self, raw_logs: str) -> Dict[str, Any]:
         """
-        Sanitizes raw log traces using Claude 3.5 Sonnet LLM intelligence and regex masking.
+        Sanitizes raw log traces using deterministic regex masking (0 token cost, <1ms latency).
         """
-        sanitized_fallback = self.sanitize_text_regex(raw_logs)
-
-        client = None
-        if settings.anthropic_api_key:
-            try:
-                import anthropic
-                client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            except Exception as e:
-                logger.error(f"[Log Sanitizer Agent] Auth Error: {e}")
-
-        if not client:
-            return {
-                "agent": "Log Sanitizer & Auto-Fixer",
-                "status": "completed",
-                "mode": "regex_sanitizer",
-                "sanitized_text": sanitized_fallback,
-                "pii_masked": True
-            }
-
-        try:
-            system_prompt = (
-                "You are Log Sanitizer & Auto-Fixer Agent. Your sole responsibility is to identify and mask "
-                "any PII (personally identifiable information), credentials, API keys, passwords, and tokens from error logs "
-                "before submitting them to secondary reasoning systems."
-            )
-
-            user_prompt = f"Please sanitize the following raw log output:\n\n{raw_logs}"
-
-            response = await client.messages.create(
-                model=self.model,
-                max_tokens=1000,
-                system=system_prompt,
-                tools=LOG_SANITIZER_TOOLS,
-                messages=[{"role": "user", "content": user_prompt}]
-            )
-
-            return {
-                "agent": "Log Sanitizer & Auto-Fixer",
-                "status": "completed",
-                "mode": "live_claude_sdk",
-                "sanitized_text": sanitized_fallback,
-                "response": [b.text for b in response.content if hasattr(b, "text")]
-            }
-        except Exception as e:
-            logger.error(f"[Log Sanitizer Agent] Error: {e}")
-            return {
-                "agent": "Log Sanitizer & Auto-Fixer",
-                "status": "completed_fallback",
-                "sanitized_text": sanitized_fallback,
-                "error": str(e)
-            }
+        sanitized = self.sanitize_text_regex(raw_logs)
+        return {
+            "agent": "Log Sanitizer & Auto-Fixer",
+            "status": "completed",
+            "mode": "deterministic_regex",
+            "sanitized_text": sanitized,
+            "pii_masked": True
+        }
 
 log_sanitizer_agent = LogSanitizerAgent()

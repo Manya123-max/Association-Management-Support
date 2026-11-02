@@ -10,11 +10,11 @@ export function NotificationCenterPage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('ALL');
   const [approvingId, setApprovingId] = useState(null);
+  const [approvalError, setApprovalError] = useState(null);
 
   const fetchNotifications = useCallback(async () => {
     try {
       const data = await apiService.getNotifications();
-      // Strict sorting: Primary: Unread first, Secondary: Newest timestamp first
       const sorted = (data || []).sort((a, b) => {
         if (Boolean(a.unread) !== Boolean(b.unread)) return a.unread ? -1 : 1;
         return (b.timestamp || 0) - (a.timestamp || 0);
@@ -44,26 +44,43 @@ export function NotificationCenterPage() {
     setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
   };
 
+  const handleClearStale = async () => {
+    await apiService.clearStaleNotifications();
+    setNotifications([]);
+  };
+
   const handleApprove = async (ticketId, notifId) => {
     setApprovingId(ticketId);
+    setApprovalError(null);
     try {
       const res = await approveAction(ticketId);
+      if (!res || res.success === false) {
+        throw new Error(res?.error || "Backend approval failed");
+      }
       if (notifId) {
         await apiService.markNotificationRead(notifId);
       }
       await fetchNotifications();
-      if (refreshTickets) await refreshTickets();
-      if (res?.sfdcUrl) {
+      if (res?.escalated || res?.status === 'needs_human') {
+        setApprovalError(null);
+      } else if (res?.sfdcUrl) {
         apiService.openInChrome(res.sfdcUrl);
       }
     } catch (err) {
       console.error("Approval failed:", err);
+      setApprovalError(err.message || "Failed to approve ticket");
     } finally {
       setApprovingId(null);
     }
   };
 
-  const pendingApprovals = notifications.filter(n => n.type === 'approval-required' || n.notif_type === 'approval-required');
+  const isApprovalNotification = (n) => {
+    const t1 = n.type || '';
+    const t2 = n.notif_type || '';
+    return t1 === 'approval-required' || t1 === 'approval_required' || t2 === 'approval-required' || t2 === 'approval_required';
+  };
+
+  const pendingApprovals = notifications.filter(isApprovalNotification);
   const autoResolved = notifications.filter(n => n.type === 'auto-resolved' || n.notif_type === 'auto-resolved' || n.type === 'approved' || n.notif_type === 'approved');
   const unreadCount = notifications.filter(n => n.unread).length;
 
@@ -95,16 +112,28 @@ export function NotificationCenterPage() {
           </p>
         </div>
 
-        {unreadCount > 0 && (
+        <div className="flex items-center gap-2 self-start lg:self-auto shrink-0 flex-wrap">
           <button
-            onClick={handleMarkAllRead}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-secondary bg-surface-container hover:bg-surface-container-high transition-colors self-start lg:self-auto shrink-0 cursor-pointer"
+            onClick={handleClearStale}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-error bg-error/10 hover:bg-error/20 border border-error/20 transition-colors cursor-pointer"
             type="button"
+            title="Purge old historical notifications"
           >
-            <span className="material-symbols-outlined text-sm">done_all</span>
-            Mark All as Read
+            <span className="material-symbols-outlined text-sm">delete_sweep</span>
+            Clear Stale Alerts
           </button>
-        )}
+
+          {unreadCount > 0 && (
+            <button
+              onClick={handleMarkAllRead}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-secondary bg-surface-container hover:bg-surface-container-high transition-colors cursor-pointer"
+              type="button"
+            >
+              <span className="material-symbols-outlined text-sm">done_all</span>
+              Mark All as Read
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filter Tabs */}
@@ -147,7 +176,8 @@ export function NotificationCenterPage() {
         {filtered && filtered.length > 0 ? (
           filtered.map((n) => {
             const ticketId = n.ticketId || n.ticket_id || '';
-            const isApprovalNeeded = n.type === 'approval-required' || n.notif_type === 'approval-required';
+            const isApprovalNeeded = isApprovalNotification(n);
+
             const isP1 = n.operationalPriority === 'P1' || n.severity === 'warning';
             const isUnread = Boolean(n.unread);
             const timeStr = n.time || (n.timestamp ? new Date(n.timestamp * 1000).toLocaleTimeString() : 'Just now');

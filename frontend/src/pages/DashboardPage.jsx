@@ -48,7 +48,7 @@ export function DashboardPage() {
       {/* Operational Header Section */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-2 border-b border-outline-variant/15">
         <div className="space-y-1 min-w-0">
-          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">AI Managed Services Dashboard</h1>
+          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">ResolveNow AI Dashboard</h1>
           <p className="text-sm font-normal text-on-surface-variant">
             Monitor live tickets, autonomous reasoning loops, automated resolutions, and human approval queues.
           </p>
@@ -67,8 +67,8 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* 5 High-Density KPI Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+      {/* 4 High-Density KPI Cards Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Metric 1: Open Jira Tickets */}
         <div className="p-4 rounded-xl bg-surface-container-lowest border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
           <div className="absolute top-0 left-0 right-0 h-1 bg-primary"></div>
@@ -104,7 +104,7 @@ export function DashboardPage() {
           </div>
         </div>
 
-        {/* Metric 4: Automatically Resolved */}
+        {/* Metric 3: Automatically Resolved */}
         <div className="p-4 rounded-xl bg-surface-container-lowest border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
           <div className="absolute top-0 left-0 right-0 h-1 bg-secondary-fixed-dim"></div>
           <div className="flex items-center justify-between pb-1">
@@ -121,25 +121,7 @@ export function DashboardPage() {
           </div>
         </div>
 
-        {/* Metric 5: Open Ingestion Queue */}
-        <div className="p-4 rounded-xl bg-surface-container-lowest border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
-          <div className="absolute top-0 left-0 right-0 h-1 bg-tertiary"></div>
-          <div className="flex items-center justify-between pb-1">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">Open / Triage</span>
-          </div>
-          <div className="py-1">
-            <span className="text-3xl font-bold font-mono text-on-surface">{openCount}</span>
-          </div>
-          <div className="flex items-center justify-between text-[11px] font-medium text-on-surface-variant pt-2 border-t border-outline-variant/15">
-            <span className="flex items-center gap-1">
-              <span className="material-symbols-outlined text-xs text-outline">verified_user</span>
-              <span>Ready</span>
-            </span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-surface-container-high text-on-surface">In Queue</span>
-          </div>
-        </div>
-
-        {/* Metric 6: Avg Resolution Speed */}
+        {/* Metric 4: Avg Resolution Speed */}
         <div className="p-4 rounded-xl bg-surface-container-lowest border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
           <div className="absolute top-0 left-0 right-0 h-1 bg-primary-container"></div>
           <div className="flex items-center justify-between pb-1">
@@ -381,7 +363,7 @@ export function DashboardPage() {
             <span>Showing <strong className="text-on-surface font-bold">1-{totalCount}</strong> of <strong className="text-on-surface font-bold">{totalCount}</strong> live items</span>
             <span className="text-outline-variant">•</span>
             <span className="flex items-center gap-1 text-secondary font-bold">
-              <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>4CE Cloud Lab Org Connected
+              <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>4CECloud Labs Org Connected
             </span>
           </div>
         </div>

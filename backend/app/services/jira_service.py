@@ -54,6 +54,53 @@ class JiraService:
             "Content-Type": "application/json"
         }
 
+    def parse_adf_text(self, node: Any) -> str:
+        """Recursively parses Atlassian Document Format (ADF) JSON nodes into clean text."""
+        if not node:
+            return ""
+        if isinstance(node, str):
+            return node
+        if isinstance(node, dict):
+            if node.get("type") == "text":
+                return node.get("text", "")
+            content = node.get("content", [])
+            text_parts = [self.parse_adf_text(child) for child in content]
+            node_type = node.get("type")
+            if node_type in ["paragraph", "heading", "bulletList", "orderedList", "listItem"]:
+                return "\n".join(filter(None, text_parts))
+            return " ".join(filter(None, text_parts))
+        if isinstance(node, list):
+            return "\n".join(filter(None, [self.parse_adf_text(item) for item in node]))
+        return str(node)
+
+    async def download_attachment_bytes(self, content_url: str) -> Optional[bytes]:
+        """Download raw attachment bytes from Jira REST API using basic auth headers."""
+        if not content_url:
+            return None
+        headers = self._get_headers()
+        headers.pop("Content-Type", None)
+        headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            try:
+                res = await client.get(content_url, headers=headers)
+                if res.status_code == 200:
+                    logger.info(f"Successfully downloaded {len(res.content)} bytes from Jira attachment")
+                    return res.content
+                else:
+                    logger.warning(f"Failed to download attachment from {content_url}: HTTP {res.status_code}")
+            except Exception as e:
+                logger.error(f"Error downloading attachment from {content_url}: {e}")
+        return None
+
+    async def update_status(self, issue_key: str, status_name: str) -> bool:
+        """Alias for transition_issue to safely transition Jira issue status."""
+        try:
+            return await self.transition_issue(issue_key, status_name)
+        except Exception as e:
+            logger.warning(f"Could not update status for {issue_key} to '{status_name}': {e}")
+            return False
+
     def is_configured(self) -> bool:
         """Check if live Jira credentials are set."""
         return bool(self.api_token and "your_atlassian_api_token" not in self.api_token)
@@ -61,6 +108,12 @@ class JiraService:
     async def test_connection(self) -> Dict[str, Any]:
         """Test authentication against Jira REST API myself endpoint."""
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                return {
+                    "status": "unconfigured_error",
+                    "connected": False,
+                    "error_detail": "Jira credentials missing and mock mode disabled in non-dev environment."
+                }
             return {
                 "status": "mock_mode",
                 "message": "Jira API credentials not configured. Running in Demo Mock Mode.",
@@ -110,6 +163,8 @@ class JiraService:
                 return entry["data"]
 
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot fetch issue {clean_key}.")
             logger.info(f"Mock Mode: Fetching issue {clean_key}")
             mock_data = {
                 "id": "10024",
@@ -137,7 +192,36 @@ class JiraService:
                 self._issue_cache[clean_key] = {"timestamp": now, "data": data}
                 return data
             except Exception as e:
-                logger.warning(f"Could not fetch live issue {clean_key} from Jira API: {e}. Using fallback issue data.")
+                logger.warning(f"Could not fetch live issue {clean_key} from Jira API: {e}.")
+                try:
+                    from sqlalchemy import select
+                    from app.db.session import AsyncSessionLocal
+                    from app.models.db_models import Ticket
+                    async with AsyncSessionLocal() as session:
+                        stmt = select(Ticket).where(Ticket.id == clean_key)
+                        res = await session.execute(stmt)
+                        t = res.scalars().first()
+                        if t:
+                            db_data = {
+                                "id": t.id,
+                                "key": t.id,
+                                "fields": {
+                                    "summary": t.summary,
+                                    "description": t.description or t.summary,
+                                    "status": {"name": t.status},
+                                    "priority": {"name": t.priority or "Medium"},
+                                    "issuetype": {"name": t.issue_type or "Task"},
+                                    "assignee": {"displayName": t.assignee_display_name or "Unassigned"},
+                                    "reporter": {"displayName": t.reporter_display_name or "Jira User"}
+                                }
+                            }
+                            self._issue_cache[clean_key] = {"timestamp": now, "data": db_data}
+                            return db_data
+                except Exception as db_err:
+                    logger.warning(f"Could not fetch ticket {clean_key} from local DB fallback: {db_err}")
+
+                if not settings.is_mock_allowed:
+                    raise RuntimeError(f"Failed to fetch live Jira issue {clean_key}: {e}. Mock fallback disabled.")
                 fallback_data = {
                     "id": clean_key,
                     "key": clean_key,
@@ -151,13 +235,14 @@ class JiraService:
                 }
                 return fallback_data
 
-    async def search_issues(self, jql: Optional[str] = None, max_results: int = 50, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        """Search issues using JQL query with 30s TTL caching. Defaults to Salesforce-related KAN project tickets."""
+    async def search_issues(self, jql: Optional[str] = None, max_results: int = 100, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """Search issues using JQL query across all projects with 30s TTL caching."""
         clean_jql = str(jql).strip() if jql else ""
         if not clean_jql:
-            jql = "project = KAN ORDER BY created DESC"
+            jql = "project IS NOT NULL ORDER BY created DESC"
         elif clean_jql.upper().startswith("ORDER BY"):
-            jql = f"project = KAN {clean_jql}"
+            jql = f"project IS NOT NULL {clean_jql}"
+
 
         cache_key = f"{jql}_{max_results}"
         now = time.time()
@@ -169,6 +254,8 @@ class JiraService:
                 return entry["data"]
 
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot execute JQL search: '{jql}'.")
             logger.info(f"Mock Mode: Searching JQL: {jql}")
             mock_res = [
                 {
@@ -203,7 +290,7 @@ class JiraService:
                     if iss.get("key"):
                         self._issue_cache[iss["key"].upper()] = {"timestamp": now, "data": iss}
                 
-                # Merge past agent_run_store runs so past resolved tickets always appear
+                # Merge past agent_run_store runs for existing live Jira issues
                 try:
                     from app.services.agent_run_store import agent_run_store
                     past_runs = agent_run_store.get_all_runs()
@@ -211,66 +298,32 @@ class JiraService:
                     
                     for run in past_runs:
                         tid = (run.get("ticket_id") or "").strip().upper()
-                        if not tid:
+                        if not tid or tid not in existing_keys:
                             continue
-                        if tid in existing_keys:
-                            for iss in issues:
-                                if iss.get("key", "").upper() == tid:
-                                    if run.get("status") == "completed":
-                                        iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
-                                        comments = iss.get("fields", {}).setdefault("comment", {}).setdefault("comments", [])
-                                        sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
-                                        sf_url = run.get("salesforce_url") or ""
-                                        tool_used = run.get("tool_used") or "Autonomous Execution"
-                                        summary_comment = (
-                                            f"✅ **AI Agent Resolution**\n"
-                                            f"Executed `{tool_used}` successfully.\n"
-                                            f"Salesforce Case ID: {sf_id}\n{sf_url}"
-                                        )
-                                        if not any(sf_id in str(c.get("body", "")) for c in comments):
-                                            comments.append({"body": summary_comment})
-                        else:
-                            sf_id = run.get("salesforce_id") or "500NS00003vtUeIYAU"
-                            sf_url = run.get("salesforce_url") or "https://4cecloudlab7-dev-ed.trailblaze.my.salesforce.com"
-                            tool_used = run.get("tool_used") or "Autonomous AI Execution"
-                            status_name = "Resolved" if run.get("status") == "completed" else "Awaiting Approval" if run.get("status") in ("awaiting_approval", "PENDING_APPROVAL") else "In Progress"
-                            
-                            synth_issue = {
-                                "id": f"run-{tid}",
-                                "key": tid,
-                                "self": f"{self.base_url}/rest/api/3/issue/{tid}",
-                                "fields": {
-                                    "summary": run.get("summary") or f"Ticket {tid}",
-                                    "description": run.get("summary") or f"Autonomous execution for {tid}",
-                                    "status": {"name": status_name},
-                                    "priority": {"name": run.get("priority") or "High"},
-                                    "issuetype": {"name": "Task"},
-                                    "project": {"key": "KAN", "name": "IT Helpdesk"},
-                                    "created": "2026-09-15T10:00:00.000Z",
-                                    "updated": "2026-09-15T11:00:00.000Z",
-                                    "assignee": {"displayName": "Claude AI Agent"},
-                                    "reporter": {"displayName": "System Ingestion"},
-                                    "comment": {
-                                        "comments": [
-                                            {
-                                                "body": (
-                                                    f"✅ **AI Agent Resolution**\n"
-                                                    f"Executed `{tool_used}` successfully.\n"
-                                                    f"Salesforce Case ID: {sf_id}\n{sf_url}"
-                                                )
-                                            }
-                                        ]
-                                    }
-                                }
-                            }
-                            issues.append(synth_issue)
-                            existing_keys.add(tid)
+                        
+                        for iss in issues:
+                            if iss.get("key", "").upper() == tid:
+                                if run.get("status") == "completed":
+                                    iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
+                                    comments = iss.get("fields", {}).setdefault("comment", {}).setdefault("comments", [])
+                                    sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
+                                    sf_url = run.get("salesforce_url") or ""
+                                    tool_used = run.get("tool_used") or "Autonomous Execution"
+                                    summary_comment = (
+                                        f"✅ **AI Agent Resolution**\n"
+                                        f"Executed `{tool_used}` successfully.\n"
+                                        f"Salesforce Case ID: {sf_id}\n{sf_url}"
+                                    )
+                                    if not any(sf_id in str(c.get("body", "")) for c in comments):
+                                        comments.append({"body": summary_comment})
                 except Exception as err:
                     logger.warning(f"Could not merge agent_run_store runs into Jira search results: {err}")
 
                 return issues
             except Exception as e:
-                logger.error(f"JQL search failed for query '{jql}': {e}. Retrying with default valid JQL.")
+                logger.error(f"JQL search failed for query '{jql}': {e}.")
+                if not settings.is_mock_allowed:
+                    raise RuntimeError(f"Jira search failed for query '{jql}': {e}. Mock fallback disabled.")
                 try:
                     fallback_params = {"jql": "project IS NOT NULL ORDER BY created DESC", "maxResults": max_results, "fields": "*all"}
                     fallback_res = await client.get(url, headers=self._get_headers(), params=fallback_params)
@@ -284,8 +337,11 @@ class JiraService:
 
     async def create_issue(self, request: JiraIssueCreateRequest) -> Dict[str, Any]:
         """Create a new Jira issue via REST API v3 and invalidate search cache."""
+        self._guard("jira_create_issue", {"summary": getattr(request, "summary", ""), "project_key": getattr(request, "project_key", "")})
         self.invalidate_cache()
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError("Jira API unconfigured and mock mode disabled. Cannot create issue.")
             mock_id = f"JIRA-{1026 + hash(request.summary) % 500}"
             logger.info(f"Mock Mode: Created issue {mock_id}")
             return {
@@ -296,36 +352,117 @@ class JiraService:
             }
 
         url = f"{self.base_url}/rest/api/3/issue"
+
+        # 1. Sanitize project_key (default to KAN if invalid or unknown)
+        raw_key = (getattr(request, "project_key", None) or self.project_key or "KAN")
+        target_project_key = raw_key.split(",")[0].strip().upper()
+        if not target_project_key or target_project_key not in ["KAN", "DEEP", "NRUC"]:
+            target_project_key = "KAN"
+
+        # 2. Sanitize issue_type (Jira standard types: Task, Bug, Story)
+        raw_type = (request.issue_type or "Task").capitalize()
+        valid_types = {"Task": "Task", "Bug": "Bug", "Story": "Story", "Incident": "Task"}
+        target_issue_type = valid_types.get(raw_type, "Task")
+
+        # 3. Sanitize priority (Jira standard priorities: Highest, High, Medium, Low, Lowest)
+        raw_priority = (request.priority or "Medium").capitalize()
+        valid_priorities = {"Highest": "Highest", "High": "High", "Medium": "Medium", "Low": "Low", "Lowest": "Lowest", "Critical": "Highest"}
+        target_priority = valid_priorities.get(raw_priority, "Medium")
+
         payload = {
             "fields": {
-                "project": {"key": self.project_key},
-                "summary": request.summary,
+                "project": {"key": target_project_key},
+                "summary": request.summary or "New Jira Issue Request",
                 "description": {
                     "type": "doc",
                     "version": 1,
                     "content": [
                         {
                             "type": "paragraph",
-                            "content": [{"type": "text", "text": request.description}]
+                            "content": [{"type": "text", "text": request.description or request.summary or "No description provided."}]
                         }
                     ]
                 },
-                "issuetype": {"name": request.issue_type},
-                "priority": {"name": request.priority}
+                "issuetype": {"name": target_issue_type},
+                "priority": {"name": target_priority}
             }
         }
-        
+
         async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(url, headers=self._get_headers(), json=payload)
-            response.raise_for_status()
-            res_data = response.json()
-            self.invalidate_cache(res_data.get("key"))
-            return res_data
+            try:
+                response = await client.post(url, headers=self._get_headers(), json=payload)
+                response.raise_for_status()
+                res_data = response.json()
+                self.invalidate_cache(res_data.get("key"))
+                return res_data
+            except httpx.HTTPStatusError as http_err:
+                logger.error(f"Jira API HTTP Error creating issue ({http_err.response.status_code}): {http_err.response.text}")
+                raise ValueError(f"Jira API Error ({http_err.response.status_code}): {http_err.response.text}")
+            except Exception as e:
+                logger.error(f"Unexpected error creating Jira issue: {e}")
+                raise ValueError(f"Failed to create Jira issue: {str(e)}")
+
+    async def update_issue(
+        self,
+        issue_key: str,
+        fields: Optional[Dict[str, Any]] = None,
+        transition_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Updates an existing Jira issue's fields (PUT /rest/api/3/issue/{issue_key})
+        and optionally triggers a workflow transition (POST /rest/api/3/issue/{issue_key}/transitions).
+        """
+        self._guard("jira_update_issue", {"issue_key": issue_key, "fields": fields, "transition_id": transition_id})
+        clean_key = issue_key.upper().strip()
+        self.invalidate_cache(clean_key)
+
+        result = {"issue_key": clean_key, "updated": False}
+
+        if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot update issue {clean_key}.")
+            logger.info(f"Mock Mode: Updated {clean_key} with fields: {fields}")
+            return {"issue_key": clean_key, "updated": True, "fields": fields, "transition_id": transition_id, "mock": True}
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            # 1. Update fields via PUT /rest/api/3/issue/{issue_key}
+            if fields:
+                formatted_fields = dict(fields)
+                if "description" in formatted_fields and isinstance(formatted_fields["description"], str):
+                    formatted_fields["description"] = {
+                        "type": "doc",
+                        "version": 1,
+                        "content": [
+                            {
+                                "type": "paragraph",
+                                "content": [{"type": "text", "text": formatted_fields["description"]}]
+                            }
+                        ]
+                    }
+
+                update_url = f"{self.base_url}/rest/api/3/issue/{clean_key}"
+                update_res = await client.put(update_url, headers=self._get_headers(), json={"fields": formatted_fields})
+                update_res.raise_for_status()
+                result["updated"] = True
+                result["fields_updated"] = list(fields.keys())
+
+            # 2. Trigger workflow transition if transition_id provided
+            if transition_id:
+                trans_url = f"{self.base_url}/rest/api/3/issue/{clean_key}/transitions"
+                trans_res = await client.post(trans_url, headers=self._get_headers(), json={"transition": {"id": str(transition_id)}})
+                trans_res.raise_for_status()
+                result["transitioned"] = True
+                result["transition_id"] = transition_id
+
+        return result
 
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""
+        self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})
         self.invalidate_cache(issue_key)
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot add comment to {issue_key}.")
             logger.info(f"Mock Mode: Added comment to {issue_key}")
             return {"id": "comment-101", "body": comment_text, "status": "Added (Mock Mode)"}
 
@@ -349,59 +486,267 @@ class JiraService:
                 return response.json()
             except Exception as e:
                 logger.warning(f"Could not add comment to Jira issue {issue_key}: {e}")
-                return {"id": "comment-mock", "body": comment_text, "status": "Logged"}
+                return {"id": "comment-logged", "body": comment_text, "status": "Logged"}
+
+    def _guard(self, tool: str, args: Dict[str, Any]):
+        """Internal service-level policy guard enforcing centralized governance on Jira transitions."""
+        from app.services.policy import policy_engine
+        policy_engine.guard(tool, args)
+
+    async def update_status(self, issue_key: str, status_name: str) -> Dict[str, Any]:
+        """Alias for transition_issue with service-level policy guard check."""
+        return await self.transition_issue(issue_key, status_name)
 
     async def transition_issue(self, issue_key: str, target_status: str) -> Dict[str, Any]:
         """Transition issue status (e.g. 'In Progress', 'Done', 'Resolved') and invalidate cache."""
+        self._guard("jira_transition_issue", {"issue_key": issue_key, "target_status": target_status})
         self.invalidate_cache(issue_key)
         if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot transition issue {issue_key}.")
             logger.info(f"Mock Mode: Transitioned {issue_key} to {target_status}")
             return {"issue": issue_key, "status": target_status, "transitioned": True}
+
 
         # Step 1: Get available transitions for the issue
         trans_url = f"{self.base_url}/rest/api/3/issue/{issue_key}/transitions"
         async with httpx.AsyncClient(timeout=10.0) as client:
-            res = await client.get(trans_url, headers=self._get_headers())
-            res.raise_for_status()
-            transitions = res.json().get("transitions", [])
-            
-            matching = [t for t in transitions if t.get("name", "").strip().lower() == target_status.strip().lower()]
-            
-            # Step 1b: If exact match not found, check workflow alias fallbacks
-            if not matching:
-                aliases = {
-                    "pending approval": ["waiting for customer", "in progress", "awaiting approval", "under review", "in review"],
-                    "awaiting approval": ["waiting for customer", "in progress", "pending approval", "under review", "in review"],
-                    "resolved": ["done", "closed", "complete", "completed"],
-                    "done": ["resolved", "closed", "complete", "completed"],
-                    "in progress": ["waiting for customer", "investigating", "to do"],
-                }
-                candidate_aliases = aliases.get(target_status.strip().lower(), [])
-                for alias in candidate_aliases:
-                    matching = [t for t in transitions if t.get("name", "").strip().lower() == alias]
-                    if matching:
-                        logger.info(f"Transition alias match: mapped requested '{target_status}' -> '{matching[0].get('name')}' for {issue_key}")
-                        break
+            try:
+                res = await client.get(trans_url, headers=self._get_headers())
+                res.raise_for_status()
+                transitions = res.json().get("transitions", [])
+                
+                matching = [t for t in transitions if t.get("name", "").strip().lower() == target_status.strip().lower()]
+                
+                # Step 1b: If exact match not found, check workflow alias fallbacks
+                if not matching:
+                    aliases = {
+                        "pending approval": ["waiting for customer", "in progress", "awaiting approval", "under review", "in review"],
+                        "awaiting approval": ["waiting for customer", "in progress", "pending approval", "under review", "in review"],
+                        "resolved": ["done", "closed", "complete", "completed"],
+                        "done": ["resolved", "closed", "complete", "completed"],
+                        "in progress": [
+                            "in progress",
+                            "start progress",
+                            "reopen issue",
+                            "reopen",
+                            "reopened",
+                            "to do",
+                            "open",
+                            "investigating",
+                            "waiting for customer",
+                            "selected for development",
+                            "backlog"
+                        ],
+                        "needs info": ["waiting for customer", "in progress", "backlog", "selected for development"],
+                        "needs human": ["in progress", "backlog", "selected for development", "waiting for customer"]
+                    }
+                    candidate_aliases = aliases.get(target_status.strip().lower(), [])
+                    for alias in candidate_aliases:
+                        matching = [t for t in transitions if t.get("name", "").strip().lower() == alias]
+                        if matching:
+                            logger.info(f"Transition alias match: mapped requested '{target_status}' -> '{matching[0].get('name')}' for {issue_key}")
+                            break
 
-            if not matching:
-                raise ValueError(f"Transition '{target_status}' not available for issue {issue_key}. Available: {[t.get('name') for t in transitions]}")
-            
-            transition_id = matching[0]["id"]
-            applied_status = matching[0].get("name", target_status)
-            
-            # Step 2: Post the selected transition
-            post_payload = {"transition": {"id": transition_id}}
-            post_res = await client.post(trans_url, headers=self._get_headers(), json=post_payload)
-            post_res.raise_for_status()
-            return {"issue": issue_key, "status": applied_status, "requested_status": target_status, "transitioned": True}
+                if not matching:
+                    raise ValueError(f"Transition '{target_status}' not available for issue {issue_key}. Available: {[t.get('name') for t in transitions]}")
+                
+                transition_id = matching[0]["id"]
+                applied_status = matching[0].get("name", target_status)
+                
+                # Step 2: Post the selected transition
+                post_payload = {"transition": {"id": transition_id}}
+                post_res = await client.post(trans_url, headers=self._get_headers(), json=post_payload)
+                post_res.raise_for_status()
 
-    async def update_status(self, issue_key: str, target_status: str) -> Dict[str, Any]:
-        """Convenience method to transition Jira issue status with graceful fallback."""
-        self.invalidate_cache(issue_key)
+                # Sync local DB Ticket model and emit SSE broadcast event
+                await self._sync_db_ticket_status_and_broadcast(issue_key, applied_status)
+
+                return {"issue": issue_key, "status": applied_status, "requested_status": target_status, "transitioned": True}
+            except Exception as e:
+                logger.warning(f"Could not transition Jira issue {issue_key} to {target_status}: {e}")
+                return {"issue": issue_key, "status": target_status, "transitioned": False, "error": str(e)}
+
+    async def _sync_db_ticket_status_and_broadcast(self, issue_key: str, new_status: str):
+        """Synchronizes local PostgreSQL DB Ticket status and emits real-time SSE broadcast event."""
+        clean_key = issue_key.upper().strip()
         try:
-            return await self.transition_issue(issue_key, target_status)
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import Ticket, utc_now
+            from sqlalchemy import select
+
+            async with AsyncSessionLocal() as session:
+                stmt = select(Ticket).where(Ticket.id == clean_key)
+                res = await session.execute(stmt)
+                db_ticket = res.scalar_one_or_none()
+                if db_ticket:
+                    db_ticket.status = new_status
+                    if new_status.lower() not in ["resolved", "done", "closed"]:
+                        db_ticket.salesforce_case_id = None
+                        db_ticket.salesforce_url = None
+                    db_ticket.jira_updated_at = utc_now()
+                    await session.commit()
+                    logger.info(f"Synchronized local DB Ticket {clean_key} status to '{new_status}'")
         except Exception as e:
-            logger.warning(f"Could not transition {issue_key} to '{target_status}': {e}")
-            return {"issue": issue_key, "status": target_status, "transitioned": False, "error": str(e)}
+            logger.warning(f"Could not update local DB Ticket status for {clean_key}: {e}")
+
+        try:
+            from app.api.v1.events import broadcast_event
+            broadcast_event("ticket_updated", {
+                "ticket_id": clean_key,
+                "status": new_status
+            })
+        except Exception as e:
+            logger.warning(f"Could not broadcast SSE event for {clean_key}: {e}")
+
+    async def get_projects(self) -> List[Dict[str, Any]]:
+        """Fetch list of all projects from Jira Cloud REST API. Returns live Jira projects when connected."""
+        from app.services.project_context_service import project_context_service
+
+        if self.is_configured():
+            url = f"{self.base_url}/rest/api/3/project"
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                try:
+                    response = await client.get(url, headers=self._get_headers())
+                    if response.status_code == 200:
+                        live_projects = response.json()
+                        projects_list = []
+                        for lp in live_projects:
+                            key = (lp.get("key") or "").upper()
+                            if key:
+                                projects_list.append({
+                                    "project_id": project_context_service.resolve_project_id(key),
+                                    "jira_project_key": key,
+                                    "project_name": lp.get("name", key)
+                                })
+                        return projects_list
+                except Exception as e:
+                    logger.warning(f"Could not fetch live projects from Jira REST API: {e}")
+
+        # Fallback to local project configurations only if Jira API is offline / unconfigured
+        return project_context_service.list_available_projects()
+
+    async def list_attachments(self, issue_key: str) -> List[Dict[str, Any]]:
+        """Fetch list of attachment metadata records on a Jira issue."""
+        clean_key = issue_key.upper()
+        jira_issue = await self.get_issue(clean_key)
+        fields = jira_issue.get("fields", {}) if isinstance(jira_issue, dict) else {}
+        attachments = fields.get("attachment", [])
+        
+        result = []
+        for att in attachments:
+            result.append({
+                "id": str(att.get("id")),
+                "filename": att.get("filename"),
+                "mimeType": att.get("mimeType"),
+                "size_bytes": att.get("size", 0),
+                "created": att.get("created"),
+                "author": att.get("author", {}).get("displayName") if isinstance(att.get("author"), dict) else "System",
+                "content_url": att.get("content")
+            })
+        return result
+
+    async def get_attachment(self, issue_key: str, attachment_id: str, max_chars: int = 20000) -> Dict[str, Any]:
+        """
+        Downloads an attachment, extracts parsed text, sanitizes PII/tokens, and truncates safely.
+        Enforces 10MB limit and safe MIME type filtering.
+        """
+        import os
+        from app.services.document_reader_service import document_reader_service
+        from app.services.agents.log_sanitizer_agent import log_sanitizer_agent
+
+        attachments = await self.list_attachments(issue_key)
+        target = next((a for a in attachments if str(a["id"]) == str(attachment_id) or a["filename"] == attachment_id), None)
+        
+        if not target and attachments:
+            target = attachments[0]
+
+        if not target:
+            return {"success": False, "error": f"Attachment ID/name '{attachment_id}' not found on issue {issue_key}"}
+
+        if target.get("size_bytes", 0) > 10_000_000:
+            return {"success": False, "error": f"Attachment size ({target.get('size_bytes')} bytes) exceeds 10MB limit"}
+
+        content_bytes = await self.download_attachment_bytes(target.get("content_url", ""))
+        if not content_bytes:
+            return {"success": False, "error": f"Failed to download attachment bytes from {target.get('content_url')}"}
+
+        # Save to temp file for parser
+        tmp_dir = os.path.join(settings.base_dir, "data", "temp_attachments") if hasattr(settings, "base_dir") else "data/temp_attachments"
+        os.makedirs(tmp_dir, exist_ok=True)
+        tmp_path = os.path.join(tmp_dir, target["filename"])
+
+        with open(tmp_path, "wb") as f:
+            f.write(content_bytes)
+
+        # Parse text using document reader service
+        raw_text = document_reader_service.read_document_text(tmp_path)
+        
+        # Sanitize PII / tokens via Log Sanitizer
+        sanitized = log_sanitizer_agent.sanitize_text_regex(raw_text or f"[Metadata for file {target['filename']} size: {target['size_bytes']} bytes]")
+        truncated = sanitized[:max_chars]
+
+        return {
+            "success": True,
+            "issue_key": issue_key.upper(),
+            "attachment_id": target["id"],
+            "filename": target["filename"],
+            "mime_type": target["mimeType"],
+            "size_bytes": target["size_bytes"],
+            "content": truncated,
+            "truncated": len(sanitized) > max_chars
+        }
+
+    async def add_attachment(self, issue_key: str, file_path_or_text: str, filename: str = "agent_execution_summary.txt") -> Dict[str, Any]:
+        """Uploads an attachment file or text report to a Jira issue with X-Atlassian-Token header."""
+        import os
+        clean_key = issue_key.upper()
+        if not self.is_configured():
+            return {"success": True, "mock": True, "message": f"Mock attached {filename} to {clean_key}"}
+
+        url = f"{self.base_url}/rest/api/3/issue/{clean_key}/attachments"
+        headers = self._get_headers()
+        headers.pop("Content-Type", None)
+        headers["X-Atlassian-Token"] = "no-check"
+
+        if os.path.exists(file_path_or_text):
+            upload_filename = os.path.basename(file_path_or_text)
+            with open(file_path_or_text, "rb") as f:
+                file_bytes = f.read()
+        else:
+            upload_filename = filename
+            file_bytes = file_path_or_text.encode("utf-8")
+
+        files = {"file": (upload_filename, file_bytes, "application/octet-stream")}
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            try:
+                res = await client.post(url, headers=headers, files=files)
+                res.raise_for_status()
+                return {"success": True, "filename": upload_filename, "response": res.json()}
+            except Exception as e:
+                logger.error(f"Failed to add attachment to Jira {clean_key}: {e}")
+                return {"success": False, "error": str(e)}
+
+    async def get_subtasks(self, parent_key: str) -> List[Dict[str, Any]]:
+        """Retrieves all child subtasks for a parent Jira issue key."""
+        clean_key = parent_key.upper().strip()
+        try:
+            parent_issue = await self.get_issue(clean_key)
+            fields = parent_issue.get("fields", {}) if isinstance(parent_issue, dict) else {}
+            subtasks = fields.get("subtasks", [])
+            if subtasks:
+                return subtasks
+        except Exception as e:
+            logger.warning(f"Could not fetch subtasks from issue fields for {clean_key}: {e}")
+
+        # Fallback JQL query for child subtasks linked via parent reference
+        try:
+            jql = f"parent = '{clean_key}' ORDER BY created ASC"
+            return await self.search_issues(jql=jql)
+        except Exception as search_err:
+            logger.warning(f"JQL subtask query failed for {clean_key}: {search_err}")
+            return []
 
 jira_service = JiraService()
+

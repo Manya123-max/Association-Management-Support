@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useTickets } from '../../hooks/useTickets';
 import { apiService } from '../../services/apiService';
 
-export function Sidebar() {
+export function Sidebar({ isOpen = true, onToggle, onClose }) {
   const { tickets } = useTickets();
   const location = useLocation();
   const [unreadNotifs, setUnreadNotifs] = useState(0);
@@ -27,7 +27,7 @@ export function Sidebar() {
   const activeTicketIdFromUrl = location.pathname.startsWith('/tickets/') && location.pathname.split('/')[2] 
     ? location.pathname.split('/')[2].toUpperCase() 
     : null;
-  const activeTicketId = activeTicketIdFromUrl || (tickets && tickets.length > 0 ? tickets[0].id : 'KAN-5');
+  const activeTicketId = activeTicketIdFromUrl || (tickets && tickets.length > 0 ? tickets[0].id : null);
 
   const hasPendingApprovals = tickets && tickets.some(t => t.requiresApproval || t.status === 'Awaiting Approval');
   const pendingCount = tickets ? tickets.filter(t => t.requiresApproval || t.status === 'Awaiting Approval').length : 0;
@@ -35,9 +35,9 @@ export function Sidebar() {
   const hasAlerts = totalAlerts > 0;
 
   const navItems = [
-    { to: "/", label: "Dashboard", icon: "dashboard", badge: "Live", badgeType: "live" },
-    { to: "/tickets", label: "Tickets Queue", icon: "confirmation_number", badge: "Live", badgeType: "live" },
-    { to: "/agent-operations", label: "Agent Operations", icon: "smart_toy", badge: "4 Active", badgeType: "secondary" },
+    { to: "/", label: "Dashboard", icon: "dashboard" },
+    { to: "/tickets", label: "Tickets Queue", icon: "confirmation_number" },
+    { to: "/agent-operations", label: "Agent Operations", icon: "smart_toy" },
     { 
       to: "/notifications", 
       label: "Notifications", 
@@ -46,21 +46,44 @@ export function Sidebar() {
       badgeType: "alert",
       showRedDot: hasAlerts
     },
+    { to: "/history", label: "Audit History", icon: "history" },
+    { to: "/profile", label: "Governance & Role", icon: "admin_panel_settings" },
     { to: "/raise-incident", label: "Raise Incident", icon: "add_alert" },
   ];
 
   return (
-    <aside className="fixed left-0 top-0 h-full w-nav-sidebar-w bg-surface-container-lowest z-50 flex flex-col justify-between shadow-[0_1px_8px_rgba(0,0,0,0.04)] border-r border-outline-variant/30">
+    <aside className={`fixed left-0 top-0 h-full w-64 bg-surface-container-lowest z-50 flex flex-col justify-between shadow-[0_1px_12px_rgba(0,0,0,0.08)] border-r border-outline-variant/30 transition-transform duration-300 ease-in-out ${
+      isOpen ? 'translate-x-0' : '-translate-x-full'
+    }`}>
       <div className="flex flex-col flex-1 min-h-0">
-        {/* Logo Header */}
-        <div className="h-16 px-5 flex items-center gap-space-sm bg-surface-container-lowest border-b border-outline-variant/20">
-          <div className="w-8 h-8 rounded-lg bg-primary text-on-primary flex items-center justify-center shadow-xs shrink-0">
-            <span className="material-symbols-outlined text-xl">smart_toy</span>
+        {/* Logo Header matching Claude UI style with sidebar toggle */}
+        <div className="h-16 px-4 flex items-center justify-between bg-surface-container-lowest border-b border-outline-variant/20">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {onToggle && (
+              <button
+                onClick={onToggle}
+                className="h-8 w-8 flex items-center justify-center rounded-lg hover:bg-surface-container text-on-surface-variant hover:text-on-surface transition-all shrink-0 cursor-pointer"
+                title="Hide sidebar"
+                type="button"
+              >
+                <span className="material-symbols-outlined text-xl">side_navigation</span>
+              </button>
+            )}
+            <div className="flex flex-col min-w-0">
+              <span className="font-title-md text-title-md text-on-surface truncate leading-tight font-bold">ResolveNow AI</span>
+              <span className="font-label-xs text-label-xs text-secondary truncate uppercase tracking-wider font-semibold">Powered by 4CECloud Labs</span>
+            </div>
           </div>
-          <div className="flex flex-col min-w-0">
-            <span className="font-title-md text-title-md text-on-surface truncate leading-tight font-bold">AI Managed Services</span>
-            <span className="font-label-xs text-label-xs text-secondary truncate uppercase tracking-wider font-semibold">NexusOps Console</span>
-          </div>
+          {onClose && (
+            <button
+              onClick={onClose}
+              className="lg:hidden h-8 w-8 flex items-center justify-center rounded-md hover:bg-surface-container text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
+              title="Close Sidebar"
+              type="button"
+            >
+              <span className="material-symbols-outlined text-lg">close</span>
+            </button>
+          )}
         </div>
 
         {/* Navigation Items */}

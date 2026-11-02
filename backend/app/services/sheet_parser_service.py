@@ -29,6 +29,8 @@ class SheetParserService:
             }
 
         fname_lower = filename.lower()
+        sheets_found = ["Sheet1"]
+        sheet_data_dict = {}
         try:
             if fname_lower.endswith(".csv"):
                 # Try UTF-8 first, fall back to latin1 if encoding issues
@@ -39,7 +41,40 @@ class SheetParserService:
             elif fname_lower.endswith(".tsv"):
                 df = pd.read_csv(io.BytesIO(raw_bytes), sep="\t")
             elif fname_lower.endswith((".xlsx", ".xls")):
-                df = pd.read_excel(io.BytesIO(raw_bytes))
+                excel_file = pd.ExcelFile(io.BytesIO(raw_bytes))
+                sheets_found = excel_file.sheet_names
+                all_combined_records = []
+                primary_df = None
+                
+                for s_name in sheets_found:
+                    s_df = pd.read_excel(excel_file, sheet_name=s_name)
+                    s_cols = [str(c).strip() for c in s_df.columns]
+                    s_df.columns = s_cols
+                    for c in s_df.select_dtypes(include=["object"]).columns:
+                        s_df[c] = s_df[c].apply(lambda x: x.strip() if isinstance(x, str) else x)
+                    s_df = s_df.where(pd.notnull(s_df), None)
+                    s_recs = s_df.to_dict(orient="records")
+                    s_clean = []
+                    for row in s_recs:
+                        clean_row = {}
+                        for k, v in row.items():
+                            if pd.isna(v) or v is pd.NaT:
+                                clean_row[k] = None
+                            elif hasattr(v, "isoformat"):
+                                clean_row[k] = v.isoformat()
+                            else:
+                                clean_row[k] = v
+                        s_clean.append(clean_row)
+                    sheet_data_dict[s_name] = {
+                        "columns": s_cols,
+                        "records": s_clean,
+                        "total_rows": len(s_clean)
+                    }
+                    all_combined_records.extend(s_clean)
+                    if primary_df is None:
+                        primary_df = s_df
+
+                df = primary_df if primary_df is not None else pd.DataFrame()
             else:
                 return {
                     "success": False,
@@ -81,10 +116,12 @@ class SheetParserService:
             chunk_size = 50
             chunks = [clean_records[i:i + chunk_size] for i in range(0, len(clean_records), chunk_size)]
 
-            logger.info(f"Successfully parsed '{filename}': {len(clean_records)} rows, {len(cleaned_columns)} columns")
+            logger.info(f"Successfully parsed '{filename}': {len(clean_records)} rows, {len(cleaned_columns)} columns across {len(sheets_found)} sheets")
             return {
                 "success": True,
                 "filename": filename,
+                "sheets": sheets_found,
+                "sheet_data": sheet_data_dict,
                 "total_rows": len(clean_records),
                 "columns": cleaned_columns,
                 "sample_preview": sample_preview,
