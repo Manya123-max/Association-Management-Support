@@ -37,8 +37,9 @@ class LogSanitizerAgent:
         text = re.sub(r'eyJ[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.?[A-Za-z0-9-_.+/=]*', '[MASKED_JWT_TOKEN]', text)
         # Mask Bearer Tokens
         text = re.sub(r'Bearer\s+[A-Za-z0-9\-._~+/=]+', 'Bearer [MASKED_SECRET_TOKEN]', text, flags=re.IGNORECASE)
-        # Mask Passwords in Query String / JSON
-        text = re.sub(r'("password"|"secret"|"api_key"):\s*"[^"]+"', r'\1: "[MASKED_SECRET]"', text, flags=re.IGNORECASE)
+        # Mask Passwords, Secrets, API Keys & Tokens in Query String / JSON / Env
+        text = re.sub(r'(password|secret|api_key|api_token|access_token|auth_token)\s*[:=]\s*["\']?[^\s"\'&,;]+["\']?', r'\1=[MASKED_SECRET]', text, flags=re.IGNORECASE)
+        text = re.sub(r'("password"|"secret"|"api_key"|"api_token"):\s*"[^"]+"', r'\1: "[MASKED_SECRET]"', text, flags=re.IGNORECASE)
         # Mask Emails
         text = re.sub(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', '[MASKED_EMAIL]', text)
         return text
