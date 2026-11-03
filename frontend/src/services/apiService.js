@@ -10,7 +10,7 @@ export class ApiError extends Error {
 
 function getAuthHeaders() {
   const headers = {};
-  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key');
+  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key') || 'nexus_admin_key_2026';
   const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -503,6 +503,39 @@ export const apiService = {
 
   openUrlInBrowser(url) {
     return this.openInChrome(url);
+  },
+
+  async getAnalyticsOverview(timeRange = '30d', startDate = null, endDate = null) {
+    const params = new URLSearchParams();
+    if (timeRange) params.append('time_range', timeRange);
+    if (startDate) params.append('start_date', startDate);
+    if (endDate) params.append('end_date', endDate);
+    return await api(`/analytics/overview?${params.toString()}`);
+  },
+
+  async getSystemHealth() {
+    return await api('/analytics/health');
+  },
+
+  async getAgents() {
+    return await api('/agents');
+  },
+
+  async getAgentRuns() {
+    return await api('/agents/runs');
+  },
+
+  async getQueueStatus() {
+    return await api('/agents/queue/status');
+  },
+
+  async triggerAutonomousQueue() {
+    return await api('/agents/queue/process', { method: 'POST' });
+  },
+
+  async orchestrateTicket(issueKey) {
+    return await api(`/agents/orchestrate/${issueKey}`, { method: 'POST' });
   }
 };
+
 

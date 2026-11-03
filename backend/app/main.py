@@ -11,7 +11,7 @@ from fastapi import FastAPI, Response, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics
 from app.services.autonomous_scheduler import autonomous_scheduler
 
 logging.basicConfig(
@@ -80,6 +80,7 @@ app.include_router(salesforce.router, prefix="/api/v1")
 app.include_router(notifications.router, prefix="/api/v1")
 app.include_router(mcp.router, prefix="/api/v1")
 app.include_router(events.router, prefix="/api/v1")
+app.include_router(analytics.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():
