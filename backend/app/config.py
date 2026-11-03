@@ -71,7 +71,7 @@ class Settings(BaseSettings):
         return self.model_agent or self.anthropic_model
 
     model_config = {
-        "env_file": (os.path.join(os.path.dirname(__file__), "../.env"), ".env"),
+        "env_file": (os.path.join(os.path.dirname(__file__), "../../.env"), os.path.join(os.path.dirname(__file__), "../.env"), ".env"),
         "env_file_encoding": "utf-8",
         "extra": "ignore",
         "protected_namespaces": ("settings_",)
