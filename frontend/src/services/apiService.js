@@ -327,6 +327,16 @@ export const apiService = {
     return formatSalesforceUrl(id, rawUrl);
   },
 
+  async getTicketGuidance(issueKey) {
+    if (!issueKey) return null;
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/guidance`).catch(() => null);
+  },
+
+  async getPlaybooks() {
+    return await api('/tickets/playbooks').catch(() => ({ playbooks: [] }));
+  },
+
   async getTicketPlan(issueKey) {
     const data = await api(`/tickets/${issueKey}/plan`).catch(() => null);
     if (!data || data.plan_exists === false || data.status === 'NO_PLAN') return null;

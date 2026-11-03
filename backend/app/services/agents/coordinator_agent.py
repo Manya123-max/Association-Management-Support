@@ -341,7 +341,7 @@ class CoordinatorAgent:
             await jira_service.add_comment(
 
                 issue_key,
-                f"✅ **[Tier 1 L1 Autonomous Resolution Complete & Verified]**\n\n"
+                f"✅ **Tier 1 (L1) Autonomous Resolution Complete & Verified**\n\n"
                 f"• **Project Context:** `{project_id}`\n"
                 f"• **Target Object:** `{exec_res.get('target_object', 'Salesforce')}`\n"
                 f"• **Salesforce Verified Record:** `{sf_id}`\n"
@@ -378,7 +378,7 @@ class CoordinatorAgent:
             await jira_service.update_status(issue_key, "In Progress")
             await jira_service.add_comment(
                 issue_key,
-                f"⚠️ **[Tier 1 L1 Execution Unverified / Diagnostic Warning]**\n\n"
+                f"⚠️ **Tier 1 (L1) Execution Unverified / Diagnostic Warning**\n\n"
                 f"• **Project Context:** `{project_id}`\n"
                 f"• **Error Detail:** `{err_msg}`\n"
                 f"• **Status:** Ticket remains In Progress until Salesforce changes are verified."
@@ -480,7 +480,7 @@ class CoordinatorAgent:
         await jira_service.update_status(issue_key, "Pending Approval")
         await jira_service.add_comment(
             issue_key,
-            f"⚠️ **[TIER 2 (L2) HUMAN PERMISSION REQUIRED]**\n\n"
+            f"⚠️ **TIER 2 (L2) HUMAN PERMISSION REQUIRED**\n\n"
             f"**Project Context:** `{project_id}`\n"
             f"**Security Risk Score:** `{classification.security_eval.security_risk_score}/10` (Medium/High)\n"
             f"**Agent Effort Score:** `{classification.agent_effort_eval.agent_effort_score}/10` ({len(proposed_steps_dict)} Steps)\n\n"
@@ -527,7 +527,7 @@ class CoordinatorAgent:
         await jira_service.update_status(issue_key, "Escalated")
         await jira_service.add_comment(
             issue_key,
-            f"🚨 **[TIER 3 (L3) CRITICAL ESCALATION TO HUMAN ENGINEER]**\n\n"
+            f"🚨 **TIER 3 (L3) CRITICAL ESCALATION TO HUMAN ENGINEER**\n\n"
             f"• **Project Context:** `{project_id}`\n"
             f"• **Reason:** {classification.complexity_reason}\n"
             f"• **Security Warning:** {classification.security_eval.security_warning_notes or 'Critical Security Policy Boundary'}\n\n"

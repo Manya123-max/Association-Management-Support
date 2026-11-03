@@ -1,0 +1,44 @@
+playbook_id: PB-SCHEMA-01-CUSTOM-OBJECT
+name: "Metadata API Custom Object Creation"
+task_category: "Schema & Architecture Mutation"
+trigger_matches:
+  - "create custom object"
+  - "new sobject"
+  - "add object"
+  - "custom object"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Enterprise Salesforce Architecture"
+reviewed_at: "2026-10-25"
+version: "1.1.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_get_schema"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_create_custom_object"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Modify Metadata Through Metadata API Functions"
+    - "Customize Application"
+  requester_needs: "Architecture Review Board (ARB) Approval"
+target_objects:
+  - "CustomObject"
+approver_roles:
+  - "salesforce_architect"
+  - "salesforce_admin"
+standard_steps:
+  - "1. Validate custom object API name adheres to naming convention with __c suffix (SFDC-ADMIN-POL-303)."
+  - "2. Verify target Salesforce organization has not exceeded maximum custom object limit (typically 500)."
+  - "3. Define standard Name field (AutoNumber vs Text) and deployment status (Deployed vs InDevelopment)."
+  - "4. Present schema DDL definition in Architecture Approval Modal."
+  - "5. Deploy object metadata via Salesforce Tooling/Metadata API and verify via describeSObject."
+

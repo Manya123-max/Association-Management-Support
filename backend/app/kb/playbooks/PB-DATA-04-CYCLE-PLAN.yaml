@@ -1,0 +1,48 @@
+playbook_id: PB-DATA-04-CYCLE-PLAN
+name: "Multi-Sheet Relational Ingestion (Cycle Plan DAG)"
+task_category: "Data Maintenance & Mass Operations"
+trigger_matches:
+  - "cycle plan"
+  - "multi-sheet"
+  - "relational load"
+  - "bulk excel"
+  - "cycle_plan__c"
+  - "bulk ingest enterprise account records"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Salesforce Data Architecture Team"
+reviewed_at: "2026-10-25"
+version: "1.3.0"
+required_tools:
+  - name: "jira_get_attachment"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_get_schema"
+    mode: "read"
+    risk_tier: 1
+  - name: "ops_load_cycle_plan_excel"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Create/Edit on Cycle_Plan__c and Cycle_Plan_Target__c"
+    - "Field-Level Security (FLS) on External_Id__c"
+  requester_needs: "Territory / Operations Lead Sign-off"
+target_objects:
+  - "Cycle_Plan__c"
+  - "Cycle_Plan_Target__c"
+  - "Account"
+approver_roles:
+  - "salesforce_admin"
+  - "sales_operations_lead"
+standard_steps:
+  - "1. Download and parse Excel spreadsheet via sheet_parser_service."
+  - "2. Topologically sort parent-child dependency graph (DAG) to avoid foreign-key constraint violations."
+  - "3. Display Dry-Run Workload Breakdown in the Approval Modal."
+  - "4. Execute bulk upsert in Salesforce via composite REST API."
+  - "5. Perform post-write SOQL readback count verification and log execution summary to Jira."
+

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
 import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
+import { ResolutionGuidanceCard } from '../components/ResolutionGuidanceCard';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -22,14 +23,17 @@ export function ResolutionWorkspacePage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [executionError, setExecutionError] = useState(null);
   const [isResetting, setIsResetting] = useState(false);
+  const [guidanceData, setGuidanceData] = useState(null);
+  const [guidanceLoading, setGuidanceLoading] = useState(false);
 
   const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
     try {
-      const [liveTicket, plan, run] = await Promise.all([
+      const [liveTicket, plan, run, guidance] = await Promise.all([
         apiService.getTicketById(targetId, force).catch(() => null),
         apiService.getTicketPlan(targetId).catch(() => null),
-        apiService.getAgentRunForTicket(targetId).catch(() => null)
+        apiService.getAgentRunForTicket(targetId).catch(() => null),
+        apiService.getTicketGuidance(targetId).catch(() => null)
       ]);
 
       if (liveTicket) {
@@ -42,6 +46,7 @@ export function ResolutionWorkspacePage() {
       if (plan && plan.plan_exists !== false && plan.status !== 'NO_PLAN') setPlanData(plan);
       else setPlanData(null);
 
+      if (guidance) setGuidanceData(guidance);
       if (run && run.found) setLiveRun(run);
       else setLiveRun(null);
     } catch (e) {
@@ -620,6 +625,9 @@ export function ResolutionWorkspacePage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-6">
+          {/* Knowledge-Backed Resolution Guidance Card */}
+          <ResolutionGuidanceCard guidance={guidanceData} loading={guidanceLoading} />
+
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
             <div className="flex items-center justify-between">
