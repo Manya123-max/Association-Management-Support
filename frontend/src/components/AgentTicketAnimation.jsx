@@ -111,9 +111,9 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
         <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center my-auto py-2">
           
           {/* =============================================================
-              STAGE 1: INCOMING TICKETS CONVEYOR (LEFT - 3 COLS)
+              STAGE 1: INCOMING TICKETS CONVEYOR (LEFT - 4 COLS)
              ============================================================= */}
-          <div className="lg:col-span-3 flex flex-col items-center lg:items-start gap-3">
+          <div className="lg:col-span-4 flex flex-col items-center lg:items-start gap-3">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-secondary text-sm">move_to_inbox</span>
               <span className="text-xs font-mono font-bold uppercase tracking-wider text-on-surface-variant">
@@ -121,38 +121,66 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
               </span>
             </div>
 
-            {/* Inbound Ticket Card with Sliding Animation */}
-            <div className={`w-full max-w-xs bg-surface-container-lowest p-3.5 rounded-xl border transition-all duration-700 shadow-sm relative group ${
-              currentState === 'SOLVING' 
-                ? 'border-blue-400 ring-2 ring-blue-400/20 translate-x-2' 
-                : 'border-outline-variant/30 hover:border-secondary/40'
-            }`}>
-              <div className="flex items-center justify-between pb-1.5 border-b border-outline-variant/15 text-[10px]">
-                <span className="font-mono font-bold text-secondary bg-secondary/10 px-1.5 py-0.5 rounded">
-                  {activeTicket.ticket_id}
-                </span>
-                <span className="px-1.5 py-0.5 rounded font-bold uppercase bg-amber-500/10 text-amber-700 text-[9px] border border-amber-500/20">
-                  Priority High
-                </span>
-              </div>
-              <p className="text-xs font-semibold text-on-surface line-clamp-2 mt-2 leading-snug">
-                {activeTicket.summary}
-              </p>
-              <div className="mt-2.5 flex items-center justify-between text-[10px] text-on-surface-variant font-mono">
-                <span>Origin: Jira Cloud</span>
-                <span className="text-secondary font-bold">Queue #1</span>
+            {/* Inbound Ticket Card - Vintage Retro Ticket Style */}
+            <div
+              className={`ticket w-full max-w-sm transition-all duration-700 relative group cursor-default select-none ${
+                currentState === 'SOLVING'
+                  ? 'ticket-solving ring-2 ring-blue-500/30 translate-x-1'
+                  : ''
+              }`}
+            >
+              {/* Corner Circular Notch Cutouts */}
+              <div className="ticket-edge-top-left"></div>
+              <div className="ticket-edge-top-right"></div>
+              <div className="ticket-edge-bottom-left"></div>
+              <div className="ticket-edge-bottom-right"></div>
+
+              {/* Side Scallop Punches */}
+              <div className="ticket-punches"></div>
+              <div className="ticket-punches-right"></div>
+
+              {/* Vertical Serial Numbers on Perforated Margins */}
+              <div className="ticket-numbers">JIRA-5482144</div>
+              <div className="ticket-numbers second">INGRESS #01</div>
+
+              {/* Inner Framed Box */}
+              <div className="ticket-inner">
+                {/* Headline: Ticket Key + Priority */}
+                <div className="ticket-headline flex items-center justify-between pb-1">
+                  <div className="flex items-center gap-1.5 font-mono font-extrabold text-sm text-slate-800">
+                    <svg className="w-4 h-4 text-blue-600 shrink-0" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M11.53 2c0 2.4 1.97 4.35 4.35 4.35h1.78v1.7c0 2.4 1.94 4.34 4.34 4.35V2.84a.84.84 0 0 0-.84-.84H11.53zM6.77 6.8a4.36 4.36 0 0 0 4.34 4.34h1.8v1.72a4.36 4.36 0 0 0 4.34 4.35V7.63a.84.84 0 0 0-.83-.83H6.77zM2 11.6a4.36 4.36 0 0 0 4.34 4.34h1.8v1.72a4.35 4.35 0 0 0 4.35 4.34v-9.56a.84.84 0 0 0-.84-.84H2z" />
+                    </svg>
+                    <span>{activeTicket.ticket_id}</span>
+                  </div>
+                  <span className="text-[9px] font-mono uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-amber-500/10 text-amber-700 border border-amber-500/30">
+                    Priority High
+                  </span>
+                </div>
+
+                {/* Decorative Star Rule */}
+                <div className="ticket-star">
+                  <span className="ticket-star-icon">★</span>
+                </div>
+
+                {/* Main Admit Body */}
+                <div className="ticket-admit flex flex-col justify-center flex-1 py-2">
+                  <p className="text-xs font-semibold text-slate-700 leading-relaxed line-clamp-3 text-left">
+                    {activeTicket.summary}
+                  </p>
+                </div>
               </div>
 
               {/* Animated Flow Arrow Stream */}
               {currentState === 'SOLVING' && (
-                <div className="absolute -right-4 top-1/2 -translate-y-1/2 flex items-center text-blue-500 animate-pulse hidden lg:flex">
+                <div className="absolute -right-4 top-1/2 -translate-y-1/2 flex items-center text-blue-500 animate-pulse hidden lg:flex z-10">
                   <span className="material-symbols-outlined text-lg">arrow_forward</span>
                 </div>
               )}
             </div>
 
             {/* Conveyor Track Lights */}
-            <div className="w-full flex items-center gap-1.5 pt-1 px-2">
+            <div className="w-full max-w-sm flex items-center gap-1.5 pt-1 px-2">
               {[0, 1, 2, 3, 4].map((dot) => (
                 <div
                   key={dot}
@@ -168,9 +196,9 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
           </div>
 
           {/* =============================================================
-              STAGE 2: THE SMALL ROBOT AGENT CHARACTER (CENTER - 6 COLS)
+              STAGE 2: THE SMALL ROBOT AGENT CHARACTER (CENTER - 4 COLS)
              ============================================================= */}
-          <div className="lg:col-span-6 flex flex-col items-center justify-center relative py-4">
+          <div className="lg:col-span-4 flex flex-col items-center justify-center relative py-4">
             
             {/* Holographic Step HUD Floating Above Agent */}
             <div className={`mb-4 px-4 py-1.5 rounded-full border shadow-sm transition-all duration-500 flex items-center gap-2.5 text-xs font-mono font-semibold ${
@@ -365,9 +393,9 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
           </div>
 
           {/* =============================================================
-              STAGE 3: RESOLVED / VERIFIED TICKET DISCHARGE (RIGHT - 3 COLS)
+              STAGE 3: RESOLVED / VERIFIED TICKET DISCHARGE (RIGHT - 4 COLS)
              ============================================================= */}
-          <div className="lg:col-span-3 flex flex-col items-center lg:items-end gap-3">
+          <div className="lg:col-span-4 flex flex-col items-center lg:items-end gap-3">
             <div className="flex items-center gap-2">
               <span className="text-xs font-mono font-bold uppercase tracking-wider text-on-surface-variant">
                 Verified Output Queue
@@ -375,54 +403,93 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
               <span className="material-symbols-outlined text-emerald-500 text-sm">task_alt</span>
             </div>
 
-            {/* Resolved Ticket Card with Exit Glow */}
-            <div className={`w-full max-w-xs p-3.5 rounded-xl border transition-all duration-700 shadow-sm relative ${
-              currentState === 'SOLVED'
-                ? 'bg-emerald-500/5 border-emerald-500/50 ring-2 ring-emerald-500/20 translate-x-0' :
-              currentState === 'ERROR'
-                ? 'bg-red-500/5 border-red-500/40 ring-1 ring-red-400/20' :
-                'bg-surface-container-lowest/80 border-outline-variant/20 opacity-70'
-            }`}>
-              <div className="flex items-center justify-between pb-1.5 border-b border-outline-variant/15 text-[10px]">
-                <span className="font-mono font-bold text-on-surface">
-                  {activeTicket.ticket_id}
-                </span>
-                <span className={`px-1.5 py-0.5 rounded font-extrabold uppercase text-[9px] border ${
-                  currentState === 'SOLVED' 
-                    ? 'bg-emerald-500/20 text-emerald-600 border-emerald-500/30' :
-                  currentState === 'ERROR'
-                    ? 'bg-red-500/20 text-red-600 border-red-500/30' :
-                    'bg-surface-container text-on-surface-variant border-outline-variant/20'
-                }`}>
-                  {currentState === 'SOLVED' ? '✓ Resolved' : currentState === 'ERROR' ? '✕ Failed' : 'Waiting'}
-                </span>
-              </div>
+            {/* Resolved Ticket Card - Vintage Retro Ticket Style */}
+            <div
+              className={`ticket w-full max-w-sm transition-all duration-700 relative group cursor-default select-none ${
+                currentState === 'SOLVED'
+                  ? 'ticket-solved ring-2 ring-emerald-500/30'
+                  : currentState === 'ERROR'
+                  ? 'ticket-error ring-2 ring-red-500/30'
+                  : 'ticket-idle'
+              }`}
+            >
+              {/* Corner Circular Notch Cutouts */}
+              <div className="ticket-edge-top-left"></div>
+              <div className="ticket-edge-top-right"></div>
+              <div className="ticket-edge-bottom-left"></div>
+              <div className="ticket-edge-bottom-right"></div>
 
-              <div className="mt-2 space-y-1">
-                <p className="text-[11px] font-mono text-on-surface-variant flex items-center justify-between">
-                  <span>Salesforce ID:</span>
-                  <span className={`font-bold ${currentState === 'SOLVED' ? 'text-emerald-500' : 'text-on-surface'}`}>
-                    {activeTicket.salesforce_id || '0PS8b00000042X...'}
-                  </span>
-                </p>
-                <p className="text-[11px] font-mono text-on-surface-variant flex items-center justify-between">
-                  <span>Execution:</span>
-                  <span className="text-secondary font-semibold">
-                    {activeTicket.duration_ms ? `${(activeTicket.duration_ms / 1000).toFixed(1)}s` : '1.8s'}
-                  </span>
-                </p>
-              </div>
+              {/* Side Scallop Punches */}
+              <div className="ticket-punches"></div>
+              <div className="ticket-punches-right"></div>
 
-              <div className="mt-2.5 pt-2 border-t border-outline-variant/15 flex items-center justify-between text-[10px] text-on-surface-variant font-mono">
-                <span>Sync: Jira + SFDC</span>
-                <span className="text-emerald-500 font-bold">
-                  {currentState === 'SOLVED' ? '✓ Audited' : 'Pending'}
-                </span>
+              {/* Vertical Serial Numbers on Perforated Margins */}
+              <div className="ticket-numbers">SFDC-0PS8b42</div>
+              <div className="ticket-numbers second">AUDIT #5482</div>
+
+              {/* Inner Framed Box */}
+              <div className="ticket-inner">
+                {/* Headline: Ticket Key + Status */}
+                <div className="ticket-headline flex items-center justify-between pb-1">
+                  <div className="flex items-center gap-1.5 font-mono font-extrabold text-sm text-slate-800">
+                    <svg className="w-4 h-4 text-emerald-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                      <polyline points="22 4 12 14.01 9 11.01" />
+                    </svg>
+                    <span>{activeTicket.ticket_id}</span>
+                  </div>
+                  <span
+                    className={`text-[9px] font-mono uppercase font-bold tracking-wider px-2 py-0.5 rounded border ${
+                      currentState === 'SOLVED'
+                        ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30'
+                        : currentState === 'ERROR'
+                        ? 'bg-red-500/10 text-red-700 border-red-500/30'
+                        : 'bg-slate-100 text-slate-600 border-slate-300'
+                    }`}
+                  >
+                    {currentState === 'SOLVED'
+                      ? '✓ Resolved'
+                      : currentState === 'ERROR'
+                      ? '✕ Failed'
+                      : 'Waiting'}
+                  </span>
+                </div>
+
+                {/* Decorative Star Rule */}
+                <div className="ticket-star">
+                  <span className="ticket-star-icon">★</span>
+                </div>
+
+                {/* Main Admit Body */}
+                <div className="ticket-admit flex flex-col justify-center flex-1 py-2">
+                  <div className="space-y-2 text-left">
+                    <p className="text-[11px] font-mono text-slate-600 flex items-center justify-between">
+                      <span className="text-slate-400">Salesforce ID:</span>
+                      <span
+                        className={`font-bold ${
+                          currentState === 'SOLVED'
+                            ? 'text-emerald-600'
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {activeTicket.salesforce_id || '0PS8b00000042X...'}
+                      </span>
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-600 flex items-center justify-between">
+                      <span className="text-slate-400">Execution:</span>
+                      <span className="text-indigo-600 font-semibold">
+                        {activeTicket.duration_ms
+                          ? `${(activeTicket.duration_ms / 1000).toFixed(1)}s`
+                          : '1.8s'}
+                      </span>
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
 
             {/* Output Indicator Lights */}
-            <div className="w-full flex items-center gap-1.5 pt-1 px-2">
+            <div className="w-full max-w-sm flex items-center gap-1.5 pt-1 px-2">
               {[0, 1, 2, 3, 4].map((dot) => (
                 <div
                   key={dot}
@@ -544,8 +611,194 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
         </div>
       </div>
 
-      {/* Embedded CSS Keyframes for Robot Floating & Bobbing */}
+      {/* Embedded CSS Keyframes for Robot Floating & Bobbing + Ticket Styling */}
       <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&display=swap');
+
+        /* Vintage Ticket Card Base */
+        .ticket {
+          --arena-bg: #f3f7fd;
+          --ticket-border: #334155;
+          --ticket-inner-border: rgba(100, 116, 139, 0.35);
+          background: #ffffff;
+          box-shadow: inset 0 0 0 3px var(--ticket-border), 0 8px 24px -4px rgba(15, 23, 42, 0.08);
+          position: relative;
+          overflow: hidden;
+          border-radius: 0.75rem;
+          min-height: 175px;
+        }
+
+        /* Color States */
+        .ticket.ticket-solving {
+          --ticket-border: #2563eb;
+          --ticket-inner-border: rgba(37, 99, 235, 0.45);
+          box-shadow: inset 0 0 0 3px #2563eb, 0 0 20px rgba(37, 99, 235, 0.22);
+        }
+
+        .ticket.ticket-solved {
+          --ticket-border: #059669;
+          --ticket-inner-border: rgba(5, 150, 105, 0.45);
+          box-shadow: inset 0 0 0 3px #059669, 0 0 20px rgba(5, 150, 105, 0.22);
+        }
+
+        .ticket.ticket-error {
+          --ticket-border: #dc2626;
+          --ticket-inner-border: rgba(220, 38, 38, 0.45);
+          box-shadow: inset 0 0 0 3px #dc2626, 0 0 20px rgba(220, 38, 38, 0.22);
+        }
+
+        .ticket.ticket-idle {
+          --ticket-border: #94a3b8;
+          --ticket-inner-border: rgba(148, 163, 184, 0.35);
+          box-shadow: inset 0 0 0 3px #94a3b8;
+          opacity: 0.9;
+        }
+
+        /* Corner Cutouts */
+        [class*="ticket-edge"] {
+          background: var(--arena-bg);
+          border: 3px solid var(--ticket-border);
+          border-radius: 50%;
+          height: 2rem;
+          width: 2rem;
+          position: absolute;
+          z-index: 3;
+          transition: border-color 0.4s ease;
+        }
+
+        .ticket-edge-top-left {
+          top: -1rem;
+          left: -1rem;
+        }
+
+        .ticket-edge-top-right {
+          top: -1rem;
+          right: -1rem;
+        }
+
+        .ticket-edge-bottom-left {
+          bottom: -1rem;
+          left: -1rem;
+        }
+
+        .ticket-edge-bottom-right {
+          bottom: -1rem;
+          right: -1rem;
+        }
+
+        /* Side Punch Holes */
+        .ticket-punches,
+        .ticket-punches-right {
+          background: var(--arena-bg);
+          border: 3px solid var(--ticket-border);
+          border-radius: 50%;
+          height: 1.5rem;
+          width: 1.5rem;
+          position: absolute;
+          top: calc(50% - 0.75rem);
+          z-index: 3;
+          transition: border-color 0.4s ease;
+        }
+
+        .ticket-punches {
+          left: -0.85rem;
+        }
+
+        .ticket-punches-right {
+          right: -0.85rem;
+        }
+
+        .ticket-punches::before,
+        .ticket-punches::after,
+        .ticket-punches-right::before,
+        .ticket-punches-right::after {
+          content: '';
+          display: block;
+          background: var(--arena-bg);
+          border: 3px solid var(--ticket-border);
+          border-radius: 50%;
+          height: 0.85rem;
+          width: 0.85rem;
+          position: absolute;
+          left: -3px;
+          transition: border-color 0.4s ease;
+        }
+
+        .ticket-punches::before,
+        .ticket-punches-right::before {
+          top: -1.35rem;
+        }
+
+        .ticket-punches::after,
+        .ticket-punches-right::after {
+          bottom: -1.35rem;
+        }
+
+        /* Vertical Rotated Serial Numbers */
+        .ticket-numbers {
+          position: absolute;
+          left: 0.35rem;
+          top: 50%;
+          transform: translateY(-50%) rotate(-90deg);
+          transform-origin: center;
+          font-family: 'JetBrains Mono', 'Oswald', monospace;
+          font-size: 0.6rem;
+          font-weight: 800;
+          letter-spacing: 0.22rem;
+          color: var(--ticket-border);
+          opacity: 0.65;
+          white-space: nowrap;
+          pointer-events: none;
+          z-index: 2;
+          transition: color 0.4s ease;
+        }
+
+        .ticket-numbers.second {
+          left: auto;
+          right: 0.35rem;
+          transform: translateY(-50%) rotate(90deg);
+        }
+
+        /* Inner Ticket Frame */
+        .ticket-inner {
+          margin: 0.85rem 2.15rem;
+          padding: 0.85rem 0.95rem;
+          border-radius: 0.5rem;
+          border: 2px dashed var(--ticket-inner-border);
+          position: relative;
+          z-index: 2;
+          background: rgba(255, 255, 255, 0.85);
+          backdrop-filter: blur(4px);
+          min-height: 145px;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          transition: border-color 0.4s ease;
+        }
+
+        /* Star Divider */
+        .ticket-star {
+          background: linear-gradient(to right, transparent 15%, var(--ticket-border) 50%, transparent 85%);
+          background-position: 0 50%;
+          background-repeat: no-repeat;
+          background-size: 100% 1px;
+          height: 1rem;
+          width: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          margin: 0.25rem 0;
+          opacity: 0.6;
+        }
+
+        .ticket-star-icon {
+          background: #ffffff;
+          padding: 0 0.35rem;
+          font-size: 0.7rem;
+          color: var(--ticket-border);
+          line-height: 1;
+        }
+
         @keyframes agentFloat {
           0%, 100% {
             transform: translateY(0px) rotate(0deg);
