@@ -57,6 +57,39 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
   return (
     <div className="bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-6 overflow-hidden">
       
+      {/* Hidden SVG with turbulent-displace filter for the Electric Border cards */}
+      <svg className="absolute w-0 h-0 pointer-events-none" aria-hidden="true">
+        <defs>
+          <filter id="turbulent-displace" colorInterpolationFilters="sRGB" x="-20%" y="-20%" width="140%" height="140%">
+            <feTurbulence type="turbulence" baseFrequency="0.02" numOctaves="10" result="noise1" seed="1" />
+            <feOffset in="noise1" dx="0" dy="0" result="offsetNoise1">
+              <animate attributeName="dy" values="700; 0" dur="6s" repeatCount="indefinite" calcMode="linear" />
+            </feOffset>
+
+            <feTurbulence type="turbulence" baseFrequency="0.02" numOctaves="10" result="noise2" seed="1" />
+            <feOffset in="noise2" dx="0" dy="0" result="offsetNoise2">
+              <animate attributeName="dy" values="0; -700" dur="6s" repeatCount="indefinite" calcMode="linear" />
+            </feOffset>
+
+            <feTurbulence type="turbulence" baseFrequency="0.02" numOctaves="10" result="noise1" seed="2" />
+            <feOffset in="noise1" dx="0" dy="0" result="offsetNoise3">
+              <animate attributeName="dx" values="490; 0" dur="6s" repeatCount="indefinite" calcMode="linear" />
+            </feOffset>
+
+            <feTurbulence type="turbulence" baseFrequency="0.02" numOctaves="10" result="noise2" seed="2" />
+            <feOffset in="noise2" dx="0" dy="0" result="offsetNoise4">
+              <animate attributeName="dx" values="0; -490" dur="6s" repeatCount="indefinite" calcMode="linear" />
+            </feOffset>
+
+            <feComposite in="offsetNoise1" in2="offsetNoise2" result="part1" />
+            <feComposite in="offsetNoise3" in2="offsetNoise4" result="part2" />
+            <feBlend in="part1" in2="part2" mode="color-dodge" result="combinedNoise" />
+
+            <feDisplacementMap in="SourceGraphic" in2="combinedNoise" scale="30" xChannelSelector="R" yChannelSelector="B" />
+          </filter>
+        </defs>
+      </svg>
+      
       {/* Top Header & Real-Time Sync Indicator */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-outline-variant/15">
         <div className="flex items-center gap-3">
@@ -121,32 +154,62 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
               </span>
             </div>
 
-            {/* Inbound Ticket Card with Sliding Animation */}
-            <div className={`w-full max-w-xs bg-surface-container-lowest p-3.5 rounded-xl border transition-all duration-700 shadow-sm relative group ${
-              currentState === 'SOLVING' 
-                ? 'border-blue-400 ring-2 ring-blue-400/20 translate-x-2' 
-                : 'border-outline-variant/30 hover:border-secondary/40'
-            }`}>
-              <div className="flex items-center justify-between pb-1.5 border-b border-outline-variant/15 text-[10px]">
-                <span className="font-mono font-bold text-secondary bg-secondary/10 px-1.5 py-0.5 rounded">
-                  {activeTicket.ticket_id}
-                </span>
-                <span className="px-1.5 py-0.5 rounded font-bold uppercase bg-amber-500/10 text-amber-700 text-[9px] border border-amber-500/20">
-                  Priority High
-                </span>
+            {/* Electric Border Inbound Ticket Card */}
+            <div 
+              className={`electric-card-container w-full max-w-xs transition-transform duration-700 ${
+                currentState === 'SOLVING' ? 'translate-x-2' : ''
+              }`}
+              style={{
+                '--electric-border-color': '#2776EA',
+                '--electric-light-color': '#5ea2ff',
+                '--gradient-color': 'rgba(39, 118, 234, 0.35)',
+                '--color-neutral-900': '#0d131f',
+                '--border-outer-color': 'rgba(221, 132, 72, 0.5)',
+              }}
+            >
+              <div className="electric-inner-container">
+                <div className="electric-border-outer">
+                  <div className="electric-main-card"></div>
+                </div>
+                <div className="electric-glow-layer-1"></div>
+                <div className="electric-glow-layer-2"></div>
               </div>
-              <p className="text-xs font-semibold text-on-surface line-clamp-2 mt-2 leading-snug">
-                {activeTicket.summary}
-              </p>
-              <div className="mt-2.5 flex items-center justify-between text-[10px] text-on-surface-variant font-mono">
-                <span>Origin: Jira Cloud</span>
-                <span className="text-secondary font-bold">Queue #1</span>
+
+              <div className="electric-overlay-1"></div>
+              <div className="electric-overlay-2"></div>
+              <div className="electric-background-glow"></div>
+
+              <div className="electric-content-container">
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <div className="scrollbar-glass font-mono">
+                      {activeTicket.ticket_id}
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 text-[10px] border border-amber-500/30">
+                      Priority High
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-semibold text-white/95 line-clamp-2 mt-1 leading-snug">
+                    {activeTicket.summary}
+                  </p>
+                </div>
+
+                <div>
+                  <hr className="electric-divider" />
+                  <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-white/70 font-mono">
+                    <span className="flex items-center gap-1.5">
+                      <span className={`w-1.5 h-1.5 rounded-full ${currentState === 'SOLVING' ? 'bg-blue-400 animate-ping' : 'bg-blue-400'}`}></span>
+                      Origin: Jira Cloud
+                    </span>
+                    <span className="text-blue-300 font-bold bg-blue-500/15 px-1.5 py-0.5 rounded border border-blue-500/30">Queue #1</span>
+                  </div>
+                </div>
               </div>
 
               {/* Animated Flow Arrow Stream */}
               {currentState === 'SOLVING' && (
-                <div className="absolute -right-4 top-1/2 -translate-y-1/2 flex items-center text-blue-500 animate-pulse hidden lg:flex">
-                  <span className="material-symbols-outlined text-lg">arrow_forward</span>
+                <div className="absolute -right-5 top-1/2 -translate-y-1/2 flex items-center text-blue-400 animate-pulse hidden lg:flex z-20">
+                  <span className="material-symbols-outlined text-xl">arrow_forward</span>
                 </div>
               )}
             </div>
@@ -375,49 +438,75 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
               <span className="material-symbols-outlined text-emerald-500 text-sm">task_alt</span>
             </div>
 
-            {/* Resolved Ticket Card with Exit Glow */}
-            <div className={`w-full max-w-xs p-3.5 rounded-xl border transition-all duration-700 shadow-sm relative ${
-              currentState === 'SOLVED'
-                ? 'bg-emerald-500/5 border-emerald-500/50 ring-2 ring-emerald-500/20 translate-x-0' :
-              currentState === 'ERROR'
-                ? 'bg-red-500/5 border-red-500/40 ring-1 ring-red-400/20' :
-                'bg-surface-container-lowest/80 border-outline-variant/20 opacity-70'
-            }`}>
-              <div className="flex items-center justify-between pb-1.5 border-b border-outline-variant/15 text-[10px]">
-                <span className="font-mono font-bold text-on-surface">
-                  {activeTicket.ticket_id}
-                </span>
-                <span className={`px-1.5 py-0.5 rounded font-extrabold uppercase text-[9px] border ${
-                  currentState === 'SOLVED' 
-                    ? 'bg-emerald-500/20 text-emerald-600 border-emerald-500/30' :
-                  currentState === 'ERROR'
-                    ? 'bg-red-500/20 text-red-600 border-red-500/30' :
-                    'bg-surface-container text-on-surface-variant border-outline-variant/20'
-                }`}>
-                  {currentState === 'SOLVED' ? '✓ Resolved' : currentState === 'ERROR' ? '✕ Failed' : 'Waiting'}
-                </span>
+            {/* Electric Border Verified Output Ticket Card */}
+            <div 
+              className="electric-card-container w-full max-w-xs transition-transform duration-700"
+              style={{
+                '--electric-border-color': currentState === 'SOLVED' ? '#10b981' : currentState === 'ERROR' ? '#ef4444' : '#2776EA',
+                '--electric-light-color': currentState === 'SOLVED' ? '#34d399' : currentState === 'ERROR' ? '#f87171' : '#5ea2ff',
+                '--gradient-color': currentState === 'SOLVED' ? 'rgba(16, 185, 129, 0.35)' : currentState === 'ERROR' ? 'rgba(239, 68, 68, 0.35)' : 'rgba(39, 118, 234, 0.35)',
+                '--color-neutral-900': currentState === 'SOLVED' ? '#071611' : currentState === 'ERROR' ? '#180808' : '#0d131f',
+                '--border-outer-color': currentState === 'SOLVED' ? 'rgba(16, 185, 129, 0.5)' : currentState === 'ERROR' ? 'rgba(239, 68, 68, 0.5)' : 'rgba(221, 132, 72, 0.5)',
+              }}
+            >
+              <div className="electric-inner-container">
+                <div className="electric-border-outer">
+                  <div className="electric-main-card"></div>
+                </div>
+                <div className="electric-glow-layer-1"></div>
+                <div className="electric-glow-layer-2"></div>
               </div>
 
-              <div className="mt-2 space-y-1">
-                <p className="text-[11px] font-mono text-on-surface-variant flex items-center justify-between">
-                  <span>Salesforce ID:</span>
-                  <span className={`font-bold ${currentState === 'SOLVED' ? 'text-emerald-500' : 'text-on-surface'}`}>
-                    {activeTicket.salesforce_id || '0PS8b00000042X...'}
-                  </span>
-                </p>
-                <p className="text-[11px] font-mono text-on-surface-variant flex items-center justify-between">
-                  <span>Execution:</span>
-                  <span className="text-secondary font-semibold">
-                    {activeTicket.duration_ms ? `${(activeTicket.duration_ms / 1000).toFixed(1)}s` : '1.8s'}
-                  </span>
-                </p>
-              </div>
+              <div className="electric-overlay-1"></div>
+              <div className="electric-overlay-2"></div>
+              <div className="electric-background-glow"></div>
 
-              <div className="mt-2.5 pt-2 border-t border-outline-variant/15 flex items-center justify-between text-[10px] text-on-surface-variant font-mono">
-                <span>Sync: Jira + SFDC</span>
-                <span className="text-emerald-500 font-bold">
-                  {currentState === 'SOLVED' ? '✓ Audited' : 'Pending'}
-                </span>
+              <div className="electric-content-container">
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <div className="scrollbar-glass font-mono">
+                      {activeTicket.ticket_id}
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full font-extrabold uppercase text-[10px] border tracking-wider ${
+                      currentState === 'SOLVED' 
+                        ? 'bg-emerald-500/25 text-emerald-300 border-emerald-500/40 shadow-xs' :
+                      currentState === 'ERROR' 
+                        ? 'bg-red-500/25 text-red-300 border-red-500/40 shadow-xs' :
+                        'bg-white/10 text-white/60 border-white/20'
+                    }`}>
+                      {currentState === 'SOLVED' ? '✓ Resolved' : currentState === 'ERROR' ? '✕ Failed' : 'Waiting'}
+                    </span>
+                  </div>
+
+                  <div className="mt-1 space-y-1">
+                    <div className="text-[11px] font-mono text-white/70 flex items-center justify-between">
+                      <span>Salesforce ID:</span>
+                      <span className={`font-bold ${currentState === 'SOLVED' ? 'text-emerald-300' : 'text-white/95'}`}>
+                        {activeTicket.salesforce_id || '0PS8b00000042X...'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-white/70 flex items-center justify-between">
+                      <span>Execution:</span>
+                      <span className="text-blue-300 font-semibold">
+                        {activeTicket.duration_ms ? `${(activeTicket.duration_ms / 1000).toFixed(1)}s` : '1.8s'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <hr className="electric-divider" />
+                  <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-white/70 font-mono">
+                    <span>Sync: Jira + SFDC</span>
+                    <span className={`font-bold ${
+                      currentState === 'SOLVED' ? 'text-emerald-300' :
+                      currentState === 'ERROR' ? 'text-red-300' :
+                      'text-white/50'
+                    }`}>
+                      {currentState === 'SOLVED' ? '✓ Audited' : currentState === 'ERROR' ? 'Escalated' : 'Pending'}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -544,7 +633,7 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
         </div>
       </div>
 
-      {/* Embedded CSS Keyframes for Robot Floating & Bobbing */}
+      {/* Embedded CSS for Robot Floating, Bobbing & the Electric Border Shader */}
       <style>{`
         @keyframes agentFloat {
           0%, 100% {
@@ -560,6 +649,241 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
           }
           50% {
             transform: translateY(-4px) scale(1.02);
+          }
+        }
+
+        /* Electric Border System */
+        .electric-card-container {
+          padding: 2px;
+          border-radius: 20px;
+          position: relative;
+          background: linear-gradient(
+              -30deg,
+              var(--gradient-color, rgba(39, 118, 234, 0.35)),
+              transparent,
+              var(--gradient-color, rgba(39, 118, 234, 0.35))
+            ),
+            linear-gradient(
+              to bottom,
+              var(--color-neutral-900, #0d131f),
+              var(--color-neutral-900, #0d131f)
+            );
+          box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
+          overflow: visible;
+        }
+
+        .electric-inner-container {
+          position: absolute;
+          inset: 0;
+          pointer-events: none;
+          border-radius: 20px;
+        }
+
+        .electric-border-outer {
+          border: 2px solid var(--border-outer-color, rgba(221, 132, 72, 0.5));
+          border-radius: 20px;
+          width: 100%;
+          height: 100%;
+          position: absolute;
+          inset: 0;
+          padding-right: 4px;
+          padding-bottom: 4px;
+          pointer-events: none;
+        }
+
+        .electric-main-card {
+          width: calc(100% + 4px);
+          height: calc(100% + 4px);
+          border-radius: 20px;
+          border: 2px solid var(--electric-border-color, #2776EA);
+          margin-top: -4px;
+          margin-left: -4px;
+          filter: url(#turbulent-displace);
+          pointer-events: none;
+        }
+
+        .electric-glow-layer-1 {
+          border: 2px solid var(--border-outer-color, rgba(221, 132, 72, 0.6));
+          border-radius: 20px;
+          width: 100%;
+          height: 100%;
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          filter: blur(1px);
+          pointer-events: none;
+        }
+
+        .electric-glow-layer-2 {
+          border: 2px solid var(--electric-light-color, #5ea2ff);
+          border-radius: 20px;
+          width: 100%;
+          height: 100%;
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          filter: blur(4px);
+          pointer-events: none;
+        }
+
+        .electric-overlay-1 {
+          position: absolute;
+          width: 100%;
+          height: 100%;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          border-radius: 20px;
+          opacity: 0.9;
+          mix-blend-mode: overlay;
+          transform: scale(1.04);
+          filter: blur(12px);
+          background: linear-gradient(
+            -30deg,
+            white,
+            transparent 30%,
+            transparent 70%,
+            white
+          );
+          pointer-events: none;
+        }
+
+        .electric-overlay-2 {
+          position: absolute;
+          width: 100%;
+          height: 100%;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          border-radius: 20px;
+          opacity: 0.45;
+          mix-blend-mode: overlay;
+          transform: scale(1.04);
+          filter: blur(12px);
+          background: linear-gradient(
+            -30deg,
+            white,
+            transparent 30%,
+            transparent 70%,
+            white
+          );
+          pointer-events: none;
+        }
+
+        .electric-background-glow {
+          position: absolute;
+          width: 100%;
+          height: 100%;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          border-radius: 20px;
+          filter: blur(28px);
+          transform: scale(1.05);
+          opacity: 0.35;
+          z-index: 0;
+          background: linear-gradient(
+            -30deg,
+            var(--electric-light-color, #5ea2ff),
+            transparent,
+            var(--electric-border-color, #2776EA)
+          );
+          pointer-events: none;
+        }
+
+        .electric-content-container {
+          position: relative;
+          z-index: 10;
+          width: 100%;
+          height: 100%;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          padding: 16px 18px;
+          min-height: 180px;
+        }
+
+        .scrollbar-glass {
+          background: radial-gradient(
+              47.2% 50% at 50.39% 88.37%,
+              rgba(255, 255, 255, 0.16) 0%,
+              rgba(255, 255, 255, 0) 100%
+            ),
+            rgba(255, 255, 255, 0.05);
+          position: relative;
+          transition: background 0.3s ease;
+          border-radius: 12px;
+          width: fit-content;
+          height: fit-content;
+          padding: 4px 10px;
+          text-transform: uppercase;
+          font-weight: 700;
+          font-size: 11px;
+          letter-spacing: 0.04em;
+          color: rgba(255, 255, 255, 0.95);
+          backdrop-filter: blur(6px);
+          -webkit-backdrop-filter: blur(6px);
+        }
+
+        .scrollbar-glass:hover {
+          background: radial-gradient(
+              47.2% 50% at 50.39% 88.37%,
+              rgba(255, 255, 255, 0.22) 0%,
+              rgba(255, 255, 255, 0) 100%
+            ),
+            rgba(255, 255, 255, 0.1);
+        }
+
+        .scrollbar-glass::before {
+          content: "";
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          padding: 1px;
+          background: linear-gradient(
+            150deg,
+            rgba(255, 255, 255, 0.48) 16.73%,
+            rgba(255, 255, 255, 0.08) 30.2%,
+            rgba(255, 255, 255, 0.08) 68.2%,
+            rgba(255, 255, 255, 0.6) 81.89%
+          );
+          border-radius: inherit;
+          mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+          mask-composite: xor;
+          -webkit-mask-composite: xor;
+          pointer-events: none;
+        }
+
+        .electric-divider {
+          margin: 10px 0;
+          border: none;
+          height: 1px;
+          background-color: rgba(255, 255, 255, 0.5);
+          opacity: 0.2;
+          mask-image: linear-gradient(to right, transparent, black, transparent);
+          -webkit-mask-image: linear-gradient(
+            to right,
+            transparent,
+            black,
+            transparent
+          );
+        }
+
+        @supports (color: oklch(from #2776EA l c h)) {
+          .electric-card-container {
+            --electric-light-color: oklch(from var(--electric-border-color) l c h);
+            --gradient-color: oklch(
+              from var(--electric-border-color) 0.3 calc(c / 2) h / 0.4
+            );
           }
         }
       `}</style>
