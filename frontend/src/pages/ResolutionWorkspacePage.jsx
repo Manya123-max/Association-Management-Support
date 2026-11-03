@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
 import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
-import { ResolutionGuidanceCard } from '../components/ResolutionGuidanceCard';
+import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -25,15 +25,16 @@ export function ResolutionWorkspacePage() {
   const [isResetting, setIsResetting] = useState(false);
   const [guidanceData, setGuidanceData] = useState(null);
   const [guidanceLoading, setGuidanceLoading] = useState(false);
+  const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
 
   const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
     try {
-      const [liveTicket, plan, run, guidance] = await Promise.all([
+      const [liveTicket, plan, run] = await Promise.all([
         apiService.getTicketById(targetId, force).catch(() => null),
         apiService.getTicketPlan(targetId).catch(() => null),
-        apiService.getAgentRunForTicket(targetId).catch(() => null),
-        apiService.getTicketGuidance(targetId).catch(() => null)
+        apiService.getAgentRunForTicket(targetId).catch(() => null)
+
       ]);
 
       if (liveTicket) {
@@ -46,7 +47,7 @@ export function ResolutionWorkspacePage() {
       if (plan && plan.plan_exists !== false && plan.status !== 'NO_PLAN') setPlanData(plan);
       else setPlanData(null);
 
-      if (guidance) setGuidanceData(guidance);
+
       if (run && run.found) setLiveRun(run);
       else setLiveRun(null);
     } catch (e) {
@@ -54,9 +55,36 @@ export function ResolutionWorkspacePage() {
     }
   }, [targetId, ticketsLoading]);
 
+  // Reset on-demand guidance state when switching tickets
   useEffect(() => {
+    setGuidanceData(null);
+    setIsGuidanceOpen(false);
+    setGuidanceLoading(false);
     refreshWorkspaceData(false);
   }, [targetId, refreshWorkspaceData]);
+
+  // On-demand guidance retrieval handler
+  const handleToggleGuidance = useCallback(async () => {
+    if (isGuidanceOpen) {
+      setIsGuidanceOpen(false);
+      return;
+    }
+
+    setIsGuidanceOpen(true);
+    if (guidanceData) return;
+
+    setGuidanceLoading(true);
+    try {
+      const data = await apiService.getTicketGuidance(targetId);
+      setGuidanceData(data);
+    } catch (err) {
+      console.error("Failed to retrieve guidance on demand:", err);
+    } finally {
+      setGuidanceLoading(false);
+    }
+  }, [isGuidanceOpen, guidanceData, targetId]);
+
+
 
   // Subscribe to Real-Time SSE Events for target ticket
   useEffect(() => {
@@ -445,6 +473,23 @@ export function ResolutionWorkspacePage() {
             <span className="material-symbols-outlined text-sm">open_in_new</span>
           </a>
 
+          {/* On-Demand Solution Guide Header Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleGuidance}
+            className={`h-9 px-3.5 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+              isGuidanceOpen
+                ? 'bg-primary text-on-primary border-primary shadow-xs'
+                : 'bg-surface-container hover:bg-surface-container-high text-on-surface border-outline-variant/30'
+            }`}
+            title={isGuidanceOpen ? "Hide Solution Guide" : "Retrieve and display Solution Guide on demand"}
+          >
+            <span className="material-symbols-outlined text-sm">
+              {isGuidanceOpen ? 'visibility_off' : 'menu_book'}
+            </span>
+            <span>{isGuidanceOpen ? 'Hide Solution Guide' : 'Show Solution Guide'}</span>
+          </button>
+
           <button
             onClick={handleResetTicket}
             disabled={isResetting || isExecuting}
@@ -625,8 +670,38 @@ export function ResolutionWorkspacePage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-6">
-          {/* Knowledge-Backed Resolution Guidance Card */}
-          <ResolutionGuidanceCard guidance={guidanceData} loading={guidanceLoading} />
+          {/* On-Demand Solution Guide Section */}
+          {isGuidanceOpen ? (
+            <ResolutionGuidanceCard 
+              guidance={guidanceData} 
+              ticket={ticket} 
+              loading={guidanceLoading} 
+              onClose={() => setIsGuidanceOpen(false)}
+            />
+          ) : (
+            <div className="bg-surface-container-lowest p-4 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-lg">menu_book</span>
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-on-surface">Solution Guide &amp; Knowledge Manual</h3>
+                  <p className="text-[11px] text-on-surface-variant font-normal">Retrieve standard operating procedures and verified playbook recommendations on demand.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleGuidance}
+                disabled={guidanceLoading}
+                className="h-8 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-bold shadow-xs hover:bg-primary/90 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <span className="material-symbols-outlined text-sm">
+                  {guidanceLoading ? "sync" : "auto_stories"}
+                </span>
+                <span>{guidanceLoading ? "Retrieving Knowledge..." : "Show Solution Guide"}</span>
+              </button>
+            </div>
+          )}
 
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
