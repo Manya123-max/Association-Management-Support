@@ -415,19 +415,12 @@ class SalesforceService:
         # Mock Mode
         if not settings.is_mock_allowed:
             raise RuntimeError("Salesforce API connection unavailable and mock mode disabled. Case creation failed closed.")
-        mock_id = f"500XX000000{abs(hash(str(subject))) % 100000:05d}AAA"
+        mock_id = f"500XX000000{abs(hash(str(subj_str))) % 100000:05d}AAA"
         return {
             "success": True,
             "salesforce_id": mock_id,
             "url": f"{self.base_lightning_url}/lightning/r/Case/{mock_id}/view",
-            "payload": {
-                "Subject": subj_str,
-                "Description": description,
-                "Priority": payload.get("Priority", "Medium"),
-                "Origin": "Jira AI Agent",
-                "Status": "New",
-                "SuppliedEmail": email or "customer@forcecloud.com"
-            },
+            "payload": payload,
             "mock": True,
             "note": "Mock Mode: SF_CLIENT_ID & SF_CLIENT_SECRET not yet connected to a live Salesforce org."
         }
