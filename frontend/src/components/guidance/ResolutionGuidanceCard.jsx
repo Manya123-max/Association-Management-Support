@@ -1,24 +1,74 @@
-import React, { useState, useMemo } from 'react';
-import { normaliseGuidance } from '../../utils/guidanceUtils';
+import React, { useState, useEffect, useMemo } from 'react';
+import { normaliseManualGuide } from '../../utils/guidanceUtils';
 
-export function ResolutionGuidanceCard({ guidance, ticket, loading, onClose }) {
-  const [showEngineers, setShowEngineers] = useState(false);
+export function ResolutionGuidanceCard({
+  guidance,
+  ticket,
+  loading,
+  onClose,
+  onExecuteAgent,
+  isExecuting = false
+}) {
+  const [completedSteps, setCompletedSteps] = useState({});
   const [showSimilarModal, setShowSimilarModal] = useState(false);
   const [feedbackGiven, setFeedbackGiven] = useState(null); // 'yes' | 'no' | null
 
+  // Normalise API response into Human Manual format
   const data = useMemo(() => {
-    return normaliseGuidance(guidance, ticket);
+    return normaliseManualGuide(guidance, ticket);
   }, [guidance, ticket]);
+
+  const ticketKey = ticket?.id || ticket?.key || 'default';
+
+  // Load completed step state from localStorage per ticket
+  useEffect(() => {
+    if (!ticketKey) return;
+    try {
+      const saved = localStorage.getItem(`cms_manual_steps_${ticketKey}`);
+      if (saved) {
+        setCompletedSteps(JSON.parse(saved));
+      } else {
+        setCompletedSteps({});
+      }
+    } catch (e) {
+      console.warn("Failed to read manual steps from localStorage:", e);
+      setCompletedSteps({});
+    }
+  }, [ticketKey]);
+
+  // Toggle step checkbox and persist
+  const toggleStep = (stepId) => {
+    setCompletedSteps(prev => {
+      const next = { ...prev, [stepId]: !prev[stepId] };
+      try {
+        localStorage.setItem(`cms_manual_steps_${ticketKey}`, JSON.stringify(next));
+      } catch (e) {
+        console.warn("Failed to write manual steps to localStorage:", e);
+      }
+      return next;
+    });
+  };
 
   if (loading) {
     return (
-      <div className="bg-white p-6 rounded-2xl border border-gray-200/90 shadow-xs animate-pulse space-y-4">
-        <div className="h-6 w-48 bg-gray-200 rounded"></div>
-        <div className="h-4 w-72 bg-gray-100 rounded"></div>
-        <div className="h-16 bg-amber-50 rounded-lg"></div>
-        <div className="space-y-2 pt-2">
-          <div className="h-4 w-32 bg-gray-200 rounded"></div>
-          <div className="h-12 bg-gray-100 rounded-lg"></div>
+      <div className="bg-white p-6 sm:p-7 rounded-2xl border border-gray-200/90 shadow-xs animate-pulse space-y-5">
+        <div className="h-6 w-44 bg-gray-200 rounded"></div>
+        <div className="h-4 w-80 bg-gray-100 rounded"></div>
+        <div className="h-16 bg-amber-50/80 rounded-lg"></div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
+          <div className="space-y-2">
+            <div className="h-3 w-20 bg-gray-200 rounded"></div>
+            <div className="h-10 bg-gray-100 rounded"></div>
+          </div>
+          <div className="space-y-2">
+            <div className="h-3 w-20 bg-gray-200 rounded"></div>
+            <div className="h-10 bg-gray-100 rounded"></div>
+          </div>
+        </div>
+        <div className="space-y-3 pt-2">
+          <div className="h-4 w-28 bg-gray-200 rounded"></div>
+          <div className="h-14 bg-gray-100 rounded-lg"></div>
+          <div className="h-14 bg-gray-100 rounded-lg"></div>
         </div>
       </div>
     );
@@ -28,11 +78,11 @@ export function ResolutionGuidanceCard({ guidance, ticket, loading, onClose }) {
 
   return (
     <div className="bg-white rounded-2xl border border-gray-200/90 shadow-xs p-6 sm:p-7 space-y-6 text-gray-900 transition-all">
-      {/* 1. Header & Subtitle */}
+      {/* 1. Title & Provenance Subtitle */}
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-gray-900 tracking-tight">
-            Solution Guide
+            {data.title}
           </h2>
           <p className="text-xs text-gray-500 font-normal leading-relaxed mt-1">
             {data.subtitle}
@@ -42,7 +92,7 @@ export function ResolutionGuidanceCard({ guidance, ticket, loading, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="text-xs text-gray-400 hover:text-gray-700 font-semibold cursor-pointer shrink-0 pt-1 flex items-center gap-1"
+            className="text-xs text-gray-400 hover:text-gray-700 font-semibold cursor-pointer shrink-0 pt-1 flex items-center gap-1 transition-colors"
             title="Hide Solution Guide"
           >
             <span>Hide</span>
@@ -56,228 +106,249 @@ export function ResolutionGuidanceCard({ guidance, ticket, loading, onClose }) {
         {data.calloutNote}
       </div>
 
-      {/* 3. What will happen */}
-      {data.steps.length > 0 && (
-        <div className="space-y-3">
-          <h3 className="text-sm font-bold text-gray-900">
-            What will happen
-          </h3>
-          <div className="space-y-3">
-            {data.steps.map((step, idx) => (
-              <div key={idx} className="flex items-start gap-3">
-                <span className="h-6 w-6 rounded-full bg-blue-100 text-blue-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5 select-none">
-                  {idx + 1}
-                </span>
-                <div className="min-w-0">
-                  <h4 className="text-sm font-bold text-gray-900 leading-snug">
-                    {step.title}
-                  </h4>
-                  {step.description && (
-                    <p className="text-xs text-gray-600 mt-0.5 leading-relaxed">
-                      {step.description}
-                    </p>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* 4. What you need to know (3 Columns) */}
+      {/* 3. Before you start (2 Columns: You need / Have ready) */}
       <div className="space-y-3">
         <h3 className="text-sm font-bold text-gray-900">
-          What you need to know
+          Before you start
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-1 pb-4 border-b border-gray-100">
-          {/* Who approves */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-1 pb-4 border-b border-gray-100">
+          {/* Column 1: You need */}
           <div>
-            <span className="text-xs text-gray-400 font-normal block">
-              Who approves
+            <span className="text-xs text-gray-400 font-normal block mb-1">
+              You need
             </span>
-            <span className="text-sm font-bold text-gray-900 mt-1 block">
-              {data.approver.value}
-            </span>
-            <span className="text-xs text-gray-500 mt-0.5 block leading-normal">
-              {data.approver.sub}
-            </span>
+            <p className="text-xs md:text-sm text-gray-800 leading-relaxed font-normal">
+              {data.beforeYouStart.accessNeeded}. If you do not have it, ask {data.beforeYouStart.askIfMissing}.
+            </p>
           </div>
 
-          {/* How long the agent needs */}
+          {/* Column 2: Have ready */}
           <div>
-            <span className="text-xs text-gray-400 font-normal block">
-              How long the agent needs
+            <span className="text-xs text-gray-400 font-normal block mb-1">
+              Have ready
             </span>
-            <span className="text-sm font-bold text-gray-900 mt-1 block">
-              {data.agentTime.value}
-            </span>
-            <span className="text-xs text-gray-500 mt-0.5 block leading-normal">
-              {data.agentTime.sub}
-            </span>
-          </div>
-
-          {/* How long it usually takes by hand */}
-          <div>
-            <span className="text-xs text-gray-400 font-normal block">
-              How long it usually takes by hand
-            </span>
-            <span className="text-sm font-bold text-gray-900 mt-1 block">
-              {data.humanTime.value}
-            </span>
-            <span className="text-xs text-gray-500 mt-0.5 block leading-relaxed">
-              {data.humanTime.sub}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. What the agent will use */}
-      {data.systems.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="text-sm font-bold text-gray-900">
-            What the agent will use
-          </h3>
-          <div className="space-y-1.5 text-xs text-gray-700">
-            {data.systems.map((sys, idx) => (
-              <p key={idx} className="leading-relaxed">
-                <strong className="text-gray-900 font-bold">{sys.system}:</strong>{' '}
-                <span>{sys.description}</span>{' '}
-                <span
-                  className={
-                    sys.actionType === 'safe'
-                      ? 'text-emerald-700 font-semibold'
-                      : 'text-amber-700 font-semibold'
-                  }
-                >
-                  {sys.actionText}
-                </span>
-              </p>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* 6. Footer: Similar tickets link, Feedback & For Engineers */}
-      <div className="pt-2 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-          {/* Similar Tickets Link */}
-          {data.similarTickets && data.similarTickets.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setShowSimilarModal(prev => !prev)}
-              className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-            >
-              {showSimilarModal ? 'Hide similar tickets' : `See the ${data.similarTickets.length} similar tickets`}
-            </button>
-          ) : (
-            <span className="text-xs text-gray-400">Standard guidance applied</span>
-          )}
-
-          {/* Was this helpful? */}
-          <div className="flex items-center gap-2 text-xs text-gray-500">
-            {feedbackGiven ? (
-              <span className="text-emerald-600 font-semibold flex items-center gap-1 animate-in fade-in">
-                <span className="material-symbols-outlined text-sm">check</span>
-                Thank you for your feedback!
-              </span>
+            {data.beforeYouStart.haveReady.length > 0 ? (
+              <div className="space-y-1">
+                {data.beforeYouStart.haveReady.map((item, idx) => (
+                  <p key={idx} className="text-xs md:text-sm text-gray-800 leading-relaxed">
+                    <span className="text-gray-600 font-normal">{item.label}: </span>
+                    <span className="font-bold text-gray-900">{item.value}</span>
+                  </p>
+                ))}
+              </div>
             ) : (
-              <>
-                <span>Was this helpful?</span>
-                <button
-                  type="button"
-                  onClick={() => setFeedbackGiven('yes')}
-                  className="px-2.5 py-0.5 rounded border border-gray-200 text-gray-700 hover:bg-gray-100 font-medium cursor-pointer"
-                >
-                  Yes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFeedbackGiven('no')}
-                  className="px-2.5 py-0.5 rounded border border-gray-200 text-gray-700 hover:bg-gray-100 font-medium cursor-pointer"
-                >
-                  No
-                </button>
-              </>
+              <p className="text-xs md:text-sm text-gray-800 leading-relaxed">
+                The details in this ticket and standard Salesforce access.
+              </p>
             )}
           </div>
         </div>
+      </div>
 
-        {/* Similar Tickets Expandable Drawer */}
-        {showSimilarModal && data.similarTickets.length > 0 && (
-          <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 space-y-2.5 animate-in fade-in duration-150">
-            <span className="text-xs font-bold text-gray-900 block">
-              Similar Past Tickets
-            </span>
-            <div className="space-y-2">
-              {data.similarTickets.map((sim, idx) => (
-                <div
-                  key={idx}
-                  className="p-3 rounded-lg bg-white border border-gray-200 text-xs space-y-1 shadow-2xs"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-blue-600">{sim.key}</span>
-                    {sim.turnaround_days != null && (
-                      <span className="text-[11px] text-gray-500 font-medium">
-                        Resolved in {sim.turnaround_days} days
-                      </span>
+      {/* 4. Steps (Numbered Checkboxes) */}
+      <div className="space-y-3">
+        <h3 className="text-sm font-bold text-gray-900">
+          Steps
+        </h3>
+
+        {data.noManual ? (
+          <div className="p-4 bg-gray-50 rounded-xl border border-gray-200/80 text-xs text-gray-600 leading-relaxed space-y-1">
+            <p className="font-semibold text-gray-800">
+              We do not have a verified step-by-step manual for this specific ticket yet.
+            </p>
+            <p>
+              Review the similar past tickets below or let the agent handle it automatically.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4 pt-1">
+            {data.steps.map((step) => {
+              const isChecked = Boolean(completedSteps[step.id]);
+              return (
+                <div key={step.id} className="flex items-start gap-3.5 group">
+                  <input
+                    type="checkbox"
+                    id={`manual-step-${step.id}`}
+                    checked={isChecked}
+                    onChange={() => toggleStep(step.id)}
+                    className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer mt-0.5 shrink-0"
+                  />
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={`manual-step-${step.id}`}
+                      className={`text-sm font-bold leading-snug cursor-pointer block ${
+                        isChecked ? 'line-through text-gray-400' : 'text-gray-900'
+                      }`}
+                    >
+                      {step.title}
+                    </label>
+                    <p className={`text-xs leading-relaxed ${isChecked ? 'text-gray-400' : 'text-gray-700'}`}>
+                      {step.instructions}
+                    </p>
+                    {step.link && step.link.url && (
+                      <div className="pt-0.5">
+                        <a
+                          href={step.link.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>{step.link.label || 'Open in Salesforce'}</span>
+                          <span>↗</span>
+                        </a>
+                      </div>
+                    )}
+                    {step.expectedResult && (
+                      <p className="text-xs text-emerald-700 font-medium leading-relaxed pt-0.5">
+                        {step.expectedResult}
+                      </p>
                     )}
                   </div>
-                  <p className="font-medium text-gray-900">{sim.summary}</p>
-                  {sim.resolution && (
-                    <p className="text-[11px] text-gray-500 font-mono bg-gray-50 p-1.5 rounded">
-                      RCA: {sim.resolution}
-                    </p>
-                  )}
                 </div>
-              ))}
-            </div>
+              );
+            })}
           </div>
         )}
+      </div>
 
-        {/* Collapsible: For Engineers */}
-        <div className="pt-1">
+      {/* 5. If something goes wrong */}
+      {data.ifSomethingGoesWrong.length > 0 && (
+        <div className="space-y-2.5 pt-2">
+          <h3 className="text-sm font-bold text-gray-900">
+            If something goes wrong
+          </h3>
+          <ul className="space-y-2 pl-4 list-disc text-xs text-gray-700 leading-relaxed">
+            {data.ifSomethingGoesWrong.map((item, idx) => (
+              <li key={idx}>
+                <span className="font-bold text-gray-900">{item.problem} </span>
+                <span>{item.whatToDo}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* 6. Would you rather not do it by hand? Box */}
+      <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h4 className="text-sm font-bold text-gray-900">
+            Would you rather not do it by hand?
+          </h4>
+          <p className="text-xs text-gray-600 mt-0.5 leading-relaxed">
+            The agent can do these steps for you. It takes about 20 seconds once an administrator approves.
+          </p>
+        </div>
+        {onExecuteAgent && (
           <button
             type="button"
-            onClick={() => setShowEngineers(prev => !prev)}
-            className="text-[11px] text-gray-400 hover:text-gray-700 flex items-center gap-1 cursor-pointer font-medium"
+            onClick={onExecuteAgent}
+            disabled={isExecuting}
+            className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0 cursor-pointer"
           >
-            <span>{showEngineers ? '▾' : '▸'}</span>
-            <span>For engineers: tool names, roles and the numbers behind these estimates</span>
+            {isExecuting ? 'Agent Running...' : 'Let the agent do it'}
           </button>
+        )}
+      </div>
 
-          {showEngineers && (
-            <div className="mt-2.5 p-3.5 rounded-lg bg-gray-900 text-gray-100 font-mono text-[11px] space-y-2 animate-in fade-in duration-150">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
-                  <span className="text-gray-400 block text-[10px] uppercase">Playbook ID</span>
-                  <span className="text-blue-400 font-bold">{data.rawTechnical.playbookId} (v{data.rawTechnical.version})</span>
-                </div>
-                <div>
-                  <span className="text-gray-400 block text-[10px] uppercase">Governance Tier</span>
-                  <span className="text-amber-400 font-bold">{data.rawTechnical.governanceTier}</span>
-                </div>
-              </div>
+      {/* 7. Bottom Line: See similar tickets + Was this helpful */}
+      <div className="flex flex-wrap items-center justify-between gap-4 pt-2 text-xs border-t border-gray-100">
+        <div>
+          {data.evidence.similarCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowSimilarModal(true)}
+              className="text-blue-600 hover:text-blue-800 hover:underline font-medium cursor-pointer"
+            >
+              See the {data.evidence.similarCount} similar tickets
+            </button>
+          ) : (
+            <span className="text-gray-400">
+              No similar tickets recorded yet
+            </span>
+          )}
+        </div>
 
-              <div>
-                <span className="text-gray-400 block text-[10px] uppercase">Approver Roles (Raw)</span>
-                <span className="text-purple-300">{data.rawTechnical.approverRoles.join(', ')}</span>
-              </div>
-
-              <div>
-                <span className="text-gray-400 block text-[10px] uppercase">Tools Required (Raw)</span>
-                <span className="text-emerald-300">
-                  {data.rawTechnical.tools.length > 0 ? data.rawTechnical.tools.join(', ') : 'None'}
-                </span>
-              </div>
-
-              <div className="pt-1 border-t border-gray-800 text-gray-400 text-[10px]">
-                Historical Baseline: n={data.rawTechnical.sampleSize} | Median={data.rawTechnical.medianTurnaroundDays || 'N/A'}d | IQR={data.rawTechnical.iqr25 || 'N/A'}d – {data.rawTechnical.iqr75 || 'N/A'}d | Confidence={data.rawTechnical.confidence}
-              </div>
+        <div className="flex items-center gap-2 text-gray-500">
+          <span>Was this helpful?</span>
+          {feedbackGiven ? (
+            <span className="text-emerald-600 font-semibold">
+              Thank you for your feedback!
+            </span>
+          ) : (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFeedbackGiven('yes')}
+                className="px-2.5 py-1 rounded border border-gray-200 hover:bg-gray-50 text-gray-700 font-medium cursor-pointer transition-colors"
+              >
+                Yes
+              </button>
+              <button
+                type="button"
+                onClick={() => setFeedbackGiven('no')}
+                className="px-2.5 py-1 rounded border border-gray-200 hover:bg-gray-50 text-gray-700 font-medium cursor-pointer transition-colors"
+              >
+                No
+              </button>
             </div>
           )}
         </div>
       </div>
+
+      {/* Modal for Similar Past Tickets */}
+      {showSimilarModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[80vh] overflow-y-auto p-6 space-y-4 shadow-xl border border-gray-200">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h4 className="font-bold text-gray-900 text-sm">
+                Similar Past Tickets ({data.similarTickets.length})
+              </h4>
+              <button
+                onClick={() => setShowSimilarModal(false)}
+                className="text-gray-400 hover:text-gray-600 font-bold text-base cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="space-y-3">
+              {data.similarTickets.length > 0 ? (
+                data.similarTickets.map((t, idx) => (
+                  <div key={idx} className="p-3 bg-gray-50 rounded-lg border border-gray-100 text-xs space-y-1">
+                    <div className="flex items-center justify-between font-bold text-gray-900">
+                      <span>{t.ticket_id || `Historical Ticket ${idx + 1}`}</span>
+                      {t.turnaround_days && (
+                        <span className="text-gray-500 font-normal">
+                          Closed in ~{Math.round(t.turnaround_days)} days
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-gray-700 font-medium">{t.title}</p>
+                    {t.rca_text && (
+                      <p className="text-gray-500 italic">
+                        Resolution note: {t.rca_text}
+                      </p>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-gray-500">
+                  No historical ticket notes available for this project.
+                </p>
+              )}
+            </div>
+            <div className="pt-2 flex justify-end">
+              <button
+                onClick={() => setShowSimilarModal(false)}
+                className="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg text-xs font-semibold text-gray-800 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
+export default ResolutionGuidanceCard;

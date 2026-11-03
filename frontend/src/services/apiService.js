@@ -333,6 +333,12 @@ export const apiService = {
     return await api(`/tickets/${cleanKey}/guidance`).catch(() => null);
   },
 
+  async getManualGuide(issueKey) {
+    if (!issueKey) return null;
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/manual-guide`).catch(() => null);
+  },
+
   async getPlaybooks() {
     return await api('/tickets/playbooks').catch(() => ({ playbooks: [] }));
   },

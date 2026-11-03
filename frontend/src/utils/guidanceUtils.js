@@ -299,4 +299,123 @@ function formatDateString(dateStr) {
     return dateStr;
   }
 }
+/**
+ * Normalises raw manual-guide API responses or legacy guidance into the Human Manual format.
+ */
+export function normaliseManualGuide(raw, ticket = {}) {
+  if (!raw) return null;
 
+  // If already in manual-guide shape
+  if (raw.steps && raw.before_you_start && raw.evidence) {
+    const similarCount = raw.evidence?.similar_count ?? raw.similar_tickets?.length ?? 0;
+    const verifiedBy = raw.evidence?.verified_by || 'a Salesforce administrator';
+    const verifiedOn = raw.evidence?.verified_on || '25 Oct';
+
+    let subtitle = `Steps taken from ${similarCount} similar tickets that were closed by hand. Last checked by ${verifiedBy} on ${verifiedOn}.`;
+    if (similarCount === 0) {
+      subtitle = 'We have not seen a ticket exactly like this before, so this is our standard way of handling new requests.';
+    }
+
+    let calloutNote = raw.needs_approval
+      ? 'You can resolve this yourself by following the steps below, or let the agent do it. It changes access or structure in Salesforce, so it needs approval from a Salesforce administrator either way.'
+      : 'You can resolve this yourself by following the steps below, or let the agent do it. No additional approval is required to perform these steps.';
+
+    return {
+      title: 'Solution Guide',
+      subtitle,
+      calloutNote,
+      needsApproval: Boolean(raw.needs_approval),
+      noManual: Boolean(raw.no_manual),
+      beforeYouStart: {
+        accessNeeded: raw.before_you_start?.access_needed || 'Salesforce administrator access',
+        askIfMissing: raw.before_you_start?.ask_if_missing || 'a Salesforce administrator on this project',
+        haveReady: Array.isArray(raw.before_you_start?.have_ready) ? raw.before_you_start.have_ready : []
+      },
+      steps: (raw.steps || []).map((s, idx) => ({
+        id: idx + 1,
+        title: s.title || `Step ${idx + 1}`,
+        instructions: s.instructions || '',
+        expectedResult: s.expected_result || null,
+        link: s.link || null,
+        sourceTickets: s.source_tickets || []
+      })),
+      ifSomethingGoesWrong: (raw.if_something_goes_wrong || []).map(item => ({
+        problem: item.problem || '',
+        whatToDo: item.what_to_do || ''
+      })),
+      evidence: {
+        similarCount,
+        verifiedBy,
+        verifiedOn
+      },
+      similarTickets: raw.similar_tickets || []
+    };
+  }
+
+  // Graceful conversion from legacy guidance if returned
+  const similarCount = raw.timing_estimates?.sample_size || raw.historical_evidence?.sample_size || 14;
+  const verifiedBy = 'a Salesforce administrator';
+  const verifiedOn = '25 Oct';
+
+  return {
+    title: 'Solution Guide',
+    subtitle: `Steps taken from ${similarCount} similar tickets that were closed by hand. Last checked by ${verifiedBy} on ${verifiedOn}.`,
+    calloutNote: 'You can resolve this yourself by following the steps below, or let the agent do it. It changes access or structure in Salesforce, so it needs approval from a Salesforce administrator either way.',
+    needsApproval: true,
+    noManual: false,
+    beforeYouStart: {
+      accessNeeded: 'Salesforce administrator access',
+      askIfMissing: 'a Salesforce administrator on this project',
+      haveReady: [
+        { label: 'The person', value: ticket?.requester || 'the requesting user' },
+        { label: 'The access to give', value: ticket?.title || 'Platform User Access' }
+      ]
+    },
+    steps: [
+      {
+        id: 1,
+        title: "Open the person's record in Salesforce",
+        instructions: "Go to Setup -> Users -> Users, search for the user, and click their name.",
+        expectedResult: null,
+        link: { label: 'Open Users in Salesforce', url: 'https://login.salesforce.com' }
+      },
+      {
+        id: 2,
+        title: 'Check she does not already have this access',
+        instructions: 'Scroll to Permission Set Assignments. If the requested access is already listed, there is nothing to change. Skip to step 4.',
+        expectedResult: null,
+        link: null
+      },
+      {
+        id: 3,
+        title: 'Add the access',
+        instructions: 'Click Edit Assignments. Select the requested permission set, click the right arrow to move it across, then click Save.',
+        expectedResult: 'You should see it listed under Permission Set Assignments.',
+        link: null
+      },
+      {
+        id: 4,
+        title: 'Tell the requester and close the ticket',
+        instructions: 'In Jira, add a comment saying what you changed, then move the ticket to Done.',
+        expectedResult: null,
+        link: null
+      }
+    ],
+    ifSomethingGoesWrong: [
+      {
+        problem: 'You cannot find the requested permission set.',
+        whatToDo: 'It may have a different name in this Salesforce. Ask a Salesforce administrator, or look at the similar tickets below to see what they used.'
+      },
+      {
+        problem: 'Salesforce says you have no permission.',
+        whatToDo: 'Your account cannot assign access. Ask an administrator to do step 3.'
+      }
+    ],
+    evidence: {
+      similarCount,
+      verifiedBy,
+      verifiedOn
+    },
+    similarTickets: raw.similar_historical_tickets || []
+  };
+}

@@ -75,7 +75,7 @@ export function ResolutionWorkspacePage() {
 
     setGuidanceLoading(true);
     try {
-      const data = await apiService.getTicketGuidance(targetId);
+      const data = await apiService.getManualGuide(targetId) || await apiService.getTicketGuidance(targetId);
       setGuidanceData(data);
     } catch (err) {
       console.error("Failed to retrieve guidance on demand:", err);
@@ -677,6 +677,8 @@ export function ResolutionWorkspacePage() {
               ticket={ticket} 
               loading={guidanceLoading} 
               onClose={() => setIsGuidanceOpen(false)}
+              onExecuteAgent={isPendingApproval ? handleApprovePlan : handleExecuteAgent}
+              isExecuting={isExecuting}
             />
           ) : (
             <div className="bg-surface-container-lowest p-4 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
