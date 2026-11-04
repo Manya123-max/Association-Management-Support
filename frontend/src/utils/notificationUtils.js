@@ -393,3 +393,99 @@ export function plainNotification(n) {
   };
 }
 
+
+
+/**
+ * Dynamic formatter for Resolution Workspace blocker & approval pause alert banner.
+ * Matches design in sol_guide / plain notification specifications.
+ * Works dynamically for ANY ticket (deactivations, permission sets, production writes, deletions, errors).
+ */
+export function formatBlockerBanner(rawErrorOrReason, ticket, planData) {
+  const rawStr = String(rawErrorOrReason || planData?.policy_reason || planData?.plan_summary || '').trim();
+  const lower = rawStr.toLowerCase();
+
+  // Extract ticket ID
+  const tId = extractTicketId(ticket) || ticket?.key || planData?.ticket_key || planData?.issue_key || (rawStr.match(/\b([A-Z]{2,10}-\d+)\b/)?.[1]) || 'This ticket';
+
+  // Determine if this is an approval pause vs general failure
+  const isApproval = 
+    planData?.requires_approval === true ||
+    planData?.status === 'PENDING_APPROVAL' ||
+    ticket?.status === 'Pending Approval' ||
+    lower.includes('require_approval') ||
+    lower.includes('destructive_operation') ||
+    lower.includes('sfdc-del-pol-301') ||
+    lower.includes('sfdc-sec-pol-202') ||
+    lower.includes('production_write') ||
+    lower.includes('human approval') ||
+    lower.includes('explicit tier') ||
+    lower.includes('requires explicit') ||
+    lower.includes('policy require_approval');
+
+  if (isApproval) {
+    const headline = "The agent has paused and is waiting for approval";
+    const badge = "Needs approval";
+
+    // 1. Determine action text
+    let actionText = "make changes in Salesforce";
+    const planFamily = (planData?.family || '').toLowerCase();
+    const opsStr = JSON.stringify(planData?.operations || []).toLowerCase();
+    const sumStr = (ticket?.summary || ticket?.fields?.summary || '').toLowerCase();
+
+    if (lower.includes('deactivat') || planFamily.includes('deactivat') || opsStr.includes('deactivat') || sumStr.includes('deactivat')) {
+      actionText = "deactivate a user in Salesforce";
+    } else if (lower.includes('permission') || planFamily.includes('permission') || opsStr.includes('permission') || sumStr.includes('permission') || lower.includes('clm') || lower.includes('docusign')) {
+      actionText = "change permission sets in Salesforce";
+    } else if (lower.includes('delete') || lower.includes('drop') || lower.includes('truncate') || opsStr.includes('delete')) {
+      actionText = "delete records in Salesforce";
+    } else if (lower.includes('provision') || planFamily.includes('provision') || opsStr.includes('provision') || sumStr.includes('provision') || sumStr.includes('new user')) {
+      actionText = "create a new user in Salesforce";
+    } else if (lower.includes('profile') || opsStr.includes('profile')) {
+      actionText = "update user profile permissions in Salesforce";
+    } else if (lower.includes('production') || planData?.env === 'prod' || planData?.env === 'production') {
+      actionText = "make changes directly in Production";
+    }
+
+    // 2. Determine policy text
+    let policyText = "Company policy requires an approver to review this change first.";
+    const policyMatch = rawStr.match(/\b([A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+-[0-9]+)\b/) || rawStr.match(/\b([A-Z0-9]+-[A-Z0-9]+-[0-9]+)\b/);
+    const policyCode = planData?.policy_code || (policyMatch ? policyMatch[1] : null);
+
+    if (policyCode === 'SFDC-DEL-POL-301' || lower.includes('sfdc-del-pol-301') || lower.includes('destructive') || actionText.includes('deactivate')) {
+      policyText = "Company policy SFDC-DEL-POL-301 says destructive changes like this need a senior approver to approve them first.";
+    } else if (policyCode === 'SFDC-SEC-POL-202' || lower.includes('sfdc-sec-pol-202') || lower.includes('clm') || lower.includes('docusign')) {
+      policyText = "Company policy SFDC-SEC-POL-202 says restricted access changes like this need an approver to approve them first.";
+    } else if (policyCode) {
+      policyText = `Company policy ${policyCode} says changes like this need an approver to approve them first.`;
+    } else if (lower.includes('production') || planData?.env === 'prod' || planData?.env === 'production') {
+      policyText = "Company governance policy says changes in Production need an approver to approve them first.";
+    }
+
+    const body = `${tId} was paused before anything changed. The agent wanted to ${actionText}. ${policyText} Nothing has been changed. To continue, ask an approver to approve it, or follow the Solution Guide below to do it by hand.`;
+
+    return {
+      isApproval: true,
+      headline,
+      badge,
+      body,
+      rawMessage: rawStr || null
+    };
+  }
+
+  // General error / execution stop
+  const headline = "The agent stopped and needs help";
+  const badge = "Needs help";
+  let translatedReason = translateErrorCodes(rawStr);
+  if (translatedReason) {
+    translatedReason = translatedReason.charAt(0).toLowerCase() + translatedReason.slice(1);
+  }
+  const body = `${tId} stopped before finishing because ${translatedReason || 'an unexpected issue occurred'}. Nothing was modified in Salesforce. To continue, check the Solution Guide below or ask an administrator to review the ticket.`;
+
+  return {
+    isApproval: false,
+    headline,
+    badge,
+    body,
+    rawMessage: rawStr || null
+  };
+}
