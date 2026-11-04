@@ -1,0 +1,151 @@
+{
+  "last_harvest_time": 1790328486.2710261,
+  "total_documents": 9,
+  "documents": [
+    {
+      "id": "sf-rn-winter-26-flow",
+      "title": "Salesforce Winter '26 Release: Automated Flow Execution & Permission Sets",
+      "category": "release_notes",
+      "release": "Winter '26",
+      "tags": [
+        "flow",
+        "permissions",
+        "automation",
+        "winter-26",
+        "security"
+      ],
+      "url": "https://help.salesforce.com/s/articleView?id=release-notes.rn_automate_flow.htm",
+      "summary": "Winter '26 enforces strict user context for Record-Triggered Flows and migrates profile permissions to Permission Set Groups.",
+      "content": "\n### Salesforce Winter '26: Flow Execution Context & Security Enforcement\n- **Permission Set Exclusivity**: Salesforce is phasing out permissions on standard Profiles in favor of Permission Sets and Permission Set Groups. All custom integrations and agents modifying data should be granted access via Permission Sets.\n- **Record-Triggered Flow Context**: Flows now run in 'System Context with Sharing' by default unless configured otherwise. When inserting records through the API, ensure Field-Level Security (FLS) is explicitly granted to the integration user's permission set.\n- **Bulk Flow Transactions**: Flows handling batch uploads now throttle at 2,000 records per execution. Recommended approach for data loader scripts is to batch in chunks of 200 records to prevent row locking.\n- **API Version Support**: REST and Tooling API versions up to v63.0 introduced enhanced error descriptions with exact failing rule names for validation exceptions.\n"
+    },
+    {
+      "id": "sf-rn-summer-25-tooling",
+      "title": "Salesforce Summer '25 Release: Tooling API & Metadata Deployment Limits",
+      "category": "release_notes",
+      "release": "Summer '25",
+      "tags": [
+        "tooling-api",
+        "metadata",
+        "custom-field",
+        "custom-object",
+        "summer-25"
+      ],
+      "url": "https://developer.salesforce.com/docs/atlas.en-us.api_tooling.meta/api_tooling/intro_api_tooling.htm",
+      "summary": "Summer '25 Tooling API enhancements for instant CustomField creation and asynchronous CustomObject deployments.",
+      "content": "\n### Salesforce Summer '25: Tooling & Metadata API Standards\n- **Instant Custom Field Provisioning**: CustomField records created via `/services/data/v60.0/tooling/sobjects/CustomField` deploy synchronously with zero downtime. Field name must include the `__c` suffix.\n- **Automatic FLS Granting**: Newly provisioned custom fields are invisible by default to all profiles except System Administrator. Integration agents creating fields must assign `FieldPermissions` to relevant Permission Sets immediately after deployment.\n- **Custom Object Deployments**: Custom Objects must be deployed via Metadata API `mdapi.deploy` or Tooling API with `deploymentStatus = 'Deployed'`.\n- **Naming Conventions**: API names must be alphanumeric and cannot contain consecutive underscores or end with an underscore before `__c`.\n"
+    },
+    {
+      "id": "sf-err-cannot-insert-activate",
+      "title": "Error Resolution: CANNOT_INSERT_UPDATE_ACTIVATE_ENTITY",
+      "category": "error_resolutions",
+      "release": "General",
+      "tags": [
+        "error",
+        "apex",
+        "trigger",
+        "validation",
+        "troubleshooting"
+      ],
+      "url": "https://help.salesforce.com/s/articleView?id=000385202&type=1",
+      "summary": "Step-by-step resolution for Apex trigger and validation rule execution failures during record creation.",
+      "content": "\n### Troubleshooting `CANNOT_INSERT_UPDATE_ACTIVATE_ENTITY`\n- **Root Cause**: An Apex Trigger, Process Builder, or Record-Triggered Flow on the target SObject failed during execution (e.g. NullPointerException, SOQL 101 query limit, or custom validation condition).\n- **Remediation Steps**:\n  1. Inspect the ticket description or log snippet for the specific Trigger or Rule name mentioned after the colon.\n  2. Verify all required dependent fields are included in the payload (e.g., `SuppliedEmail` on Case, `Company` on Lead).\n  3. If due to SOQL limit 101 in bulk uploads, reduce batch size to 50 or 100 records in `data_loader_agent`.\n  4. Query the Debug Logs in Salesforce Setup \u2192 Debug Logs to see exact execution failure stack trace.\n  5. If custom validation rule is triggered, adjust payload values to satisfy criteria before retrying.\n"
+    },
+    {
+      "id": "sf-err-field-custom-validation",
+      "title": "Error Resolution: FIELD_CUSTOM_VALIDATION_EXCEPTION",
+      "category": "error_resolutions",
+      "release": "General",
+      "tags": [
+        "error",
+        "validation-rule",
+        "case",
+        "lead",
+        "troubleshooting"
+      ],
+      "url": "https://help.salesforce.com/s/articleView?id=000384830&type=1",
+      "summary": "Handling custom business validation rule failures on Case, Account, and Lead objects.",
+      "content": "\n### Troubleshooting `FIELD_CUSTOM_VALIDATION_EXCEPTION`\n- **Root Cause**: The payload violates a validation rule defined in Salesforce Object Manager (e.g., 'Closed Case must have Root Cause', 'Phone must be 10 digits', 'Doctor Visit requires specialty').\n- **Remediation Steps**:\n  1. Parse the exact validation message returned in the Salesforce error body.\n  2. Map missing required business fields dynamically from Jira ticket description.\n  3. For Healthcare Drug Product Demo Visits, ensure `Doctor_Name__c`, `Drug_Product__c`, and `Number_of_Visits__c` are populated with valid values.\n  4. Resubmit the payload with compliant fields.\n"
+    },
+    {
+      "id": "sf-err-storage-limit",
+      "title": "Error Resolution: STORAGE_LIMIT_EXCEEDED & Data Archival",
+      "category": "error_resolutions",
+      "release": "General",
+      "tags": [
+        "error",
+        "storage",
+        "limits",
+        "archival",
+        "troubleshooting"
+      ],
+      "url": "https://help.salesforce.com/s/articleView?id=000383637&type=1",
+      "summary": "Playbook for managing Salesforce data and file storage capacity limits.",
+      "content": "\n### Troubleshooting `STORAGE_LIMIT_EXCEEDED`\n- **Root Cause**: The Salesforce Org has reached 100% of its allotted Data Storage (records) or File Storage (attachments).\n- **Remediation Steps**:\n  1. Check Org Limits via `/services/data/v60.0/limits` (`DataStorageMB` and `FileStorageMB`).\n  2. For bulk data loads, pause ingestion and inform the admin to archive historical closed Cases (>1 year old) or purge recycle bin.\n  3. Advise customer to upgrade storage tier or enable Salesforce Big Objects / External Objects for cold data.\n  4. In Nexus Ops: route ticket to Tier 2 Human Approval before proceeding with large bulk batch imports.\n"
+    },
+    {
+      "id": "sf-err-row-lock",
+      "title": "Error Resolution: UNABLE_TO_LOCK_ROW & Concurrent Batch Processing",
+      "category": "error_resolutions",
+      "release": "General",
+      "tags": [
+        "error",
+        "concurrency",
+        "row-lock",
+        "bulk-insert",
+        "troubleshooting"
+      ],
+      "url": "https://developer.salesforce.com/docs/atlas.en-us.api_asynch.meta/api_asynch/asynch_api_planning_row_locks.htm",
+      "summary": "Avoiding row lock collisions when multiple agent threads or bulk jobs update parent Accounts/Cases simultaneously.",
+      "content": "\n### Troubleshooting `UNABLE_TO_LOCK_ROW`\n- **Root Cause**: Multiple concurrent processes are trying to update or insert child records linked to the same parent record (e.g., multiple Contacts under one Account, or multiple Cases sharing a parent).\n- **Remediation Steps**:\n  1. Sort records by Parent ID before initiating batch upserts.\n  2. Implement exponential backoff retry (1s, 2s, 4s) in `salesforce_service.bulk_insert_or_upsert`.\n  3. Turn on serial mode instead of parallel mode for Bulk API operations when updating shared lookup relationships.\n"
+    },
+    {
+      "id": "sf-err-insufficient-access",
+      "title": "Error Resolution: INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY",
+      "category": "error_resolutions",
+      "release": "General",
+      "tags": [
+        "error",
+        "security",
+        "fls",
+        "sharing-rules",
+        "permissions"
+      ],
+      "url": "https://help.salesforce.com/s/articleView?id=000385354&type=1",
+      "summary": "Fixing record-level sharing and Field-Level Security permission errors for integration users.",
+      "content": "\n### Troubleshooting `INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY`\n- **Root Cause**: The API user or 'Run As' execution user does not have Read/Write access to a referenced parent record (e.g. AccountId or Master-Detail parent) or record type.\n- **Remediation Steps**:\n  1. Verify the 'Run As' user configured in Salesforce Connected App (`Claude_Support_Agent`).\n  2. Check Sharing Rules on the parent object (Set Org-Wide Defaults to Public Read/Write or grant Permission Set).\n  3. Ensure the record type ID passed in the payload is active and assigned to the user's profile.\n"
+    },
+    {
+      "id": "sf-best-practice-bulk-upsert",
+      "title": "Best Practices: Salesforce Bulk Ingestion & External IDs",
+      "category": "best_practices",
+      "release": "General",
+      "tags": [
+        "data-loader",
+        "bulk",
+        "upsert",
+        "external-id",
+        "best-practices"
+      ],
+      "url": "https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/dome_upsert.htm",
+      "summary": "Idempotent record ingestion using External IDs to prevent duplicate Lead and Contact records.",
+      "content": "\n### Best Practices: Bulk Upsert Operations\n- **External ID Fields**: Always designate an External ID field (e.g., `Email`, `Customer_Id__c`, `Jira_Key__c`) on target objects to make batch operations idempotent.\n- **Upsert Syntax**: Use `sf.<Object>.upsert('External_Id__c/value', payload)` to seamlessly update existing records or create new ones without duplicate creation.\n- **Handling Inbound Leads**: Standardize Phone and Email formatting before inserting to comply with Salesforce Duplicate Rules.\n"
+    },
+    {
+      "id": "sf-guide-veeva-trackwise",
+      "title": "Life Sciences & Pharma: Veeva CRM / Quality & Healthcare Product Visits",
+      "category": "domain_guides",
+      "release": "Life Sciences",
+      "tags": [
+        "veeva",
+        "pharma",
+        "healthcare",
+        "demo-visit",
+        "trackwise",
+        "life-sciences"
+      ],
+      "url": "https://developer.veevasystems.com/docs/",
+      "summary": "Guidelines for Healthcare Drug Demo Visits, Physician scheduling, and Veeva/TrackWise compliance.",
+      "content": "\n### Healthcare & Life Sciences CRM Workflow\n- **Drug Product Demo Visits**: Field visits by medical science liaisons (MSLs) require logging Doctor Name, Clinic Location, Target Therapeutic/Drug Product, Planned Number of Visits, and Compliance Notes.\n- **Target SObject Mapping**: When Veeva CRM is integrated on Salesforce Service Cloud, demo visits map to either `Case` (with custom fields `Doctor_Name__c`, `Drug_Product__c`) or a dedicated custom object `Healthcare_Demo_Visit__c`.\n- **Audit Compliance**: All physician interactions must be immutably timestamped with reporter identification and sanitized of sensitive patient PII.\n"
+    }
+  ]
+}

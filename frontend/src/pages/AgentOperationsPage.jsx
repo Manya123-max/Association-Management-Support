@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiService } from '../services/apiService';
+import { AgentTicketAnimation } from '../components/AgentTicketAnimation';
 
 const LIFECYCLE_STEPS = [
   {
@@ -122,7 +123,9 @@ export function AgentOperationsPage() {
   const completedRuns = runData.completed || 0;
   const runningRuns = runData.running || 0;
   const latestRun = runData.runs && runData.runs.length > 0 
-    ? (selectedRunId ? runData.runs.find(r => r.run_id === selectedRunId) || runData.runs[0] : runData.runs[0])
+    ? (selectedRunId 
+        ? runData.runs.find(r => r.run_id === selectedRunId) || null 
+        : (runData.runs.find(r => r.status === 'running') || null))
     : null;
 
   const accuracy = totalRuns > 0 
@@ -313,104 +316,13 @@ export function AgentOperationsPage() {
         </div>
       </div>
 
-      {/* NEW SEQUENTIAL WORKFLOW TOPOLOGY: 8 OPERATIONAL LIFECYCLE STEPS */}
-      <div className="bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-outline-variant/15">
-          <div className="flex items-center gap-3">
-            <div className={`w-2.5 h-2.5 rounded-full ${runningRuns > 0 ? 'bg-blue-500 animate-ping' : 'bg-secondary animate-pulse'}`}></div>
-            <h2 className="text-lg font-bold text-on-surface">End-to-End Operational Lifecycle Pipeline</h2>
-            {latestRun && (
-              <span className="font-mono text-xs text-on-surface-variant uppercase px-2 py-0.5 rounded bg-surface-container border border-outline-variant/30">
-                DAG Run #{latestRun.run_id} ({latestRun.ticket_id})
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-4 text-xs font-semibold text-on-surface-variant">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500"></span> Completed Step
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span> In Progress
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-amber-500"></span> Warning Gate
-            </span>
-          </div>
-        </div>
-
-        {/* 8-Step Lifecycle Canvas */}
-        <div className="relative w-full bg-surface-container-low/60 rounded-xl p-6 overflow-x-auto border border-outline-variant/15">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 py-2">
-            {LIFECYCLE_STEPS.map((step) => {
-              const stepStatus = getStepStatus(step.idx);
-
-              let statusBadgeClass = "bg-emerald-500/20 text-emerald-400 border-emerald-500/30";
-              let statusText = "Completed";
-              let cardBorderClass = "border-emerald-500/40 bg-emerald-500/5";
-
-              if (stepStatus === 'executing') {
-                statusBadgeClass = "bg-blue-500/20 text-blue-400 border-blue-500/30 animate-pulse";
-                statusText = "Executing...";
-                cardBorderClass = "border-blue-500 ring-2 ring-blue-500/20 bg-blue-500/5";
-              } else if (stepStatus === 'warning_gate') {
-                statusBadgeClass = "bg-amber-500/20 text-amber-400 border-amber-500/30 animate-pulse";
-                statusText = "Warning Gate";
-                cardBorderClass = "border-amber-500 ring-2 ring-amber-500/20 bg-amber-500/5";
-              } else if (stepStatus === 'failed') {
-                statusBadgeClass = "bg-red-500/20 text-red-600 border-red-500/30 font-bold";
-                statusText = "Failed";
-                cardBorderClass = "border-red-500/50 bg-red-500/5 ring-1 ring-red-400/30";
-              } else if (stepStatus === 'pending') {
-                statusBadgeClass = "bg-surface-container-high text-on-surface-variant";
-                statusText = "Pending";
-                cardBorderClass = "border-outline-variant/20 bg-surface-container-lowest opacity-75";
-              }
-
-              return (
-                <div 
-                  key={step.idx}
-                  className={`p-4 rounded-xl shadow-xs flex flex-col justify-between border transition-all relative group ${cardBorderClass}`}
-                >
-                  <div className="flex items-center justify-between gap-2 pb-2">
-                    <span className="text-[10px] font-mono font-bold uppercase text-secondary tracking-wider">
-                      {step.badge}
-                    </span>
-                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${statusBadgeClass}`}>
-                      {statusText}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5 my-2">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-secondary text-lg">{step.icon}</span>
-                      <h4 className="text-xs font-bold text-on-surface leading-tight">
-                        {step.title}
-                      </h4>
-                    </div>
-                    <p className="text-[11px] text-on-surface-variant leading-relaxed">
-                      {step.idx === 1 && latestRun 
-                        ? `Captured ticket ${latestRun.ticket_id}: ${latestRun.summary.slice(0, 25)}...`
-                        : step.idx === 7 && latestRun?.salesforce_id
-                        ? `Verified Record ID: ${latestRun.salesforce_id}`
-                        : step.idx === 6 && latestRun?.tool_used
-                        ? `Executed Tool: ${latestRun.tool_used}`
-                        : step.desc
-                      }
-                    </p>
-                  </div>
-
-                  <div className="pt-2 border-t border-outline-variant/15 flex items-center justify-between text-[10px] text-on-surface-variant font-mono">
-                    <span>Step {step.idx} of 8</span>
-                    <span className="text-secondary font-semibold">
-                      {stepStatus === 'completed' ? '✓ Validated' : stepStatus === 'executing' ? '⚡ Active' : '⏱ Queued'}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
+      {/* ANIMATED AGENT WORKSPACE: TICKETS INTAKE ──► RESOLUTION ──► SUCCESS/ERROR DISCHARGE */}
+      <AgentTicketAnimation
+        latestRun={latestRun}
+        runningRuns={runningRuns}
+        onSelectRun={setSelectedRunId}
+        allRuns={runData.runs || []}
+      />
 
       {/* Live Agent Execution History Log Table */}
       <div className="bg-surface-container-lowest border border-outline-variant/20 rounded-xl shadow-xs overflow-hidden flex flex-col">

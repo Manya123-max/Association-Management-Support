@@ -9,6 +9,7 @@ logger.setLevel(logging.INFO)
 OP_TO_TOOL_MAP = {
     "provision_user": "ops_provision_user",
     "deactivate_user": "ops_deactivate_user",
+    "reactivate_user": "ops_reactivate_user",
     "assign_permission_set": "ops_assign_permission_set",
     "remove_permission_set": "ops_remove_permission_set",
     "assign_permission_set_license": "ops_assign_permission_set_license",

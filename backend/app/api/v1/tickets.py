@@ -412,3 +412,89 @@ async def reset_ticket_status(
         logger.warning(f"Could not broadcast reset event for {clean_key}: {e}")
 
     return {"status": "success", "issue_key": clean_key, "message": f"Ticket {clean_key} reset to In Progress"}
+
+
+@router.get("/playbooks", response_model=Dict[str, Any])
+async def list_operational_playbooks(
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Lists all active verified operational playbooks."""
+    from app.services.playbook_service import playbook_service
+    pbs = playbook_service.list_playbooks()
+    return {"status": "success", "total": len(pbs), "playbooks": pbs}
+
+
+@router.get("/playbooks/{playbook_id}", response_model=Dict[str, Any])
+async def get_operational_playbook(
+    playbook_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieves a single verified operational playbook definition."""
+    from app.services.playbook_service import playbook_service
+    pb = playbook_service.get_playbook(playbook_id)
+    if not pb:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Playbook {playbook_id} not found."
+        )
+    return {"status": "success", "playbook": pb.model_dump()}
+
+
+@router.get("/{issue_key}/guidance", response_model=Dict[str, Any])
+async def get_ticket_resolution_guidance(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Deterministically assembles multi-store Resolution Guidance:
+    Playbooks, Required Tools, Object Permissions, Approver Roles,
+    and Historical Turnaround Statistics.
+    """
+    clean_key = issue_key.upper().strip()
+    from app.services.guidance.resolution_guidance_service import resolution_guidance_service
+    
+    ticket_data = {}
+    async with AsyncSessionLocal() as session:
+        stmt = select(Ticket).where(Ticket.id == clean_key)
+        res = await session.execute(stmt)
+        ticket_obj = res.scalars().first()
+        if ticket_obj:
+            ticket_data = {
+                "summary": ticket_obj.summary,
+                "description": ticket_obj.description,
+                "task_category": ticket_obj.issue_type or "General Support",
+                "priority": ticket_obj.priority
+            }
+
+    guidance = await resolution_guidance_service.get_guidance(clean_key, ticket_data)
+    return guidance.model_dump()
+
+
+@router.get("/{issue_key}/manual-guide", response_model=Dict[str, Any])
+async def get_ticket_manual_guide(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    On-demand plain-language Solution Guide (Human Manual):
+    Step-by-step instructions for an engineer to resolve the ticket manually
+    without running the autonomous agent.
+    """
+    clean_key = issue_key.upper().strip()
+    from app.services.plain_guidance_service import plain_guidance_service
+
+    ticket_data = {}
+    async with AsyncSessionLocal() as session:
+        stmt = select(Ticket).where(Ticket.id == clean_key)
+        res = await session.execute(stmt)
+        ticket_obj = res.scalars().first()
+        if ticket_obj:
+            ticket_data = {
+                "summary": ticket_obj.summary,
+                "description": ticket_obj.description,
+                "task_category": ticket_obj.issue_type or "General Support",
+                "priority": ticket_obj.priority
+            }
+
+    manual_guide = await plain_guidance_service.get_manual_guide(clean_key, ticket_data)
+    return manual_guide

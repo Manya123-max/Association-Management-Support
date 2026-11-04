@@ -1,0 +1,46 @@
+playbook_id: PB-PERM-03-LICENSE
+name: "Permission Set License (PSL) Allocation"
+task_category: "Access Control & Security Profiles"
+trigger_matches:
+  - "permission set license"
+  - "assign psl"
+  - "crm analytics license"
+  - "service cloud license"
+  - "cpq license"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "IT Asset & License Management"
+reviewed_at: "2026-10-25"
+version: "1.1.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_query_user"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_assign_permission_set"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Assign Permission Sets"
+    - "Manage Users"
+  requester_needs: "Budget Owner License Authorization"
+target_objects:
+  - "PermissionSetLicense"
+  - "PermissionSetLicenseAssign"
+approver_roles:
+  - "license_manager"
+  - "salesforce_admin"
+standard_steps:
+  - "1. Query PermissionSetLicense object for active remaining quota in target org."
+  - "2. If remaining licenses <= 0, flag quota exhaustion and guide requester to license procurement."
+  - "3. If quota available, present allocation request with cost center tag in Approval Modal."
+  - "4. Insert PermissionSetLicenseAssign record in Salesforce upon human approval."
+  - "5. Record updated license count and confirm on Jira."
+

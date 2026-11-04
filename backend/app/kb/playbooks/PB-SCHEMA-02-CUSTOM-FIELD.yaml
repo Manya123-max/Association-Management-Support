@@ -1,0 +1,45 @@
+playbook_id: PB-SCHEMA-02-CUSTOM-FIELD
+name: "Tooling API Custom Field & Picklist Addition"
+task_category: "Schema & Architecture Mutation"
+trigger_matches:
+  - "create custom field"
+  - "add field"
+  - "new picklist"
+  - "add column"
+  - "modify schema"
+  - "create lookup relationship"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Enterprise Salesforce Architecture"
+reviewed_at: "2026-10-25"
+version: "1.2.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_get_schema"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_create_custom_field"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Modify Metadata Through Metadata API Functions"
+    - "Customize Application"
+  requester_needs: "Functional Workstream Lead Approval"
+target_objects:
+  - "CustomField"
+approver_roles:
+  - "salesforce_admin"
+standard_steps:
+  - "1. Query target SObject metadata schema via tooling API to verify field name uniqueness."
+  - "2. Validate field type specifications (Text, Number, Picklist, Lookup, Date)."
+  - "3. Enforce policy naming standards: custom field API name must terminate in __c."
+  - "4. Present field creation blueprint and profile visibility matrix in Approval Modal."
+  - "5. Create CustomField via Salesforce Tooling REST API and post confirmation to Jira."
+
