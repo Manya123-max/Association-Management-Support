@@ -1,0 +1,49 @@
+playbook_id: PB-DATA-01-ACCOUNT-UPDATE
+name: "SObject Record Field Modification"
+task_category: "Data Maintenance & Mass Operations"
+trigger_matches:
+  - "update account"
+  - "modify contact"
+  - "change phone"
+  - "update address"
+  - "update record"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Data Governance & Operations"
+reviewed_at: "2026-10-25"
+version: "1.2.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_get_schema"
+    mode: "read"
+    risk_tier: 1
+  - name: "soql_query"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_update_record"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Edit on target SObject (Account, Contact, Opportunity)"
+    - "Field-Level Security (FLS) on modified fields"
+  requester_needs: "Verified Account Ownership or Operations Request"
+target_objects:
+  - "Account"
+  - "Contact"
+approver_roles:
+  - "data_steward"
+  - "salesforce_admin"
+standard_steps:
+  - "1. Query target SObject record via SOQL to capture pre-update state (Before-Image)."
+  - "2. Validate field formats against Salesforce schema (phone regex, email domain, picklist values)."
+  - "3. Check for active Validation Rules and record lock conditions."
+  - "4. Present field-by-field Before vs After diff in Approval Modal."
+  - "5. Execute update via Salesforce REST API and record change audit on Jira."
+

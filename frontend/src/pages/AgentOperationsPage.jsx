@@ -222,7 +222,9 @@ export function AgentOperationsPage() {
   const completedRuns = runData.completed || 0;
   const runningRuns = runData.running || 0;
   const latestRun = runData.runs && runData.runs.length > 0 
-    ? (selectedRunId ? runData.runs.find(r => r.run_id === selectedRunId) || runData.runs[0] : runData.runs[0])
+    ? (selectedRunId 
+        ? runData.runs.find(r => r.run_id === selectedRunId) || null 
+        : (runData.runs.find(r => r.status === 'running') || null))
     : null;
 
   // Filtered Agent Registry

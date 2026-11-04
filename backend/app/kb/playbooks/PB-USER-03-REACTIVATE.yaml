@@ -1,0 +1,42 @@
+playbook_id: PB-USER-03-REACTIVATE
+name: "User Reactivation & Quota Verification"
+task_category: "User Provisioning & Offboarding"
+trigger_matches:
+  - "reactivate user"
+  - "unfreeze user"
+  - "enable user"
+  - "re-hire user"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Identity & Access Management Team"
+reviewed_at: "2026-10-25"
+version: "1.0.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_query_user"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_provision_user"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Manage Users"
+  requester_needs: "Line Manager Rehire Approval"
+target_objects:
+  - "User"
+approver_roles:
+  - "salesforce_admin"
+standard_steps:
+  - "1. Query inactive User record and check associated Profile."
+  - "2. Verify license availability in target Salesforce organization."
+  - "3. Confirm user profile and role alignment with requester manager."
+  - "4. Update IsActive=true and send password reset link upon approval."
+  - "5. Post completion log to Jira ticket."
+

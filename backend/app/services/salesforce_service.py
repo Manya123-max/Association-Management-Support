@@ -1526,6 +1526,25 @@ class SalesforceService:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. deactivate_user for '{username_or_email}' failed closed.")
         return {"success": True, "user_id": user_id, "action": "deactivated", "mock": True}
 
+    def reactivate_user(self, username_or_email: str, request_key: str = None) -> Dict[str, Any]:
+        """Reactivates a deactivated Salesforce user record (IsActive = True)."""
+        self._guard("ops_reactivate_user", {"username_or_email": username_or_email})
+        existing = self.query_user(username_or_email)
+        if not existing.get("found"):
+            return {"success": False, "error": f"User {username_or_email} not found for reactivation"}
+
+        user_id = existing["user"]["Id"]
+        if self.sf and self._connected:
+            try:
+                self._exec_sf(lambda: self.sf.User.update(user_id, {"IsActive": True}))
+                return {"success": True, "user_id": user_id, "action": "reactivated", "url": f"{self.base_lightning_url}/lightning/r/User/{user_id}/view"}
+            except Exception as e:
+                return {"success": False, "error": f"Reactivation failed: {str(e)}"}
+
+        if not settings.is_mock_allowed:
+            raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. reactivate_user for '{username_or_email}' failed closed.")
+        return {"success": True, "user_id": user_id, "action": "reactivated", "mock": True}
+
     def assign_permission_set(self, username_or_email: str, permission_set_name: str, request_key: str = None) -> Dict[str, Any]:
         """
         Assigns a PermissionSet to a User in Salesforce.

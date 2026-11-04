@@ -1,0 +1,45 @@
+playbook_id: PB-DATA-03-SOQL-QUERY
+name: "Read-Only SOQL & Aggregate Report Query"
+task_category: "Reporting & Data Extraction"
+trigger_matches:
+  - "soql query"
+  - "run query"
+  - "pull report"
+  - "extract records"
+  - "data export"
+  - "find records"
+risk_tier: 1
+default_execution_mode: "Autonomous"
+owner: "Business Intelligence & Reporting"
+reviewed_at: "2026-10-25"
+version: "1.2.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_get_schema"
+    mode: "read"
+    risk_tier: 1
+  - name: "soql_query"
+    mode: "read"
+    risk_tier: 1
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 1
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Read on queried SObjects"
+  requester_needs: "Standard Reporting Request"
+target_objects:
+  - "Account"
+  - "Contact"
+  - "Opportunity"
+  - "Case"
+approver_roles: []
+standard_steps:
+  - "1. Parse natural language request into optimized, sanitized SOQL SELECT query."
+  - "2. Verify query contains LIMIT guardrail (max 500 rows) and no restricted policy objects."
+  - "3. Execute read-only query against Salesforce REST API."
+  - "4. Format tabular summary and post results as formatted Markdown/ADF table on Jira."
+

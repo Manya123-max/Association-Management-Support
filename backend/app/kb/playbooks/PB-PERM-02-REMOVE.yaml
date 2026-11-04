@@ -1,0 +1,42 @@
+playbook_id: PB-PERM-02-REMOVE
+name: "Revoke Permission Set Assignment"
+task_category: "Access Control & Security Profiles"
+trigger_matches:
+  - "remove permission set"
+  - "revoke permission set"
+  - "remove access"
+  - "deprovision permission"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Salesforce Security & Governance"
+reviewed_at: "2026-10-25"
+version: "1.0.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_query_user"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_revoke_permission_set"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Assign Permission Sets"
+  requester_needs: "Security or Manager Request"
+target_objects:
+  - "PermissionSetAssignment"
+approver_roles:
+  - "salesforce_admin"
+standard_steps:
+  - "1. Query active PermissionSetAssignment records for target user."
+  - "2. Locate specific assignment ID matching target permission set."
+  - "3. Confirm revocation will not break user core object ownership or workflow dependencies."
+  - "4. Delete PermissionSetAssignment record in Salesforce upon approval."
+  - "5. Comment completion details to Jira ticket."
+
