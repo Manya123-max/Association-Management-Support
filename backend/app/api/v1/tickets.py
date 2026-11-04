@@ -64,7 +64,7 @@ async def list_tickets(
         for t in db_tickets:
             tickets_list.append({
                 "id": t.id,
-                "jiraUrl": f"https://forcecloudlabs-team.atlassian.net/browse/{t.id}",
+                "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{t.id}",
                 "title": t.summary,
                 "projectKey": t.jira_project_key,
                 "projectName": t.jira_project_key,

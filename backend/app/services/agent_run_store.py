@@ -700,6 +700,7 @@ class AgentRunStoreFacade:
     def get_all_runs(self, *args, **kwargs): return get_all_runs(*args, **kwargs)
     def get_run(self, *args, **kwargs): return get_run(*args, **kwargs)
     def get_run_by_ticket(self, *args, **kwargs): return get_run_by_ticket(*args, **kwargs)
+    def get_performance_statistics(self, *args, **kwargs): return get_performance_statistics(*args, **kwargs)
     def register_reconstructed_run(self, *args, **kwargs): return register_reconstructed_run(*args, **kwargs)
     def clear_run_for_ticket(self, *args, **kwargs): return clear_run_for_ticket(*args, **kwargs)
     def clear_all_runs(self, *args, **kwargs): return clear_all_runs(*args, **kwargs)

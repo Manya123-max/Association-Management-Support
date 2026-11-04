@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { SearchProvider } from './context/SearchContext';
 import { MainLayout } from './layouts/MainLayout';
 import { DashboardPage } from './pages/DashboardPage';
@@ -27,10 +27,16 @@ export function App() {
             <Route path="/tickets" element={<TicketsQueuePage />} />
             <Route path="/tickets/:ticketId" element={<ResolutionWorkspacePage />} />
             <Route path="/agent-operations" element={<AgentOperationsPage />} />
+            <Route path="/agent-control" element={<Navigate to="/agent-operations" replace />} />
+            <Route path="/agent-registry" element={<Navigate to="/agent-operations" replace />} />
+            <Route path="/execution-traces" element={<Navigate to="/history" replace />} />
+            <Route path="/performance-analytics" element={<Navigate to="/" replace />} />
             <Route path="/notifications" element={<NotificationCenterPage />} />
             <Route path="/raise-incident" element={<RaiseIncidentPage />} />
             <Route path="/history" element={<ResolutionHistoryPage />} />
             <Route path="/profile" element={<SpecialistProfilePage />} />
+            <Route path="/governance" element={<SpecialistProfilePage />} />
+            <Route path="/integrations" element={<Navigate to="/" replace />} />
           </Routes>
         </MainLayout>
       </Router>

@@ -240,9 +240,19 @@ class JiraService:
         """Search issues using JQL query across all projects with 30s TTL caching."""
         clean_jql = str(jql).strip() if jql else ""
         if not clean_jql:
-            jql = "project IS NOT NULL ORDER BY created DESC"
+            keys = [k.strip() for k in self.project_key.split(",") if k.strip()]
+            if keys:
+                p_in = ", ".join(f"'{k}'" for k in keys)
+                jql = f"project in ({p_in}) ORDER BY created DESC"
+            else:
+                jql = "created >= -365d ORDER BY created DESC"
         elif clean_jql.upper().startswith("ORDER BY"):
-            jql = f"project IS NOT NULL {clean_jql}"
+            keys = [k.strip() for k in self.project_key.split(",") if k.strip()]
+            if keys:
+                p_in = ", ".join(f"'{k}'" for k in keys)
+                jql = f"project in ({p_in}) {clean_jql}"
+            else:
+                jql = f"created >= -365d {clean_jql}"
 
 
         cache_key = f"{jql}_{max_results}"
@@ -326,8 +336,11 @@ class JiraService:
                 if not settings.is_mock_allowed:
                     raise RuntimeError(f"Jira search failed for query '{jql}': {e}. Mock fallback disabled.")
                 try:
-                    fallback_params = {"jql": "project IS NOT NULL ORDER BY created DESC", "maxResults": max_results, "fields": "*all"}
-                    fallback_res = await client.get(url, headers=self._get_headers(), params=fallback_params)
+                    keys = [k.strip() for k in self.project_key.split(",") if k.strip()]
+                    p_in = ", ".join(f"'{k}'" for k in keys)
+                    fallback_jql = f"project in ({p_in}) ORDER BY created DESC" if keys else "created >= -365d ORDER BY created DESC"
+                    fallback_payload = {"jql": fallback_jql, "maxResults": max_results, "fields": ["*all"]}
+                    fallback_res = await client.post(url, headers=self._get_headers(), json=fallback_payload)
                     fallback_res.raise_for_status()
                     issues = fallback_res.json().get("issues", [])
                     self._search_cache[cache_key] = {"timestamp": now, "data": issues}
