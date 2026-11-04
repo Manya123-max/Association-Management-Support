@@ -161,8 +161,8 @@ export function DashboardPage() {
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
               Operational Analytics
             </h1>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-50 text-purple-700 border border-purple-200/60">
-              <span className="w-1.5 h-1.5 rounded-full bg-purple-600 animate-pulse"></span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200/60">
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
               Live Telemetry
             </span>
           </div>
@@ -180,7 +180,7 @@ export function DashboardPage() {
                 onClick={() => handleFilterChange(f.id)}
                 className={`px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
                   timeRange === f.id
-                    ? 'bg-white text-purple-700 shadow-xs font-semibold'
+                    ? 'bg-white text-blue-700 shadow-xs font-semibold'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
                 }`}
                 type="button"
@@ -212,7 +212,7 @@ export function DashboardPage() {
         <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs hover:shadow-md transition-all flex flex-col justify-between group">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Total Tickets</span>
-            <div className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
               <Ticket className="w-4 h-4" />
             </div>
           </div>
@@ -324,24 +324,20 @@ export function DashboardPage() {
       <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-0.5">
-            <h2 className="text-base font-bold text-slate-900">Daily Ticket Volume & Resolution Rate Trend</h2>
+            <h2 className="text-base font-bold text-slate-900">Daily Ticket Volume Trend</h2>
             <p className="text-xs text-slate-500">
-              Combined daily ticket ingestion volume (bars) and autonomous resolution efficiency (line).
+              Daily ticket ingestion volume comparing current period and previous period.
             </p>
           </div>
 
           <div className="flex items-center gap-4 text-xs font-medium">
             <div className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-sm bg-purple-600 inline-block"></span>
+              <span className="w-3 h-3 rounded-sm bg-blue-600 inline-block"></span>
               <span className="text-slate-600">Current Volume</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-3 rounded-sm bg-slate-200 inline-block"></span>
               <span className="text-slate-500">Prev. Period</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-3 h-0.5 bg-indigo-500 inline-block"></span>
-              <span className="text-indigo-600 font-bold">Resolution Rate (%)</span>
             </div>
           </div>
         </div>
@@ -367,21 +363,21 @@ export function DashboardPage() {
                       {/* Previous Period Bar */}
                       <div
                         className="w-2 sm:w-3 bg-slate-100 group-hover:bg-slate-200 rounded-t-sm transition-all"
-                        style={{ height: `${Math.max(4, prevHeightPct)}%` }}
+                        style={{ height: d.prev_period_volume > 0 ? `${Math.max(6, prevHeightPct)}%` : '0%' }}
                       />
 
                       {/* Current Period Volume Bar */}
                       <div
                         className={`w-2.5 sm:w-4 rounded-t transition-all ${
-                          isHovered ? 'bg-purple-700' : 'bg-purple-600/90'
+                          isHovered ? 'bg-blue-700' : 'bg-blue-600/90'
                         }`}
-                        style={{ height: `${Math.max(6, volHeightPct)}%` }}
+                        style={{ height: d.volume > 0 ? `${Math.max(6, volHeightPct)}%` : '0%' }}
                       />
 
                       {/* Interactive Tooltip */}
                       {isHovered && (
                         <div className="absolute -top-20 z-30 bg-slate-900 text-white text-[11px] p-2.5 rounded-xl shadow-xl min-w-36 pointer-events-none transform -translate-x-1/2 left-1/2 animate-in fade-in zoom-in-95">
-                          <p className="font-bold border-b border-slate-800 pb-1 mb-1 text-purple-300">{d.date}</p>
+                          <p className="font-bold border-b border-slate-800 pb-1 mb-1 text-blue-300">{d.date}</p>
                           <div className="space-y-0.5 text-[10px]">
                             <p className="flex justify-between"><span>Volume:</span> <strong>{d.volume} tix</strong></p>
                             <p className="flex justify-between"><span>Resolved:</span> <strong>{d.resolved} tix</strong></p>
@@ -393,23 +389,6 @@ export function DashboardPage() {
                     </div>
                   );
                 })}
-
-                {/* SVG Overlay for Resolution Rate Line */}
-                <svg className="absolute inset-0 w-full h-full pointer-events-none" preserveAspectRatio="none">
-                  {trendData.length > 1 && (
-                    <polyline
-                      fill="none"
-                      stroke="#6366f1"
-                      strokeWidth="2.5"
-                      strokeDasharray="4 2"
-                      points={trendData.map((d, i) => {
-                        const x = ((i + 0.5) / trendData.length) * 100;
-                        const y = 85 - (Math.min(100, d.resolution_rate || 0) * 0.7);
-                        return `${x}%,${y}%`;
-                      }).join(' ')}
-                    />
-                  )}
-                </svg>
               </div>
 
               {/* X-Axis Labels */}
@@ -438,7 +417,7 @@ export function DashboardPage() {
               <h2 className="text-base font-bold text-slate-900">Ticket Distribution by Tier</h2>
               <p className="text-xs text-slate-500">Multi-tier autonomous reasoning routing</p>
             </div>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-purple-50 text-purple-700 border border-purple-200/60">
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60">
               L1 / L2 / L3
             </span>
           </div>
@@ -455,7 +434,7 @@ export function DashboardPage() {
                 />
                 {/* L1 Ring */}
                 <path
-                  className="text-purple-600 stroke-current transition-all duration-700"
+                  className="text-blue-600 stroke-current transition-all duration-700"
                   d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                   fill="none"
                   strokeDasharray={`${tierDistribution[0]?.percentage || 100}, 100`}
@@ -466,7 +445,7 @@ export function DashboardPage() {
                 <span className="text-xl font-bold font-mono text-slate-900">
                   {tierDistribution[0]?.percentage || 100}%
                 </span>
-                <span className="text-[10px] font-bold text-purple-600 uppercase tracking-wider">
+                <span className="text-[10px] font-bold text-blue-600 uppercase tracking-wider">
                   Tier 1
                 </span>
               </div>
@@ -492,7 +471,7 @@ export function DashboardPage() {
             <span>Tier 1: 100% Zero-Touch Automation</span>
             <button
               onClick={() => navigate('/tickets')}
-              className="text-purple-600 font-semibold hover:underline flex items-center gap-0.5"
+              className="text-blue-600 font-semibold hover:underline flex items-center gap-0.5"
             >
               <span>Explore Queue</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -533,7 +512,7 @@ export function DashboardPage() {
                       backgroundColor: s.color
                     }}
                   />
-                  <span className="text-xs font-bold text-slate-700 mt-2 group-hover:text-purple-700 transition-colors">
+                  <span className="text-xs font-bold text-slate-700 mt-2 group-hover:text-blue-700 transition-colors">
                     {s.severity}
                   </span>
                   <span className="text-[10px] text-slate-400 font-mono">
@@ -548,7 +527,7 @@ export function DashboardPage() {
             <span>Critical & High SLAs prioritize autonomous L2 gating</span>
             <button
               onClick={() => navigate('/tickets')}
-              className="text-purple-600 font-bold hover:underline inline-flex items-center gap-1"
+              className="text-blue-600 font-bold hover:underline inline-flex items-center gap-1"
             >
               <span>View All Severity Queues</span>
               <ExternalLink className="w-3 h-3" />
@@ -566,7 +545,7 @@ export function DashboardPage() {
               <h2 className="text-base font-bold text-slate-900">Agent Performance</h2>
               <p className="text-xs text-slate-500">Success rate and execution volume by specialist agent</p>
             </div>
-            <span className="text-xs font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-lg border border-purple-200/50">
+            <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-200/50">
               5 Specialists
             </span>
           </div>
@@ -579,12 +558,12 @@ export function DashboardPage() {
                   <span className="font-semibold text-slate-800">{agent.agent_name}</span>
                   <div className="flex items-center gap-2 font-mono">
                     <span className="text-slate-400 text-[11px]">{agent.execution_count} runs</span>
-                    <span className="font-bold text-purple-700">{agent.success_rate_pct}%</span>
+                    <span className="font-bold text-blue-700">{agent.success_rate_pct}%</span>
                   </div>
                 </div>
                 <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-purple-500 to-indigo-600 transition-all duration-500"
+                    className="h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-600 transition-all duration-500"
                     style={{ width: `${Math.max(5, agent.success_rate_pct)}%` }}
                   />
                 </div>
@@ -596,7 +575,7 @@ export function DashboardPage() {
             <span>Deterministic verification readbacks enabled</span>
             <button
               onClick={() => navigate('/agent-operations')}
-              className="text-purple-600 font-semibold hover:underline"
+              className="text-blue-600 font-semibold hover:underline"
             >
               Control Center →
             </button>
@@ -619,8 +598,8 @@ export function DashboardPage() {
 
           {/* Metric Highlights Pill Cards */}
           <div className="grid grid-cols-3 gap-3">
-            <div className="p-3 bg-purple-50/50 rounded-xl border border-purple-100/80 text-center">
-              <span className="text-[10px] font-bold text-purple-600 uppercase block">Average</span>
+            <div className="p-3 bg-blue-50/50 rounded-xl border border-blue-100/80 text-center">
+              <span className="text-[10px] font-bold text-blue-600 uppercase block">Average</span>
               <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
                 {resTimeAnalytics?.average_sec ?? 1.8}s
               </span>
@@ -667,63 +646,6 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* 6. Prompt 9: Integration System Health Widget */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center">
-              <Zap className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Integration System Health</h2>
-              <p className="text-xs text-slate-500">Real-time connection status, round-trip latency, and diagnostic check</p>
-            </div>
-          </div>
-
-          <span className="text-xs text-slate-400 font-mono self-start sm:self-center">
-            Last check: {healthData?.timestamp || 'Live'}
-          </span>
-        </div>
-
-        {/* 6 Compact Integration Badges Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-          {healthData?.services && Object.entries(healthData.services).map(([key, svc]) => {
-            const isHealthy = svc.status === 'healthy';
-            const isUnconfigured = svc.status === 'unconfigured';
-
-            return (
-              <div
-                key={key}
-                className="p-3.5 rounded-xl border border-slate-200/70 bg-slate-50/50 hover:bg-slate-50 transition-all flex flex-col justify-between space-y-2 group"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900 truncate">{svc.name}</span>
-                  <span className={`w-2 h-2 rounded-full ${
-                    isHealthy ? 'bg-emerald-500 animate-pulse' : isUnconfigured ? 'bg-amber-400' : 'bg-rose-500'
-                  }`} />
-                </div>
-
-                <div className="flex items-baseline justify-between text-xs">
-                  <span className="text-[11px] text-slate-500 font-medium">{svc.category}</span>
-                  <span className="font-mono font-bold text-slate-700">{svc.response_time_ms}ms</span>
-                </div>
-
-                <div className="pt-1.5 border-t border-slate-200/50 flex items-center justify-between text-[10px]">
-                  <span className={`font-semibold capitalize ${
-                    isHealthy ? 'text-emerald-700' : isUnconfigured ? 'text-amber-700' : 'text-rose-700'
-                  }`}>
-                    {svc.status}
-                  </span>
-                  <span className="text-slate-400 truncate max-w-24" title={svc.detail}>
-                    {svc.detail}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
       {/* Custom Date Range Picker Modal */}
       {showCustomModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
@@ -747,7 +669,7 @@ export function DashboardPage() {
                   required
                   value={customStart}
                   onChange={(e) => setCustomStart(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-slate-800 focus:outline-none focus:ring-1 focus:ring-purple-600"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600"
                 />
               </div>
 
@@ -758,7 +680,7 @@ export function DashboardPage() {
                   required
                   value={customEnd}
                   onChange={(e) => setCustomEnd(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-slate-800 focus:outline-none focus:ring-1 focus:ring-purple-600"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600"
                 />
               </div>
 
@@ -772,7 +694,7 @@ export function DashboardPage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-purple-600 text-white font-semibold hover:bg-purple-700 shadow-xs"
+                  className="px-4 py-1.5 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 shadow-xs"
                 >
                   Apply Filter
                 </button>

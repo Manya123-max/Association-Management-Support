@@ -163,15 +163,6 @@ export function TicketsQueuePage() {
             <span>Multi-Project Tenant Sync</span>
           </div>
 
-          <button
-            onClick={handleForceSyncJira}
-            disabled={isSyncing}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container text-on-surface font-label-sm text-label-sm font-semibold transition-all disabled:opacity-50"
-            title={syncStatus.last_synced_at ? `Last Synced: ${syncStatus.last_synced_at}` : ''}
-          >
-            <span className={`material-symbols-outlined text-sm ${isSyncing ? 'animate-spin' : ''}`}>sync</span>
-            <span>{isSyncing ? 'Syncing Jira...' : 'Sync Jira Now'}</span>
-          </button>
         </div>
       </div>
 
@@ -180,14 +171,6 @@ export function TicketsQueuePage() {
         <div className="flex flex-col space-y-1 min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">Real-Time Ticket Queue</h1>
-          </div>
-          <p className="text-sm font-normal text-on-surface-variant">
-            Multi-Tenant Project Partitioning Engine: Incident queue ingested and isolated by project context.
-          </p>
-        </div>
-
-        {/* Quick Metrics */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             onClick={handleForceSyncJira}
             disabled={isSyncing || loading}
@@ -199,6 +182,14 @@ export function TicketsQueuePage() {
             </span>
             <span>{isSyncing || loading ? 'Fetching Jira...' : 'Sync & Refresh Jira'}</span>
           </button>
+          </div>
+          <p className="text-sm font-normal text-on-surface-variant">
+            Multi-Tenant Project Partitioning Engine: Incident queue ingested and isolated by project context.
+          </p>
+        </div>
+
+        {/* Quick Metrics */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
 
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant/20 text-on-surface">
             <span className="text-xs font-semibold text-on-surface-variant">Total Issues</span>
@@ -274,7 +265,7 @@ export function TicketsQueuePage() {
               {filteredTickets && filteredTickets.length > 0 ? (
                 filteredTickets.map((t) => {
                   const projectId = getTicketProjectId(t);
-                  const projConfig = projectList.find(p => p.id === projectId || p.key === t.projectKey) || { badgeBg: 'bg-purple-500/20 text-purple-400 border-purple-500/30' };
+                  const projConfig = projectList.find(p => p.id === projectId || p.key === t.projectKey) || { badgeBg: 'bg-blue-500/20 text-blue-400 border-blue-500/30' };
                   const priorityName = t.severity || (t.operationalPriority === 'P1' ? 'High' : 'Medium');
 
                   const isP1 = t.operationalPriority === 'P1' || priorityName === 'High' || priorityName === 'Critical';

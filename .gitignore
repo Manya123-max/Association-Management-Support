@@ -30,3 +30,6 @@ _archive/
 analyzed data/
 Ticket_level/
 download_assets.py
+
+.env.backup
+

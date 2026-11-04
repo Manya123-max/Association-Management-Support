@@ -4,13 +4,10 @@ import {
   LayoutDashboard,
   Bot,
   Ticket,
-  Cpu,
-  Activity,
-  BarChart3,
   Bell,
   History,
   ShieldCheck,
-  Plug,
+  PlusCircle,
   ChevronLeft,
   ChevronRight,
   Sparkles
@@ -45,8 +42,8 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
 
   const navItems = [
     { to: "/", label: "Dashboard", icon: LayoutDashboard },
-    { to: "/agent-operations", label: "Agent Operations", icon: Bot },
     { to: "/tickets", label: "Tickets Queue", icon: Ticket, badge: tickets?.length ? String(tickets.length) : null },
+    { to: "/agent-operations", label: "Agent Operations", icon: Bot },
     { 
       to: "/notifications", 
       label: "Notifications", 
@@ -55,7 +52,8 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
       badgeAlert: hasAlerts
     },
     { to: "/history", label: "Audit History", icon: History },
-    { to: "/governance", label: "Governance", icon: ShieldCheck }
+    { to: "/governance", label: "Governance & Role", icon: ShieldCheck },
+    { to: "/raise-incident", label: "Raise Incident", icon: PlusCircle }
   ];
 
   return (
@@ -68,14 +66,14 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
         {/* Brand Header */}
         <div className="h-16 px-4 flex items-center justify-between border-b border-slate-100 bg-white">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center text-white shadow-xs shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-xs shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
             <div className="flex flex-col min-w-0">
               <span className="text-sm font-bold text-slate-900 tracking-tight leading-tight truncate">
                 ResolveNow AI
               </span>
-              <span className="text-[10px] font-semibold text-purple-600 tracking-wider uppercase truncate">
+              <span className="text-[10px] font-semibold text-blue-600 tracking-wider uppercase truncate">
                 4CECloud Labs
               </span>
             </div>
@@ -117,7 +115,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
                   className={({ isActive }) =>
                     `group flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all ${
                       isActive
-                        ? "bg-purple-50/80 text-purple-700 font-semibold shadow-xs"
+                        ? "bg-blue-50/80 text-blue-700 font-semibold shadow-xs"
                         : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                     }`
                   }
@@ -126,7 +124,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
                     <>
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Icon className={`w-4 h-4 shrink-0 transition-colors ${
-                          isActive ? "text-purple-600" : "text-slate-400 group-hover:text-slate-600"
+                          isActive ? "text-blue-600" : "text-slate-400 group-hover:text-slate-600"
                         }`} />
                         <span className="truncate">{item.label}</span>
                       </div>
@@ -136,7 +134,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
                           item.badgeAlert
                             ? "bg-red-100 text-red-700 animate-pulse"
                             : isActive
-                            ? "bg-purple-100 text-purple-800"
+                            ? "bg-blue-100 text-blue-800"
                             : "bg-slate-100 text-slate-600"
                         }`}>
                           {item.badge}
@@ -169,7 +167,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
         <div className="flex items-center gap-2.5 pt-1 border-t border-slate-200/50">
           <img
             alt="Alex Chen"
-            className="w-7 h-7 rounded-full object-cover ring-1 ring-purple-500/20"
+            className="w-7 h-7 rounded-full object-cover ring-1 ring-blue-500/20"
             src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80"
             onError={(e) => {
               e.target.onerror = null;

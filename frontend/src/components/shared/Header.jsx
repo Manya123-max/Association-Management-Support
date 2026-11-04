@@ -48,7 +48,7 @@ export function Header({ onSimulateInflux, isSidebarOpen, toggleSidebar }) {
           <input
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full h-9 pl-9 pr-8 bg-slate-50 text-slate-900 placeholder:text-slate-400 text-xs rounded-xl border border-slate-200/70 outline-none focus:bg-white focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all"
+            className="w-full h-9 pl-9 pr-8 bg-slate-50 text-slate-900 placeholder:text-slate-400 text-xs rounded-xl border border-slate-200/70 outline-none focus:bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
             placeholder="Search Jira tickets (e.g. KAN-5, SAM1-1), summaries, Salesforce IDs..."
             type="text"
           />
@@ -68,10 +68,10 @@ export function Header({ onSimulateInflux, isSidebarOpen, toggleSidebar }) {
       {/* Control Buttons & Telemetry Indicator */}
       <div className="flex items-center gap-3">
         {/* Live Systems Indicator */}
-        <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-50 text-purple-700 text-xs font-semibold border border-purple-200/60 shadow-2xs">
+        <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold border border-blue-200/60 shadow-2xs">
           <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-500 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-purple-600"></span>
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-500 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-600"></span>
           </span>
           <span>Live Workspace</span>
         </div>
