@@ -36,6 +36,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { apiService } from '../services/apiService';
+import { AgentTicketAnimation } from '../components/AgentTicketAnimation';
 
 const LIFECYCLE_STEPS = [
   {
@@ -441,6 +442,13 @@ export function AgentOperationsPage() {
         </div>
       </div>
 
+      {/* ANIMATED AGENT WORKSPACE: TICKETS INTAKE ──► RESOLUTION ──► SUCCESS/ERROR DISCHARGE */}
+      <AgentTicketAnimation
+        latestRun={latestRun}
+        runningRuns={runningRuns}
+        onSelectRun={setSelectedRunId}
+        allRuns={runData.runs || []}
+      />
       {/* 3. Navigation View Switcher (Consolidated Module View) */}
       <div className="flex items-center gap-2 border-b border-slate-200/80 pb-3">
         <button

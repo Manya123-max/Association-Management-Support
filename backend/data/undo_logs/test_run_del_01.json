@@ -1,0 +1,10 @@
+{
+  "run_id": "test_run_del_01",
+  "created_ids": {},
+  "deleted_snapshots": [
+    {
+      "object": "Account",
+      "id": "001XX0001"
+    }
+  ]
+}

@@ -69,20 +69,24 @@ class JiraSyncService:
         summary = fields.get("summary") or f"Jira Issue {key}"
         description = extract_adf_text(fields.get("description"))
 
-        status_obj = fields.get("status", {})
-        status_name = status_obj.get("name", "Open") if isinstance(status_obj, dict) else str(status_obj)
-        status_cat = status_obj.get("statusCategory", {}).get("key", "to_do") if isinstance(status_obj, dict) else "to_do"
+        status_obj = fields.get("status") or {}
+        status_name = status_obj.get("name", "Open") if isinstance(status_obj, dict) else (str(status_obj) if status_obj else "Open")
+        status_cat = (status_obj.get("statusCategory") or {}).get("key", "to_do") if isinstance(status_obj, dict) else "to_do"
 
-        priority_obj = fields.get("priority", {})
-        priority_name = priority_obj.get("name", "Medium") if isinstance(priority_obj, dict) else str(priority_obj)
+        priority_obj = fields.get("priority") or {}
+        priority_name = priority_obj.get("name", "Medium") if isinstance(priority_obj, dict) else (str(priority_obj) if priority_obj else "Medium")
+        if not priority_name or priority_name == "None":
+            priority_name = "Medium"
 
-        type_obj = fields.get("issuetype", {})
-        type_name = type_obj.get("name", "Task") if isinstance(type_obj, dict) else str(type_obj)
+        type_obj = fields.get("issuetype") or {}
+        type_name = type_obj.get("name", "Task") if isinstance(type_obj, dict) else (str(type_obj) if type_obj else "Task")
+        if not type_name or type_name == "None":
+            type_name = "Task"
 
-        assignee_obj = fields.get("assignee")
+        assignee_obj = fields.get("assignee") or {}
         assignee_name = assignee_obj.get("displayName", "Unassigned") if isinstance(assignee_obj, dict) else "Unassigned"
 
-        reporter_obj = fields.get("reporter")
+        reporter_obj = fields.get("reporter") or {}
         reporter_name = reporter_obj.get("displayName", "Jira User") if isinstance(reporter_obj, dict) else "Jira User"
 
         created_at = parse_iso_datetime(fields.get("created"))
