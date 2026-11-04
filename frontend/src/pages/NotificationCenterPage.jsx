@@ -1,27 +1,30 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService } from '../services/apiService';
+import { plainNotification } from '../utils/notificationUtils';
 
 export function NotificationCenterPage() {
   const navigate = useNavigate();
-  const { approveAction, refreshTickets } = useTickets();
+  const { approveAction } = useTickets();
+
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('ALL');
   const [approvingId, setApprovingId] = useState(null);
   const [approvalError, setApprovalError] = useState(null);
+
+  // Filters & Sorting state
+  const [selectedChip, setSelectedChip] = useState('All'); // 'All' | 'Error' | 'Warning' | 'Information' | 'Success'
+  const [sortOrder, setSortOrder] = useState('recent'); // 'recent' | 'oldest'
+  const [selectedSource, setSelectedSource] = useState('ALL'); // 'ALL' | dynamic project key
+  const [selectedStatus, setSelectedStatus] = useState('ALL'); // 'ALL' | 'UNREAD' | 'READ'
 
   const fetchNotifications = useCallback(async () => {
     try {
       const data = await apiService.getNotifications();
-      const sorted = (data || []).sort((a, b) => {
-        if (Boolean(a.unread) !== Boolean(b.unread)) return a.unread ? -1 : 1;
-        return (b.timestamp || 0) - (a.timestamp || 0);
-      });
-      setNotifications(sorted);
+      setNotifications(Array.isArray(data) ? data : []);
     } catch (err) {
-      console.error("Failed to fetch notifications:", err);
+      console.error('Failed to fetch notifications:', err);
     } finally {
       setLoading(false);
     }
@@ -35,27 +38,42 @@ export function NotificationCenterPage() {
 
   const handleMarkAsRead = async (notifId, e) => {
     if (e) e.stopPropagation();
-    await apiService.markNotificationRead(notifId);
-    setNotifications(prev => prev.map(n => n.id === notifId ? { ...n, unread: false } : n));
+    try {
+      await apiService.markNotificationRead(notifId);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notifId ? { ...n, unread: false } : n))
+      );
+    } catch (err) {
+      console.error('Failed to mark notification as read:', err);
+    }
   };
 
   const handleMarkAllRead = async () => {
-    await apiService.markAllNotificationsRead();
-    setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
+    try {
+      await apiService.markAllNotificationsRead();
+      setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+    } catch (err) {
+      console.error('Failed to mark all as read:', err);
+    }
   };
 
-  const handleClearStale = async () => {
-    await apiService.clearStaleNotifications();
-    setNotifications([]);
+  const handleClearOld = async () => {
+    try {
+      await apiService.clearStaleNotifications();
+      setNotifications([]);
+    } catch (err) {
+      console.error('Failed to clear old alerts:', err);
+    }
   };
 
   const handleApprove = async (ticketId, notifId) => {
+    if (!ticketId || ticketId === 'This ticket') return;
     setApprovingId(ticketId);
     setApprovalError(null);
     try {
       const res = await approveAction(ticketId);
       if (!res || res.success === false) {
-        throw new Error(res?.error || "Backend approval failed");
+        throw new Error(res?.error || 'Backend approval failed');
       }
       if (notifId) {
         await apiService.markNotificationRead(notifId);
@@ -67,255 +85,466 @@ export function NotificationCenterPage() {
         apiService.openInChrome(res.sfdcUrl);
       }
     } catch (err) {
-      console.error("Approval failed:", err);
-      setApprovalError(err.message || "Failed to approve ticket");
+      console.error('Approval failed:', err);
+      setApprovalError(err.message || 'Failed to approve ticket');
     } finally {
       setApprovingId(null);
     }
   };
 
-  const isApprovalNotification = (n) => {
-    const t1 = n.type || '';
-    const t2 = n.notif_type || '';
-    return t1 === 'approval-required' || t1 === 'approval_required' || t2 === 'approval-required' || t2 === 'approval_required';
+  // Format all notifications through the plain language utility
+  const formattedNotifications = useMemo(() => {
+    return notifications.map(plainNotification).filter(Boolean);
+  }, [notifications]);
+
+  // Dynamic project sources extracted from ticket keys (KAN-512 -> KAN). Never hardcode!
+  const availableSources = useMemo(() => {
+    const keys = new Set();
+    formattedNotifications.forEach((n) => {
+      if (n.projectKey && n.projectKey !== 'OTHER') {
+        keys.add(n.projectKey);
+      }
+    });
+    return Array.from(keys).sort();
+  }, [formattedNotifications]);
+
+  // Overall severity counts for filter chips
+  const counts = useMemo(() => {
+    const map = {
+      All: formattedNotifications.length,
+      Error: 0,
+      Warning: 0,
+      Information: 0,
+      Success: 0
+    };
+    formattedNotifications.forEach((n) => {
+      if (map[n.severity] !== undefined) {
+        map[n.severity]++;
+      }
+    });
+    return map;
+  }, [formattedNotifications]);
+
+  // Filter and Sort logic
+  const filteredNotifications = useMemo(() => {
+    let list = [...formattedNotifications];
+
+    // 1. Chip Filter
+    if (selectedChip !== 'All') {
+      list = list.filter((n) => n.severity === selectedChip);
+    }
+
+    // 2. Source Filter
+    if (selectedSource !== 'ALL') {
+      list = list.filter((n) => n.projectKey === selectedSource);
+    }
+
+    // 3. Status Filter
+    if (selectedStatus === 'UNREAD') {
+      list = list.filter((n) => n.unread);
+    } else if (selectedStatus === 'READ') {
+      list = list.filter((n) => !n.unread);
+    }
+
+    // 4. Sort Order
+    list.sort((a, b) => {
+      const tsA = a.raw?.timestamp || 0;
+      const tsB = b.raw?.timestamp || 0;
+      return sortOrder === 'oldest' ? tsA - tsB : tsB - tsA;
+    });
+
+    return list;
+  }, [formattedNotifications, selectedChip, selectedSource, selectedStatus, sortOrder]);
+
+  // Group notifications by severity: Error, Warning, Information, Success
+  const groups = useMemo(() => {
+    const errorItems = filteredNotifications.filter((n) => n.severity === 'Error');
+    const warningItems = filteredNotifications.filter((n) => n.severity === 'Warning');
+    const infoItems = filteredNotifications.filter((n) => n.severity === 'Information');
+    const successItems = filteredNotifications.filter((n) => n.severity === 'Success');
+
+    return [
+      { name: 'Error Notifications', severity: 'Error', items: errorItems },
+      { name: 'Warning Notifications', severity: 'Warning', items: warningItems },
+      { name: 'Information Notifications', severity: 'Information', items: infoItems },
+      { name: 'Success Notifications', severity: 'Success', items: successItems }
+    ];
+  }, [filteredNotifications]);
+
+  // Chip toggle handler: clicking active chip goes back to 'All'
+  const handleChipClick = (chipName) => {
+    setSelectedChip((prev) => (prev === chipName ? 'All' : chipName));
   };
 
-  const pendingApprovals = notifications.filter(isApprovalNotification);
-  const autoResolved = notifications.filter(n => n.type === 'auto-resolved' || n.notif_type === 'auto-resolved' || n.type === 'approved' || n.notif_type === 'approved');
-  const unreadCount = notifications.filter(n => n.unread).length;
-
-  let filtered = notifications;
-  if (activeTab === 'APPROVAL_REQUIRED') {
-    filtered = pendingApprovals;
-  } else if (activeTab === 'AUTO_RESOLVED') {
-    filtered = autoResolved;
-  }
+  // Visual assets & colors per severity
+  const getSeverityStyles = (severity) => {
+    switch (severity) {
+      case 'Error':
+        return {
+          rowBg: 'bg-red-50/70 border-red-200/90',
+          iconBg: 'bg-red-100 text-red-600',
+          iconSymbol: '✕',
+          timeColor: 'text-red-600'
+        };
+      case 'Warning':
+        return {
+          rowBg: 'bg-amber-50/70 border-amber-200/90',
+          iconBg: 'bg-amber-100 text-amber-700',
+          iconSymbol: '▲',
+          timeColor: 'text-amber-700'
+        };
+      case 'Information':
+        return {
+          rowBg: 'bg-blue-50/70 border-blue-200/90',
+          iconBg: 'bg-blue-100 text-blue-600',
+          iconSymbol: 'ℹ',
+          timeColor: 'text-blue-600'
+        };
+      case 'Success':
+        return {
+          rowBg: 'bg-emerald-50/70 border-emerald-200/90',
+          iconBg: 'bg-emerald-100 text-emerald-600',
+          iconSymbol: '✔',
+          timeColor: 'text-emerald-600'
+        };
+      default:
+        return {
+          rowBg: 'bg-gray-50 border-gray-200',
+          iconBg: 'bg-gray-100 text-gray-600',
+          iconSymbol: '•',
+          timeColor: 'text-gray-600'
+        };
+    }
+  };
 
   return (
-    <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200 pb-12">
+    <div className="w-full max-w-6xl mx-auto space-y-6 pb-16 animate-in fade-in duration-150">
       {/* Top Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs">
-        <div className="flex flex-col space-y-1 min-w-0">
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">
-              Real-Time Notification Center &amp; Live Alerts
-            </h1>
-            {unreadCount > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-error/10 text-error border border-error/30 animate-pulse">
-                <span className="w-2 h-2 rounded-full bg-error"></span>
-                {unreadCount} Unread
-              </span>
-            )}
-          </div>
-          <p className="text-sm font-normal text-on-surface-variant">
-            Live operational notification feed for automated AI resolutions and high-effort human approval requests.
-          </p>
-        </div>
+      <div className="flex items-center justify-between pt-2">
+        <h1 className="text-3xl font-extrabold text-gray-900 tracking-tight">
+          Inbox
+        </h1>
 
-        <div className="flex items-center gap-2 self-start lg:self-auto shrink-0 flex-wrap">
+        <div className="flex items-center gap-6">
           <button
-            onClick={handleClearStale}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-error bg-error/10 hover:bg-error/20 border border-error/20 transition-colors cursor-pointer"
             type="button"
-            title="Purge old historical notifications"
+            onClick={handleMarkAllRead}
+            className="text-sm font-semibold text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
           >
-            <span className="material-symbols-outlined text-sm">delete_sweep</span>
-            Clear Stale Alerts
+            Mark all as read
           </button>
-
-          {unreadCount > 0 && (
-            <button
-              onClick={handleMarkAllRead}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-secondary bg-surface-container hover:bg-surface-container-high transition-colors cursor-pointer"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-sm">done_all</span>
-              Mark All as Read
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleClearOld}
+            className="text-sm font-semibold text-red-500 hover:text-red-700 hover:underline cursor-pointer"
+          >
+            Clear old alerts
+          </button>
         </div>
       </div>
 
-      {/* Filter Tabs */}
-      <div className="flex items-center gap-2 border-b border-outline-variant/20 pb-3 flex-wrap">
-        <button
-          onClick={() => setActiveTab('ALL')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-            activeTab === 'ALL'
-              ? 'bg-primary text-on-primary shadow-xs'
-              : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
-          }`}
-        >
-          All Notifications ({notifications.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('APPROVAL_REQUIRED')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-            activeTab === 'APPROVAL_REQUIRED'
-              ? 'bg-error-container text-on-error-container border border-error/30 shadow-xs'
-              : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
-          }`}
-        >
-          {pendingApprovals.length > 0 && <span className="h-2 w-2 rounded-full bg-error animate-pulse"></span>}
-          Action Required ({pendingApprovals.length})
-        </button>
-        <button
-          onClick={() => setActiveTab('AUTO_RESOLVED')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-            activeTab === 'AUTO_RESOLVED'
-              ? 'bg-secondary-fixed text-on-secondary-fixed shadow-xs'
-              : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
-          }`}
-        >
-          Resolved &amp; Executed ({autoResolved.length})
-        </button>
+      {/* Approval Error Banner */}
+      {approvalError && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-base">error</span>
+            <span>{approvalError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setApprovalError(null)}
+            className="text-red-700 hover:text-red-900 font-bold ml-4 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Manage Notifications Card */}
+      <div className="bg-white rounded-xl border border-gray-200/90 shadow-xs p-5 md:p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          {/* Card Title & Subtitle */}
+          <div>
+            <h2 className="text-base md:text-lg font-bold text-gray-900">
+              Manage Notifications
+            </h2>
+            <p className="text-xs text-gray-500 font-normal mt-0.5">
+              What the AI has fixed, and what needs a person.
+            </p>
+          </div>
+
+          {/* Filter Chips */}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {/* All Chip */}
+            <button
+              type="button"
+              onClick={() => handleChipClick('All')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold relative transition-all cursor-pointer select-none ${
+                selectedChip === 'All'
+                  ? 'bg-gray-900 text-white shadow-xs'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              All
+            </button>
+
+            {/* Error Chip */}
+            <button
+              type="button"
+              onClick={() => handleChipClick('Error')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold relative transition-all cursor-pointer select-none ${
+                selectedChip === 'Error'
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : 'bg-red-50 text-red-700 border border-red-200/70 hover:bg-red-100'
+              }`}
+            >
+              Error
+              {counts.Error > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
+                  {counts.Error}
+                </span>
+              )}
+            </button>
+
+            {/* Warning Chip */}
+            <button
+              type="button"
+              onClick={() => handleChipClick('Warning')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold relative transition-all cursor-pointer select-none ${
+                selectedChip === 'Warning'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200/70 hover:bg-amber-100'
+              }`}
+            >
+              Warning
+              {counts.Warning > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
+                  {counts.Warning}
+                </span>
+              )}
+            </button>
+
+            {/* Information Chip */}
+            <button
+              type="button"
+              onClick={() => handleChipClick('Information')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold relative transition-all cursor-pointer select-none ${
+                selectedChip === 'Information'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'bg-blue-50 text-blue-800 border border-blue-200/70 hover:bg-blue-100'
+              }`}
+            >
+              Information
+              {counts.Information > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
+                  {counts.Information}
+                </span>
+              )}
+            </button>
+
+            {/* Success Chip */}
+            <button
+              type="button"
+              onClick={() => handleChipClick('Success')}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold relative transition-all cursor-pointer select-none ${
+                selectedChip === 'Success'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200/70 hover:bg-emerald-100'
+              }`}
+            >
+              Success
+              {counts.Success > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
+                  {counts.Success}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Right-Aligned Dropdowns Row */}
+        <div className="flex items-center justify-end gap-5 pt-2 border-t border-gray-100 flex-wrap">
+          {/* Sort Dropdown */}
+          <div className="flex items-center gap-1.5 text-xs text-gray-600 font-medium">
+            <select
+              value={sortOrder}
+              onChange={(e) => setSortOrder(e.target.value)}
+              className="bg-transparent text-xs font-semibold text-gray-700 border-0 cursor-pointer focus:outline-none focus:ring-0 py-0.5"
+            >
+              <option value="recent">Recent</option>
+              <option value="oldest">Oldest</option>
+            </select>
+          </div>
+
+          {/* Source Dropdown (Dynamic from ticket keys) */}
+          <div className="flex items-center gap-1.5 text-xs text-gray-600 font-medium">
+            <select
+              value={selectedSource}
+              onChange={(e) => setSelectedSource(e.target.value)}
+              className="bg-transparent text-xs font-semibold text-gray-700 border-0 cursor-pointer focus:outline-none focus:ring-0 py-0.5"
+            >
+              <option value="ALL">Source: all</option>
+              {availableSources.map((source) => (
+                <option key={source} value={source}>
+                  Source: {source}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Status Dropdown */}
+          <div className="flex items-center gap-1.5 text-xs text-gray-600 font-medium">
+            <select
+              value={selectedStatus}
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              className="bg-transparent text-xs font-semibold text-gray-700 border-0 cursor-pointer focus:outline-none focus:ring-0 py-0.5"
+            >
+              <option value="ALL">Status: all</option>
+              <option value="UNREAD">Status: unread</option>
+              <option value="READ">Status: read</option>
+            </select>
+          </div>
+        </div>
       </div>
 
-      {/* Live Alerts Stream */}
-      <div className="flex flex-col gap-4">
-        {filtered && filtered.length > 0 ? (
-          filtered.map((n) => {
-            const ticketId = n.ticketId || n.ticket_id || '';
-            const isApprovalNeeded = isApprovalNotification(n);
-
-            const isP1 = n.operationalPriority === 'P1' || n.severity === 'warning';
-            const isUnread = Boolean(n.unread);
-            const timeStr = n.time || (n.timestamp ? new Date(n.timestamp * 1000).toLocaleTimeString() : 'Just now');
+      {/* Grouped Notifications List */}
+      <div className="space-y-8">
+        {filteredNotifications.length > 0 ? (
+          groups.map((group) => {
+            // Hide any group that has no items
+            if (group.items.length === 0) return null;
 
             return (
-              <div 
-                key={n.id} 
-                className={`p-5 rounded-xl bg-surface-container-lowest shadow-xs flex flex-col gap-3 transition-all relative ${
-                  isUnread
-                    ? (isApprovalNeeded 
-                        ? 'border-2 border-error border-l-8 border-l-error bg-error/5 ring-1 ring-error/20' 
-                        : 'border-2 border-secondary border-l-8 border-l-secondary bg-secondary-fixed/5 ring-1 ring-secondary/20')
-                    : 'border border-outline-variant/20 opacity-90'
-                }`}
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                    {/* Unread indicator dot */}
-                    {isUnread && (
-                      <span className="relative flex h-2.5 w-2.5 mr-1" title="Unread notification">
-                        <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isApprovalNeeded ? 'bg-error' : 'bg-secondary'}`}></span>
-                        <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${isApprovalNeeded ? 'bg-error' : 'bg-secondary'}`}></span>
-                      </span>
-                    )}
+              <div key={group.name} className="space-y-3">
+                <h3 className="text-sm md:text-base font-bold text-gray-900 tracking-tight">
+                  {group.name}
+                </h3>
 
-                    {ticketId && (
-                      <span className="px-2.5 py-0.5 rounded text-xs font-mono font-extrabold bg-primary-container text-on-primary-container">
-                        {ticketId}
-                      </span>
-                    )}
-                    <span className="text-base font-bold text-on-surface truncate">
-                      {n.title}
-                    </span>
-                    
-                    {/* Status & Risk Badges */}
-                    {isApprovalNeeded ? (
-                      <span className="px-2.5 py-0.5 rounded text-xs font-bold bg-error-container text-on-error-container flex items-center gap-1 border border-error/30">
-                        <span className="material-symbols-outlined text-xs">warning</span>
-                        Effort: {n.effortLevel || 'High'} | Security: {n.securityRisk || 'Sensitive'}
-                      </span>
-                    ) : (
-                      <span className="px-2.5 py-0.5 rounded text-xs font-semibold bg-emerald-100 text-emerald-800 flex items-center gap-1">
-                        <span className="material-symbols-outlined text-xs">verified</span>
-                        {n.type === 'approved' ? 'Approved & Executed' : 'Auto-Resolved'}
-                      </span>
-                    )}
-                  </div>
+                <div className="space-y-3">
+                  {group.items.map((n) => {
+                    const styles = getSeverityStyles(n.severity);
+                    const isApproving = approvingId === n.ticketId;
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="text-xs text-on-surface-variant font-medium">{timeStr}</span>
-                    {isUnread && (
-                      <button
-                        onClick={(e) => handleMarkAsRead(n.id, e)}
-                        className="text-[11px] font-bold text-secondary hover:underline cursor-pointer"
-                        type="button"
-                        title="Mark this alert as read"
+                    return (
+                      <div
+                        key={n.id}
+                        className={`rounded-xl border p-4 md:p-5 relative flex flex-col md:flex-row md:items-center justify-between gap-4 transition-all duration-150 ${styles.rowBg}`}
                       >
-                        Mark read
-                      </button>
-                    )}
-                  </div>
-                </div>
+                        {/* Top-Right Corner Close Button (Marks row as read) */}
+                        <button
+                          type="button"
+                          onClick={(e) => handleMarkAsRead(n.id, e)}
+                          className="absolute top-3 right-3 text-gray-400 hover:text-gray-700 text-xs p-1 rounded-sm transition-colors cursor-pointer"
+                          title="Mark as read"
+                        >
+                          ✕
+                        </button>
 
-                <p className="text-xs text-on-surface-variant leading-relaxed font-normal">
-                  {n.message || n.summary}
-                </p>
+                        {/* Left Side: Round Icon & Text Block */}
+                        <div className="flex items-start gap-4 min-w-0 pr-6 md:pr-0">
+                          {/* Round Icon */}
+                          <div
+                            className={`h-10 w-10 md:h-11 md:w-11 rounded-full flex items-center justify-center font-bold text-base shrink-0 mt-0.5 ${styles.iconBg}`}
+                          >
+                            <span>{styles.iconSymbol}</span>
+                          </div>
 
-                {/* Salesforce Link */}
-                {n.sfdcUrl && (
-                  <div className="p-3 rounded-lg bg-secondary-fixed/20 font-mono text-xs text-on-surface flex flex-wrap items-center justify-between gap-2 border border-secondary/30">
-                    <span className="flex items-center gap-1.5 font-bold text-secondary">
-                      <span className="material-symbols-outlined text-sm">cloud_done</span>
-                      Salesforce Record: <strong className="text-secondary font-extrabold">{n.sfdcCaseId || 'Active'}</strong>
-                    </span>
-                    <a 
-                      href={n.sfdcUrl} 
-                      target="_blank" 
-                      rel="noopener noreferrer" 
-                      className="text-secondary font-extrabold hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>View in Salesforce</span>
-                      <span className="material-symbols-outlined text-xs">open_in_new</span>
-                    </a>
-                  </div>
-                )}
+                          {/* Headline + Detail Text */}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {/* Blue dot for unread */}
+                              {n.unread && (
+                                <span
+                                  className="h-2 w-2 rounded-full bg-blue-600 inline-block shrink-0"
+                                  title="Unread notification"
+                                />
+                              )}
+                              <h4 className="text-sm font-bold text-gray-900 leading-snug">
+                                {n.headline}
+                              </h4>
+                            </div>
 
-                {/* Action Buttons Footer */}
-                <div className="flex items-center justify-between pt-2 border-t border-outline-variant/15">
-                  <div className="flex items-center gap-2 text-xs text-on-surface-variant font-semibold">
-                    <span className="material-symbols-outlined text-sm text-secondary">smart_toy</span>
-                    <span>System: <strong className="text-on-surface font-bold">Two-Tier Autonomous Engine</strong></span>
-                  </div>
+                            {/* One Short Paragraph of Plain Detail */}
+                            <p className="text-xs text-gray-600 mt-1 leading-relaxed">
+                              {n.detail}
+                            </p>
 
-                  <div className="flex items-center gap-2">
-                    {isApprovalNeeded ? (
-                      <button
-                        onClick={() => handleApprove(ticketId, n.id)}
-                        disabled={approvingId === ticketId}
-                        className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-extrabold shadow-xs hover:bg-emerald-700 transition-all active:scale-95 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                      >
-                        {approvingId === ticketId ? (
-                          <>
-                            <span className="material-symbols-outlined text-base animate-spin">autorenew</span>
-                            <span>Executing Salesforce Action...</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="material-symbols-outlined text-base">check_circle</span>
-                            <span>Approve &amp; Execute</span>
-                          </>
-                        )}
-                      </button>
-                    ) : null}
+                            {/* Optional Salesforce Link */}
+                            {n.sfdcUrl && (
+                              <div className="mt-1.5">
+                                <a
+                                  href={n.sfdcUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline font-semibold cursor-pointer"
+                                >
+                                  <span>Open in Salesforce</span>
+                                  <span className="material-symbols-outlined text-[13px]">
+                                    open_in_new
+                                  </span>
+                                </a>
+                              </div>
+                            )}
+                          </div>
+                        </div>
 
-                    {ticketId && (
-                      <button 
-                        onClick={() => {
-                          if (isUnread) apiService.markNotificationRead(n.id);
-                          navigate(`/tickets/${ticketId}`);
-                        }} 
-                        className="px-3.5 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-bold shadow-xs hover:bg-primary/90 transition-all active:scale-95 cursor-pointer"
-                      >
-                        Open Workspace
-                      </button>
-                    )}
-                  </div>
+                        {/* Right Side: Timestamp Icon & Action Buttons */}
+                        <div className="flex items-center gap-3 self-end md:self-center shrink-0">
+                          {/* Time Ago Indicator */}
+                          <span
+                            className={`text-xs font-semibold flex items-center gap-1 mr-1 whitespace-nowrap ${styles.timeColor}`}
+                          >
+                            <span className="text-[11px]">{styles.iconSymbol}</span>
+                            <span>{n.timeAgo}</span>
+                          </span>
+
+                          {/* Approve and Run Button (ONLY on approval rows) */}
+                          {n.isApproval && (
+                            <button
+                              type="button"
+                              onClick={() => handleApprove(n.ticketId, n.id)}
+                              disabled={isApproving}
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase px-4 py-2 rounded-lg transition-colors cursor-pointer disabled:opacity-50 shadow-xs whitespace-nowrap"
+                            >
+                              {isApproving ? 'Approving...' : 'Approve and run'}
+                            </button>
+                          )}
+
+                          {/* Open Ticket Button */}
+                          {n.ticketId && n.ticketId !== 'This ticket' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (n.unread) apiService.markNotificationRead(n.id);
+                                navigate(`/tickets/${n.ticketId}`);
+                              }}
+                              className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase px-4 py-2 rounded-lg transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                            >
+                              Open ticket
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             );
           })
         ) : (
-          <div className="p-8 text-center text-on-surface-variant bg-surface-container-lowest rounded-xl border border-outline-variant/20 shadow-xs text-sm font-medium">
-            {loading ? "Loading notifications..." : "No alerts found for selected filter."}
+          <div className="bg-white rounded-xl border border-gray-200/90 p-12 text-center shadow-xs">
+            <span className="material-symbols-outlined text-gray-300 text-4xl block mb-2">
+              inbox
+            </span>
+            <p className="text-sm font-semibold text-gray-700">
+              {loading ? 'Loading notifications...' : 'No notifications found.'}
+            </p>
+            <p className="text-xs text-gray-400 mt-1">
+              {loading ? 'Please wait a moment.' : 'Everything is calm and up to date.'}
+            </p>
           </div>
         )}
       </div>
     </div>
   );
 }
-
-
