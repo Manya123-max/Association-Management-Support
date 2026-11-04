@@ -1,0 +1,45 @@
+playbook_id: PB-PERM-01-ASSIGN
+name: "Standard Permission Set Assignment"
+task_category: "Access Control & Security Profiles"
+trigger_matches:
+  - "assign permission set"
+  - "permission set assignment"
+  - "grant access"
+  - "add permission set"
+  - "salesforce access"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Salesforce Security & Governance"
+reviewed_at: "2026-10-25"
+version: "1.2.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_query_user"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_assign_permission_set"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Assign Permission Sets"
+  requester_needs: "Standard System Access Request"
+target_objects:
+  - "PermissionSet"
+  - "PermissionSetAssignment"
+approver_roles:
+  - "salesforce_admin"
+  - "security_lead"
+standard_steps:
+  - "1. Look up target User and requested PermissionSet record ID by name or API label."
+  - "2. Check Policy Engine for restricted elevated permissions (Modify All Data, Manage Users)."
+  - "3. Confirm user does not already possess the active assignment."
+  - "4. Present proposed assignment in Approval Modal."
+  - "5. Insert PermissionSetAssignment record via Salesforce REST API and record completion on Jira."
+

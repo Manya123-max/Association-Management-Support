@@ -1,0 +1,41 @@
+playbook_id: PB-LEGAL-01-TERMS-CONDITIONS
+name: "Legal & Compliance Terms Policy Escalation"
+task_category: "Contract & Agreement Lifecycle"
+trigger_matches:
+  - "terms and conditions"
+  - "compliance"
+  - "nda"
+  - "legal review"
+  - "contractual terms"
+  - "master services agreement"
+risk_tier: 3
+default_execution_mode: "Strict Policy Escalation"
+owner: "Corporate Legal & Compliance"
+reviewed_at: "2026-10-25"
+version: "1.0.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "jira_transition_issue"
+    mode: "write"
+    risk_tier: 3
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 3
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+  requester_needs: "General Counsel Authorization"
+target_objects:
+  - "Contract"
+approver_roles:
+  - "legal_counsel"
+  - "compliance_officer"
+standard_steps:
+  - "1. Inspect ticket description for contractual clauses, liability limits, and jurisdiction specifications."
+  - "2. Autonomous modification prohibited under Corporate Legal Governance Policy SFDC-LEG-POL-001."
+  - "3. Flag ticket with Tier 3 High Risk Badge in Agent Workspace."
+  - "4. Route ticket immediately to General Counsel / Legal Desk queue in Jira."
+  - "5. Add audit comment warning of strict legal compliance restrictions."
+

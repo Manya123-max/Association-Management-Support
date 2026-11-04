@@ -3,6 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
 import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
+import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
+import { formatBlockerBanner } from '../utils/notificationUtils';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -21,7 +23,12 @@ export function ResolutionWorkspacePage() {
   const [isRejecting, setIsRejecting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [executionError, setExecutionError] = useState(null);
+  const [showTechDetails, setShowTechDetails] = useState(false);
+  const [isDismissedBanner, setIsDismissedBanner] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+  const [guidanceData, setGuidanceData] = useState(null);
+  const [guidanceLoading, setGuidanceLoading] = useState(false);
+  const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
 
   const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
@@ -30,6 +37,7 @@ export function ResolutionWorkspacePage() {
         apiService.getTicketById(targetId, force).catch(() => null),
         apiService.getTicketPlan(targetId).catch(() => null),
         apiService.getAgentRunForTicket(targetId).catch(() => null)
+
       ]);
 
       if (liveTicket) {
@@ -42,6 +50,7 @@ export function ResolutionWorkspacePage() {
       if (plan && plan.plan_exists !== false && plan.status !== 'NO_PLAN') setPlanData(plan);
       else setPlanData(null);
 
+
       if (run && run.found) setLiveRun(run);
       else setLiveRun(null);
     } catch (e) {
@@ -49,9 +58,36 @@ export function ResolutionWorkspacePage() {
     }
   }, [targetId, ticketsLoading]);
 
+  // Reset on-demand guidance state when switching tickets
   useEffect(() => {
+    setGuidanceData(null);
+    setIsGuidanceOpen(false);
+    setGuidanceLoading(false);
     refreshWorkspaceData(false);
   }, [targetId, refreshWorkspaceData]);
+
+  // On-demand guidance retrieval handler
+  const handleToggleGuidance = useCallback(async () => {
+    if (isGuidanceOpen) {
+      setIsGuidanceOpen(false);
+      return;
+    }
+
+    setIsGuidanceOpen(true);
+    if (guidanceData) return;
+
+    setGuidanceLoading(true);
+    try {
+      const data = await apiService.getManualGuide(targetId) || await apiService.getTicketGuidance(targetId);
+      setGuidanceData(data);
+    } catch (err) {
+      console.error("Failed to retrieve guidance on demand:", err);
+    } finally {
+      setGuidanceLoading(false);
+    }
+  }, [isGuidanceOpen, guidanceData, targetId]);
+
+
 
   // Subscribe to Real-Time SSE Events for target ticket
   useEffect(() => {
@@ -79,7 +115,7 @@ export function ResolutionWorkspacePage() {
     setFetchError(false);
   }, [targetId]);
 
-  const ticket = fetchedTicket || (tickets && tickets.find(t => t.id.toUpperCase() === targetId));
+  const ticket = fetchedTicket || (tickets && tickets.find(t => (t?.id && String(t.id).toUpperCase() === targetId) || (t?.key && String(t.key).toUpperCase() === targetId)));
 
   // Show loading state while fetching the ticket
   if (!ticket) {
@@ -120,10 +156,13 @@ export function ResolutionWorkspacePage() {
   const isResolved = isJiraResolved || isPlanVerified || activeAgentStep >= 5;
   const isPendingApproval = !isResolved && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
 
+  const hasBlocker = Boolean(executionError || (isPendingApproval && !isDismissedBanner));
+  const bannerInfo = hasBlocker ? formatBlockerBanner(executionError || planData?.policy_reason || planData?.plan_summary, ticket, planData) : null;
+
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
-  const titleLower = (ticket.title || "").toLowerCase();
-  const summaryLower = (ticket.summary || "").toLowerCase();
-  const idUpper = (ticket.id || "").toUpperCase();
+  const titleLower = (ticket?.title || ticket?.summary || ticket?.fields?.summary || "").toLowerCase();
+  const summaryLower = (ticket?.summary || ticket?.fields?.summary || ticket?.title || "").toLowerCase();
+  const idUpper = (ticket?.id || ticket?.key || targetId || "").toUpperCase();
   const combinedText = `${titleLower} ${summaryLower}`;
 
   let specialistName = planData?.agent_assigned || liveRun?.agent_assigned || planData?.classification?.agent_assigned;
@@ -163,7 +202,7 @@ export function ResolutionWorkspacePage() {
   
   let briefParams = [
     { label: "Target System", value: "Salesforce CRM & Jira Cloud" },
-    { label: "Operational Priority", value: ticket.severity || ticket.operationalPriority || "P2" },
+    { label: "Operational Priority", value: ticket?.severity || ticket?.operationalPriority || ticket?.priority || "P2" },
     { label: "Governance Evaluation", value: isPendingApproval ? "Awaiting Review" : "Policy Evaluated" }
   ];
 
@@ -256,6 +295,7 @@ export function ResolutionWorkspacePage() {
   const handleResetTicket = async () => {
     setIsResetting(true);
     setExecutionError(null);
+    setIsDismissedBanner(false);
     try {
       await apiService.resetTicket(targetId);
       setActiveAgentStep(0);
@@ -283,6 +323,7 @@ export function ResolutionWorkspacePage() {
   const handleExecuteAgent = async () => {
     setIsExecuting(true);
     setExecutionError(null);
+    setIsDismissedBanner(false);
     setActiveAgentStep(1);
 
     const pollInterval = setInterval(() => {
@@ -311,7 +352,8 @@ export function ResolutionWorkspacePage() {
       } else if (res.status === 'pending_approval' || res.status === 'requires_approval') {
         setFetchedTicket(prev => prev ? { ...prev, status: 'Pending Approval' } : null);
         setActiveAgentStep(3);
-        setExecutionError(null);
+        setExecutionError(res.error || res.message || res.plan?.plan_summary || 'Plan requires human approval before execution.');
+        setIsDismissedBanner(false);
       } else {
         setActiveAgentStep(3);
         const errMsg = res.error || res.message || (res.status === 'execution_failed' ? 'Execution failed during automated step.' : `Agent stopped with status: ${res.status}`);
@@ -412,18 +454,7 @@ export function ResolutionWorkspacePage() {
       {/* Primary Header */}
       <div className="bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div className="flex flex-col space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-primary-container text-on-primary-container">
-              Atlassian Jira
-            </span>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-secondary-fixed text-on-secondary-fixed">
-              <span className="material-symbols-outlined text-sm">cloud_done</span>
-                {liveRun?.salesforce_id?.startsWith('00Q') ? 'Salesforce Lead Connected' : 
-                 liveRun?.salesforce_id?.startsWith('001') ? 'Salesforce Account Connected' :
-                 (liveRun?.salesforce_id?.startsWith('01I') || liveRun?.salesforce_id?.startsWith('a0')) ? 'Salesforce Custom Object Connected' : 'Salesforce Case Connected'}
-            </span>
-          </div>
-          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight truncate pt-1">
+          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight truncate">
             {ticket.id}: {ticket.title}
           </h1>
         </div>
@@ -439,6 +470,7 @@ export function ResolutionWorkspacePage() {
             <span>View in Jira</span>
             <span className="material-symbols-outlined text-sm">open_in_new</span>
           </a>
+
 
           <button
             onClick={handleResetTicket}
@@ -492,36 +524,56 @@ export function ResolutionWorkspacePage() {
         </div>
       </div>
 
-      {/* Execution Blocker / Error Reason Alert Banner */}
-      {executionError && (
-        <div className="bg-rose-50 border-2 border-rose-300 text-rose-950 p-5 rounded-xl shadow-xs flex items-start justify-between gap-4 animate-in fade-in duration-200">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-rose-200 text-rose-700 flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-2xl">report</span>
+      {/* Dynamic Execution Blocker / Approval Pause Alert Banner */}
+      {bannerInfo && !isDismissedBanner && (
+        <div className="bg-[#fef2f2] border border-[#fecaca] text-[#450a0a] p-4 rounded-xl shadow-xs flex items-start justify-between gap-4 animate-in fade-in duration-200">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-lg bg-[#fee2e2] flex items-center justify-center shrink-0 text-[#dc2626]">
+              <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
+                <path fillRule="evenodd" d="M9.401 3.003c1.155-2 4.043-2 5.197 0l7.355 12.748c1.154 2-.29 4.5-2.599 4.5H4.645c-2.309 0-3.752-2.5-2.598-4.5L9.4 3.003zM12 8.25a.75.75 0 01.75.75v3.75a.75.75 0 01-1.5 0V9a.75.75 0 01.75-.75zm0 8.25a.75.75 0 100-1.5.75.75 0 000 1.5z" clipRule="evenodd" />
+              </svg>
             </div>
-            <div className="space-y-1.5 min-w-0">
+            <div className="space-y-1.5 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-black uppercase tracking-wider text-rose-900">
-                  AI Execution Blocker &amp; Reason Summary
-                </span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-200 text-rose-800 uppercase">
-                  Action Blocked
+                <h4 className="text-sm font-bold text-gray-900">
+                  {bannerInfo.headline}
+                </h4>
+                <span className="text-xs font-semibold text-[#b91c1c]">
+                  {bannerInfo.badge}
                 </span>
               </div>
-              <p className="text-xs font-bold leading-relaxed text-rose-950 font-mono break-all whitespace-pre-wrap bg-white/80 p-3 rounded-lg border border-rose-200">
-                {executionError}
+              <p className="text-xs leading-relaxed text-[#374151]">
+                {bannerInfo.body}
               </p>
-              <p className="text-xs text-rose-800 font-medium">
-                The agent stopped execution to protect tenant state. Review the error details above or check Jira comments for manual remediation guidance.
-              </p>
+              {bannerInfo.rawMessage && (
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowTechDetails(prev => !prev)}
+                    className="text-xs font-medium text-[#b91c1c] hover:text-[#991b1b] flex items-center gap-1 transition-colors cursor-pointer select-none"
+                  >
+                    <span className="text-[10px] leading-none">{showTechDetails ? '▾' : '▸'}</span>
+                    <span>For engineers: the original message</span>
+                  </button>
+                  {showTechDetails && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-white/80 border border-[#fecaca] font-mono text-[11px] text-[#450a0a] whitespace-pre-wrap break-all leading-relaxed select-all">
+                      {bannerInfo.rawMessage}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <button
-            onClick={() => setExecutionError(null)}
-            className="text-rose-500 hover:text-rose-800 p-1.5 rounded-lg hover:bg-rose-200/50 transition-colors cursor-pointer shrink-0"
-            title="Dismiss error notice"
+            type="button"
+            onClick={() => {
+              setExecutionError(null);
+              setIsDismissedBanner(true);
+            }}
+            className="text-rose-400 hover:text-rose-700 p-1 rounded-md hover:bg-rose-100 transition-colors cursor-pointer shrink-0"
+            title="Dismiss notification"
           >
-            <span className="material-symbols-outlined text-lg">close</span>
+            <span className="material-symbols-outlined text-base">close</span>
           </button>
         </div>
       )}
@@ -620,6 +672,41 @@ export function ResolutionWorkspacePage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-6">
+          {/* On-Demand Solution Guide Section */}
+          {isGuidanceOpen ? (
+            <ResolutionGuidanceCard 
+              guidance={guidanceData} 
+              ticket={ticket} 
+              loading={guidanceLoading} 
+              onClose={() => setIsGuidanceOpen(false)}
+              onExecuteAgent={isPendingApproval ? handleApprovePlan : handleExecuteAgent}
+              isExecuting={isExecuting}
+            />
+          ) : (
+            <div className="bg-surface-container-lowest p-4 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-lg">menu_book</span>
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-on-surface">Solution Guide &amp; Knowledge Manual</h3>
+                  <p className="text-[11px] text-on-surface-variant font-normal">Retrieve standard operating procedures and verified playbook recommendations on demand.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleGuidance}
+                disabled={guidanceLoading}
+                className="h-8 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-bold shadow-xs hover:bg-primary/90 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <span className="material-symbols-outlined text-sm">
+                  {guidanceLoading ? "sync" : "auto_stories"}
+                </span>
+                <span>{guidanceLoading ? "Retrieving Knowledge..." : "Show Solution Guide"}</span>
+              </button>
+            </div>
+          )}
+
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
             <div className="flex items-center justify-between">
@@ -951,7 +1038,7 @@ export function ResolutionWorkspacePage() {
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
                 <span className="px-2.5 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-xs">
-                  {isResolved ? 'Resolved' : 'In Progress'}
+                  {isResolved ? 'Resolved' : isPendingApproval ? 'Pending Approval' : (ticket.status || 'In Progress')}
                 </span>
               </div>
             </div>

@@ -18,12 +18,23 @@ class FallbackDiagnosticService:
     ) -> Dict[str, Any]:
         """
         Maps raw Salesforce errors to clear root causes and 3-step human remediation guides.
+        Supports both structured Salesforce error codes and diagnostic substring patterns.
         """
         from app.services.salesforce_service import salesforce_service
         base_sf_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
 
+        err_str = str(raw_error or "").lower()
+
         # Pattern 1: Insufficient Privileges / Missing Field-Level Security
-        if any(k in err_str for k in ["insufficient", "privilege", "fls", "access", "denied"]):
+        if any(k in err_str for k in [
+            "insufficient_access_on_cross_reference_entity",
+            "insufficient_access_or_readonly",
+            "insufficient",
+            "privilege",
+            "fls",
+            "access",
+            "denied"
+        ]):
             category = "Insufficient Privileges / Missing FLS"
             root_cause = (
                 f"Salesforce blocked access to {target_object}. Custom fields or objects "
@@ -37,7 +48,7 @@ class FallbackDiagnosticService:
             direct_url = f"{base_sf_url}/lightning/setup/ObjectManager/{target_object}/FieldsAndRelationships/view"
 
         # Pattern 2: Validation Rule Blocked Insertion
-        elif "validation" in err_str or "custom_validation" in err_str:
+        elif any(k in err_str for k in ["field_custom_validation_exception", "validation", "custom_validation"]):
             category = "Validation Rule Violation"
             root_cause = (
                 f"A Salesforce Validation Rule on {target_object} rejected the record payload. "
@@ -51,7 +62,7 @@ class FallbackDiagnosticService:
             direct_url = f"{base_sf_url}/lightning/setup/ObjectManager/{target_object}/ValidationRules/view"
 
         # Pattern 3: Required Field Missing
-        elif any(k in err_str for k in ["required", "missing_field", "cannot be null"]):
+        elif any(k in err_str for k in ["required_field_missing", "required", "missing_field", "cannot be null"]):
             category = "Required Field Missing"
             root_cause = (
                 f"The {target_object} record requires a mandatory field that was not present in the Jira ticket payload."
@@ -63,7 +74,33 @@ class FallbackDiagnosticService:
             ]
             direct_url = f"{base_sf_url}/lightning/setup/ObjectManager/{target_object}/FieldsAndRelationships/view"
 
-        # Pattern 4: Metadata API / Tooling Deployment Limitation
+        # Pattern 4: Record Locked by Approval or Process
+        elif any(k in err_str for k in ["entity_is_locked", "record is locked", "unable to lock row"]):
+            category = "Record Locked by Approval Process"
+            root_cause = (
+                f"The target {target_object} record is currently locked in an active approval process or background transaction."
+            )
+            remediation_steps = [
+                f"Check the Approval History related list on the {target_object} record in Salesforce.",
+                "Approve, reject, or recall the pending approval step, or wait for the background batch to complete.",
+                "Re-run the agent execution once the lock is released."
+            ]
+            direct_url = f"{base_sf_url}/lightning/setup/ObjectManager/{target_object}/Details/view"
+
+        # Pattern 5: Storage or Quota Limit Exceeded
+        elif any(k in err_str for k in ["storage_limit_exceeded", "license_limit_exceeded", "storage quota"]):
+            category = "Storage or License Quota Exceeded"
+            root_cause = (
+                f"The target Salesforce organization has exceeded its available data/file storage or license limit."
+            )
+            remediation_steps = [
+                "Navigate to Setup → Company Information → Storage Usage in Salesforce.",
+                "Review used storage and clean up obsolete records or request additional storage.",
+                "Verify active user licenses before creating new user accounts."
+            ]
+            direct_url = f"{base_sf_url}/lightning/setup/CompanyResourceDiskUsage/home"
+
+        # Pattern 6: Metadata API / Tooling Deployment Limitation
         elif "customobject" in err_str or "metadata" in err_str or "tooling" in err_str:
             category = "Metadata API Schema Restriction"
             root_cause = (
@@ -77,7 +114,7 @@ class FallbackDiagnosticService:
             ]
             direct_url = f"{base_sf_url}/lightning/setup/ObjectManager/home"
 
-        # Pattern 5: Generic Fallback
+        # Pattern 7: Generic Fallback
         else:
             category = "Salesforce Execution Exception"
             root_cause = f"The Salesforce operation did not complete: {raw_error}"

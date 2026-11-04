@@ -1,0 +1,41 @@
+playbook_id: PB-DATA-02-LEAD-INBOUND
+name: "Inbound Lead Ingestion & Qualification"
+task_category: "Data Maintenance & Mass Operations"
+trigger_matches:
+  - "create lead"
+  - "inbound lead"
+  - "new lead"
+  - "lead ingestion"
+  - "web lead"
+risk_tier: 1
+default_execution_mode: "Autonomous"
+owner: "Marketing Operations"
+reviewed_at: "2026-10-25"
+version: "1.1.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_get_schema"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_create_record"
+    mode: "write"
+    risk_tier: 1
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 1
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Create on Lead"
+  requester_needs: "Standard Inbound Form Submission"
+target_objects:
+  - "Lead"
+approver_roles: []
+standard_steps:
+  - "1. Extract lead fields (FirstName, LastName, Company, Email, LeadSource) from Jira ticket payload."
+  - "2. Verify Lead deduplication rules against existing active Contacts and Leads."
+  - "3. Create Lead record in Salesforce via REST API."
+  - "4. Capture generated Salesforce Lead ID and comment on Jira ticket."
+
