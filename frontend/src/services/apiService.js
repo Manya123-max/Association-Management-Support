@@ -51,6 +51,32 @@ const extractDescriptionText = (desc) => {
   return '';
 };
 
+export const sanitizeTicket = (t) => {
+  if (!t) return null;
+  const cleanId = String(t.id || t.key || '').trim().toUpperCase();
+  const rawTitle = t.title !== undefined ? t.title : (t.summary !== undefined ? t.summary : (t.fields?.summary || `Ticket ${cleanId}`));
+  const titleStr = typeof rawTitle === 'string' ? rawTitle : (typeof rawTitle === 'object' ? extractDescriptionText(rawTitle) || JSON.stringify(rawTitle) : String(rawTitle || ''));
+  const rawSummary = t.summary !== undefined ? t.summary : (t.description !== undefined ? t.description : extractDescriptionText(t.fields?.description || ''));
+  const summaryStr = typeof rawSummary === 'string' ? rawSummary : (typeof rawSummary === 'object' ? extractDescriptionText(rawSummary) || JSON.stringify(rawSummary) : String(rawSummary || ''));
+  const reporterStr = typeof t.reporter === 'object' ? (t.reporter?.displayName || t.reporter?.name || t.reporter?.emailAddress || 'Jira User') : String(t.reporter || 'Jira User');
+  const assigneeStr = typeof t.assignee === 'object' ? (t.assignee?.displayName || t.assignee?.name || 'Unassigned') : String(t.assignee || 'Unassigned');
+  const severityStr = typeof t.severity === 'object' ? (t.severity?.name || 'Medium') : String(t.severity || t.priority || 'Medium');
+
+  return {
+    ...t,
+    id: cleanId,
+    key: cleanId,
+    title: titleStr || `Ticket ${cleanId}`,
+    summary: summaryStr || titleStr || `Ticket ${cleanId}`,
+    description: summaryStr || '',
+    reporter: reporterStr,
+    assignee: assigneeStr,
+    severity: severityStr,
+    clusterName: typeof t.clusterName === 'string' ? t.clusterName : String(t.clusterName || 'Cluster 1: Identity, Access & User Lifecycle'),
+    specialistAgent: typeof t.specialistAgent === 'string' ? t.specialistAgent : String(t.specialistAgent || t.agentAssigned || 'IdentityAccessAgent')
+  };
+};
+
 // Live state cache populated via Jira & Salesforce backend APIs
 let liveTicketsCache = [];
 
@@ -131,8 +157,9 @@ export const apiService = {
     const data = await api(endpoint).catch(() => ({ tickets: [] }));
 
     if (data && data.tickets && Array.isArray(data.tickets)) {
-      liveTicketsCache = data.tickets;
-      let result = [...data.tickets];
+      const sanitized = data.tickets.map(sanitizeTicket).filter(Boolean);
+      liveTicketsCache = sanitized;
+      let result = [...sanitized];
       if (filters.severity && filters.severity !== 'ALL') {
         result = result.filter(t => t.severity === filters.severity || t.operationalPriority === filters.severity);
       }
@@ -150,18 +177,14 @@ export const apiService = {
     // Check memory cache first if force is false
     if (!force) {
       const cached = liveTicketsCache.find(t => (t?.id && String(t.id).toUpperCase() === cleanId) || (t?.key && String(t.key).toUpperCase() === cleanId));
-      if (cached) return cached;
+      if (cached) return sanitizeTicket(cached);
     }
 
     // Attempt 1: Fetch directly from /tickets/${cleanId} endpoint
     try {
       const t = await api(`/tickets/${cleanId}`);
       if (t && (t.id || t.key)) {
-        const ticketObj = {
-          ...t,
-          id: t.id || t.key,
-          title: t.title || t.summary || `Ticket ${cleanId}`
-        };
+        const ticketObj = sanitizeTicket(t);
         const idx = liveTicketsCache.findIndex(cached => (cached?.id && String(cached.id).toUpperCase() === cleanId));
         if (idx >= 0) {
           liveTicketsCache[idx] = ticketObj;
@@ -208,7 +231,7 @@ export const apiService = {
 
         const realSfUrl = sfdcUrl || (sfdcCaseId ? formatSalesforceUrl(sfdcCaseId, sfdcUrl) : "");
 
-        const ticketObj = {
+        const rawTicketObj = {
           id: data.key,
           jiraUrl: data.jira_url || data.self || `/browse/${data.key}`,
           title: summary,
@@ -230,6 +253,8 @@ export const apiService = {
           summary: extractDescriptionText(fields.description) || summary,
           isResolvedByClaude: isResolvedByClaude || isJiraResolved
         };
+
+        const ticketObj = sanitizeTicket(rawTicketObj);
 
         // Update memory cache
         const idx = liveTicketsCache.findIndex(t => t.id.toUpperCase() === cleanId);
@@ -559,14 +584,6 @@ export const apiService = {
 
   async getSystemHealth() {
     return await api('/analytics/health');
-  },
-
-  async getAgents() {
-    return await api('/agents');
-  },
-
-  async getAgentRuns() {
-    return await api('/agents/runs');
   },
 
   async getQueueStatus() {

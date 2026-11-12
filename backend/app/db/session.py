@@ -27,12 +27,13 @@ SYNC_DATABASE_URL = os.getenv(
     f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
 )
 
+engine_kwargs = {"echo": False, "future": True}
+if not DATABASE_URL.startswith("sqlite"):
+    engine_kwargs.update({"pool_size": 10, "max_overflow": 20})
+
 async_engine = create_async_engine(
     DATABASE_URL,
-    echo=False,
-    future=True,
-    pool_size=10,
-    max_overflow=20
+    **engine_kwargs
 )
 
 sync_engine = create_engine(

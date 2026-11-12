@@ -11,10 +11,43 @@ from app.services.agent_run_store import agent_run_store
 from app.services.approval_store import approval_store
 from app.services.notification_service import notification_service
 from app.services.agents.agent_orchestrator import agent_orchestrator
+from app.services.agents.ticket_classifier import ticket_classifier
 from app.services.relational_verifier import relational_verifier
 
 logger = logging.getLogger("tickets_api")
 logger.setLevel(logging.INFO)
+
+async def _resolve_ticket_classification(ticket_data: Dict[str, Any], project_key: str) -> Dict[str, Any]:
+    """
+    Authoritative classification resolver:
+    Uses ticket_classifier across all ticket retrieval and processing paths to ensure 100% consistency.
+    """
+    try:
+        res = await ticket_classifier.classify(ticket_data, project_id_hint=project_key)
+        return {
+            "cluster_id": res.cluster_id or 1,
+            "cluster_name": res.cluster_name or "Cluster 1: Identity, Access & User Lifecycle",
+            "specialist_agent": res.specialist_agent or "IdentityAccessAgent",
+            "tier": res.tier or "L1",
+            "execution_mode": res.execution_mode or "AUTONOMOUS_L1",
+            "subtype": getattr(res, "subtype", "general_operational"),
+            "sub_cluster_name": getattr(res, "sub_cluster_name", None),
+            "decision_explanation": res.decision_explanation or "",
+            "basis_breakdown": res.basis_breakdown.dict() if res.basis_breakdown else {}
+        }
+    except Exception as e:
+        logger.warning(f"Classification resolution fallback error for {project_key}: {e}")
+        return {
+            "cluster_id": 1,
+            "cluster_name": "Cluster 1: Identity, Access & User Lifecycle",
+            "specialist_agent": "IdentityAccessAgent",
+            "tier": "L1",
+            "execution_mode": "AUTONOMOUS_L1",
+            "subtype": "access_management",
+            "sub_cluster_name": "1.0 Identity, Access & User Lifecycle",
+            "decision_explanation": "Defaulted to Cluster 1 under safety fallback.",
+            "basis_breakdown": {}
+        }
 
 router = APIRouter(prefix="/tickets", tags=["Tickets Queue"], dependencies=[Depends(get_current_user)])
 
@@ -70,42 +103,29 @@ async def list_tickets(
 
         tickets_list = []
         for t in db_tickets:
-            text_desc = f"{t.summary or ''} {t.description or ''}".lower()
-            if any(w in text_desc for w in ["sync", "middleware", "integration", "handshake", "cdc", "outbound message"]):
-                c_id = 5
-                c_name = "Cluster 5: Enterprise Integration, Middleware & Real-Time Sync"
-                agent_name = "SfdcSyncAgent"
-                tier_code = "L2"
-            elif any(w in text_desc for w in ["report", "dashboard", "analytics", "bi extract"]):
-                c_id = 7
-                c_name = "Cluster 7: Reporting, Dashboards & BI Analytics"
-                agent_name = "ReportingAgent"
-                tier_code = "L1"
-            elif any(w in text_desc for w in ["cert", "certificate", "sso", "sandbox refresh", "release branch", "saml"]):
-                c_id = 4
-                c_name = "Cluster 4: Environment, Release, SSO & Certificate Operations"
-                agent_name = "InfraCertAgent"
-                tier_code = "L2"
-            elif any(w in text_desc for w in ["bulk", "excel", "spreadsheet", "csv", "data loader", "cycle plan", "import"]):
-                c_id = 3
-                c_name = "Cluster 3: Bulk Data Ingestion, Reconciliation & ETL"
-                agent_name = "DataLoaderAgent"
-                tier_code = "L2"
-            elif any(w in text_desc for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_desc and "field" not in text_desc):
-                c_id = 6
-                c_name = "Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix"
-                agent_name = "AppFeatureAgent"
-                tier_code = "L3"
-            elif any(w in text_desc for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
-                c_id = 2
-                c_name = "Cluster 2: Schema, Customization & CRM Configuration"
-                agent_name = "SchemaAdminAgent"
-                tier_code = "L2"
-            else:
-                c_id = 1
-                c_name = "Cluster 1: Identity, Access & User Lifecycle"
-                agent_name = "IdentityAccessAgent"
-                tier_code = "L1"
+            raw_meta = t.raw_jira_fields if isinstance(t.raw_jira_fields, dict) else {}
+            c_info = raw_meta.get("classification")
+            if not c_info:
+                t_dict = {
+                    "id": t.id,
+                    "key": t.id,
+                    "summary": t.summary or "",
+                    "description": t.description or "",
+                    "priority": t.priority or "Medium",
+                    "fields": {
+                        "summary": t.summary or "",
+                        "description": t.description or "",
+                        "priority": {"name": t.priority or "Medium"}
+                    }
+                }
+                c_info = await _resolve_ticket_classification(t_dict, t.jira_project_key)
+
+            c_id = c_info.get("cluster_id", 1)
+            c_name = c_info.get("cluster_name", "Cluster 1: Identity, Access & User Lifecycle")
+            agent_name = c_info.get("specialist_agent", "IdentityAccessAgent")
+            tier_code = c_info.get("tier", "L1")
+            subtype = c_info.get("subtype", "general_operational")
+            sub_name = c_info.get("sub_cluster_name")
 
             tickets_list.append({
                 "id": t.id,
@@ -123,6 +143,8 @@ async def list_tickets(
                 "specialistAgent": agent_name,
                 "clusterId": c_id,
                 "clusterName": c_name,
+                "subtype": subtype,
+                "subClusterName": sub_name,
                 "tier": tier_code,
                 "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
                 "source": "Jira Support Sync",
@@ -195,6 +217,22 @@ async def get_ticket(
                                 texts.append(text_node["text"])
                 desc = "\n".join(texts) or summary
 
+            t_fallback_data = {
+                "id": clean_key,
+                "key": clean_key,
+                "summary": summary,
+                "description": desc,
+                "priority": priority,
+                "fields": fields
+            }
+            c_info = await _resolve_ticket_classification(t_fallback_data, clean_key.split("-")[0])
+            c_id = c_info.get("cluster_id", 1)
+            c_name = c_info.get("cluster_name", "Cluster 1: Identity, Access & User Lifecycle")
+            agent_name = c_info.get("specialist_agent", "IdentityAccessAgent")
+            tier_code = c_info.get("tier", "L1")
+            subtype = c_info.get("subtype", "general_operational")
+            sub_name = c_info.get("sub_cluster_name")
+
             return {
                 "id": clean_key,
                 "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{clean_key}",
@@ -207,12 +245,14 @@ async def get_ticket(
                 "status": raw_status,
                 "assignee": fields.get("assignee", {}).get("displayName", "Unassigned") if fields.get("assignee") else "Unassigned",
                 "reporter": fields.get("reporter", {}).get("displayName", "Jira User") if fields.get("reporter") else "Jira User",
-                "agentAssigned": "IdentityAccessAgent",
-                "specialistAgent": "IdentityAccessAgent",
-                "clusterId": 1,
-                "clusterName": "Cluster 1: Identity, Access & User Lifecycle",
-                "tier": "L1",
-                "governanceTier": "L1 Autonomous",
+                "agentAssigned": agent_name,
+                "specialistAgent": agent_name,
+                "clusterId": c_id,
+                "clusterName": c_name,
+                "subtype": subtype,
+                "subClusterName": sub_name,
+                "tier": tier_code,
+                "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
                 "source": "Jira Support Sync",
                 "sfdcCaseId": "",
                 "sfdcUrl": "",
@@ -220,45 +260,34 @@ async def get_ticket(
                 "updatedAt": fields.get("updated", ""),
                 "tags": ["Support-Ticket"],
                 "summary": desc or summary,
-                "isResolvedByClaude": raw_status in ["Resolved", "Done", "Closed"]
+                "isResolvedByClaude": raw_status in ["Resolved", "Done", "Closed"],
+                "decisionExplanation": c_info.get("decision_explanation", ""),
+                "basisBreakdown": c_info.get("basis_breakdown", {})
             }
 
-        text_desc = f"{t.summary or ''} {t.description or ''}".lower()
-        if any(w in text_desc for w in ["sync", "middleware", "integration", "handshake", "cdc", "outbound message"]):
-            c_id = 5
-            c_name = "Cluster 5: Enterprise Integration, Middleware & Real-Time Sync"
-            agent_name = "SfdcSyncAgent"
-            tier_code = "L2"
-        elif any(w in text_desc for w in ["report", "dashboard", "analytics", "bi extract"]):
-            c_id = 7
-            c_name = "Cluster 7: Reporting, Dashboards & BI Analytics"
-            agent_name = "ReportingAgent"
-            tier_code = "L1"
-        elif any(w in text_desc for w in ["cert", "certificate", "sso", "sandbox refresh", "release branch", "saml"]):
-            c_id = 4
-            c_name = "Cluster 4: Environment, Release, SSO & Certificate Operations"
-            agent_name = "InfraCertAgent"
-            tier_code = "L2"
-        elif any(w in text_desc for w in ["bulk", "excel", "spreadsheet", "csv", "data loader", "cycle plan", "import"]):
-            c_id = 3
-            c_name = "Cluster 3: Bulk Data Ingestion, Reconciliation & ETL"
-            agent_name = "DataLoaderAgent"
-            tier_code = "L2"
-        elif any(w in text_desc for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_desc and "field" not in text_desc):
-            c_id = 6
-            c_name = "Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix"
-            agent_name = "AppFeatureAgent"
-            tier_code = "L3"
-        elif any(w in text_desc for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
-            c_id = 2
-            c_name = "Cluster 2: Schema, Customization & CRM Configuration"
-            agent_name = "SchemaAdminAgent"
-            tier_code = "L2"
-        else:
-            c_id = 1
-            c_name = "Cluster 1: Identity, Access & User Lifecycle"
-            agent_name = "IdentityAccessAgent"
-            tier_code = "L1"
+        raw_meta = t.raw_jira_fields if isinstance(t.raw_jira_fields, dict) else {}
+        c_info = raw_meta.get("classification")
+        if not c_info:
+            t_data = {
+                "id": t.id,
+                "key": t.id,
+                "summary": t.summary or "",
+                "description": t.description or "",
+                "priority": t.priority or "Medium",
+                "fields": {
+                    "summary": t.summary or "",
+                    "description": t.description or "",
+                    "priority": {"name": t.priority or "Medium"}
+                }
+            }
+            c_info = await _resolve_ticket_classification(t_data, t.jira_project_key)
+
+        c_id = c_info.get("cluster_id", 1)
+        c_name = c_info.get("cluster_name", "Cluster 1: Identity, Access & User Lifecycle")
+        agent_name = c_info.get("specialist_agent", "IdentityAccessAgent")
+        tier_code = c_info.get("tier", "L1")
+        subtype = c_info.get("subtype", "general_operational")
+        sub_name = c_info.get("sub_cluster_name")
 
         return {
             "id": t.id,
@@ -276,6 +305,8 @@ async def get_ticket(
             "specialistAgent": agent_name,
             "clusterId": c_id,
             "clusterName": c_name,
+            "subtype": subtype,
+            "subClusterName": sub_name,
             "tier": tier_code,
             "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
             "source": "Jira Support Sync",
@@ -285,7 +316,9 @@ async def get_ticket(
             "updatedAt": t.jira_updated_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_updated_at else "",
             "tags": ["Support-Ticket", t.issue_type],
             "summary": t.description or t.summary,
-            "isResolvedByClaude": t.status in ["Resolved", "Done", "Closed"]
+            "isResolvedByClaude": t.status in ["Resolved", "Done", "Closed"],
+            "decisionExplanation": c_info.get("decision_explanation", ""),
+            "basisBreakdown": c_info.get("basis_breakdown", {})
         }
 
 @router.post("/{issue_key}/process", response_model=Dict[str, Any])

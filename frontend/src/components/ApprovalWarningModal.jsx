@@ -26,10 +26,10 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
 
   const stepsList = rawSteps.map((s, idx) => ({
     step_number: s.step_number || idx + 1,
-    target_system: s.target_system || 'Salesforce CRM',
-    action: s.action || s.op || s.tool || 'EXECUTE_MUTATION',
-    object_name: s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id || 'User / Record',
-    risk_level: s.risk_level || (planData.tier === 3 ? 'CRITICAL' : planData.tier === 2 ? 'HIGH' : 'MEDIUM')
+    target_system: typeof s.target_system === 'object' ? JSON.stringify(s.target_system) : String(s.target_system || 'Salesforce CRM'),
+    action: typeof (s.action || s.op || s.tool) === 'object' ? JSON.stringify(s.action || s.op || s.tool) : String(s.action || s.op || s.tool || 'EXECUTE_MUTATION'),
+    object_name: typeof (s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id) === 'object' ? JSON.stringify(s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id) : String(s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id || 'User / Record'),
+    risk_level: String(s.risk_level || (planData.tier === 3 ? 'CRITICAL' : planData.tier === 2 ? 'HIGH' : 'MEDIUM'))
   }));
 
   const handleGrantPermission = async () => {

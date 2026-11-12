@@ -147,12 +147,38 @@ class AgentOrchestrator:
         """
         issue_key = (plan.get("issue_key") or plan.get("ticket_key") or "").upper()
         from app.services.policy import get_execution_context, set_execution_context
+        from app.services.approval_store import approval_store
+
         ctx = get_execution_context() or {}
         approver = ctx.get("approver") or plan.get("approver_email") or plan.get("reviewer_email")
         if approver == "L2_Engineer":
             approver = ctx.get("approver")
         env = plan.get("env", "sandbox")
         set_execution_context(actor="coordinator", env=env, approver=approver)
+
+        # Re-check approval validity at execution time
+        clean_key = issue_key.upper().strip()
+        staged_plan = approval_store.get_pending_plan(clean_key, include_resolved=True)
+        if plan.get("requires_approval") or (staged_plan and staged_plan.get("requires_approval")):
+            if not staged_plan:
+                logger.error(f"[Orchestrator] Execution rejected: No staged approval record found for {clean_key}.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Ticket {clean_key} has no staged approval plan."}
+
+            staged_status = str(staged_plan.get("status", "")).upper()
+            if staged_status not in ["APPROVED_EXECUTING", "APPROVED"]:
+                logger.error(f"[Orchestrator] Execution rejected: Plan for {clean_key} is in unapproved state '{staged_status}'.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Plan for {clean_key} is not approved (Current state: {staged_status})."}
+
+            # Anti-tamper verification of execution plan against staged SHA-256 hash
+            staged_hash = staged_plan.get("plan_hash")
+            exec_plan_hash = plan.get("plan_hash") or approval_store.compute_plan_hash(clean_key, plan)
+            if staged_hash and exec_plan_hash != staged_hash:
+                logger.error(f"[Orchestrator] Execution rejected: Plan hash mismatch at execution time for {clean_key}.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Plan hash mismatch - execution plan does not match approved plan hash for {clean_key}."}
+
+            if not approver or approver in ["L2_Engineer", "AI_Agent"]:
+                logger.error(f"[Orchestrator] Execution rejected: Valid human approver identity required for {clean_key}.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Missing verified approver identity for {clean_key}."}
 
         ops = plan.get("operations") or []
         is_access_plan = bool(

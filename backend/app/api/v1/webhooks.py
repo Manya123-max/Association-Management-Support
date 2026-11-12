@@ -61,6 +61,36 @@ def verify_jira_signature(raw_body: bytes, signature_header: Optional[str]) -> b
     return hmac.compare_digest(expected_hmac.lower(), clean_sig.lower())
 
 
+def verify_github_signature(raw_body: bytes, signature_header: Optional[str]) -> bool:
+    """
+    Verifies HMAC-SHA256 signature over raw request body using GITHUB_WEBHOOK_SECRET.
+    GitHub supplies this in the X-Hub-Signature-256 header (format: sha256=<hex>).
+    """
+    if getattr(settings, "allow_unsigned_webhooks", False):
+        return True
+
+    secret = getattr(settings, "github_webhook_secret", "")
+    if not secret:
+        if str(settings.environment).lower() == "development":
+            return True
+        logger.error("[GitHub Webhook Security] GITHUB_WEBHOOK_SECRET is empty. Access denied.")
+        return False
+
+    if not signature_header:
+        if str(settings.environment).lower() == "development":
+            return True
+        return False
+
+    clean_sig = signature_header.replace("sha256=", "").strip()
+    expected_hmac = hmac.new(
+        secret.encode("utf-8"),
+        raw_body,
+        hashlib.sha256
+    ).hexdigest()
+
+    return hmac.compare_digest(expected_hmac.lower(), clean_sig.lower())
+
+
 @router.post("/jira", response_model=Dict[str, Any])
 async def handle_jira_webhook(
     request: Request,
@@ -129,9 +159,9 @@ async def handle_jira_webhook(
 
         triggered_action = "none"
         if issue_key != "UNKNOWN" and event_name in ["jira:issue_created", "jira:issue_updated"] and has_auto_label and not is_service_account:
-            import asyncio
-            asyncio.create_task(_safe_process_ticket_worker(issue_key))
-            triggered_action = "coordinator_queued"
+            from app.services.job_queue_service import job_queue_service
+            enqueue_res = await job_queue_service.enqueue_ticket_resolution(issue_key, task_type="WEBHOOK_INGESTION")
+            triggered_action = "queue_enqueued" if not enqueue_res.get("duplicate_suppressed") else "duplicate_suppressed"
 
         return {
             "status": "success",
@@ -148,4 +178,207 @@ async def get_recent_webhooks():
     return {
         "total": len(received_webhooks),
         "events": received_webhooks[:20]
+    }
+
+@router.post("/github", response_model=Dict[str, Any])
+async def handle_github_webhook(
+    request: Request,
+    x_github_event: Optional[str] = Header("ping", alias="X-GitHub-Event"),
+    x_hub_signature_256: Optional[str] = Header(None, alias="X-Hub-Signature-256"),
+    x_github_delivery: Optional[str] = Header(None, alias="X-GitHub-Delivery")
+):
+    """
+    GitHub App Webhook Receiver Endpoint:
+    - Verifies HMAC-SHA256 signature using X-Hub-Signature-256 header.
+    - Idempotently deduplicates event deliveries via WebhookDelivery model.
+    - Synchronizes installation and repository lifecycle events into multi-tenant tables.
+    """
+    raw_body = await request.body()
+    if not verify_github_signature(raw_body, x_hub_signature_256):
+        logger.warning("[GitHub Webhook Security] HMAC-SHA256 signature verification failed.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Invalid or missing GitHub webhook HMAC-SHA256 signature."
+        )
+
+    import json
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except Exception:
+        body = {}
+
+    event_name = (x_github_event or body.get("action") or "ping").lower()
+    logger.info(f"[GitHub Webhook] Received GitHub App event: '{event_name}', delivery: {x_github_delivery}")
+
+    from app.db.session import AsyncSessionLocal
+    from app.models.db_models import WebhookDelivery, GitHubInstallation, GitHubRepository
+    from app.services.github_auth_service import github_auth_service
+    from sqlalchemy import select
+
+    # Idempotency check using delivery ID
+    if x_github_delivery:
+        async with AsyncSessionLocal() as session:
+            existing = await session.get(WebhookDelivery, x_github_delivery)
+            if existing:
+                logger.info(f"[GitHub Webhook] Duplicate delivery {x_github_delivery} suppressed.")
+                return {
+                    "status": "duplicate_suppressed",
+                    "delivery_id": x_github_delivery,
+                    "event": event_name
+                }
+            # Record delivery
+            new_delivery = WebhookDelivery(
+                delivery_id=x_github_delivery,
+                event_type=f"github:{event_name}",
+                payload=body
+            )
+            session.add(new_delivery)
+            await session.commit()
+
+    if event_name == "ping":
+        zen = body.get("zen", "Keep it logically awesome.")
+        hook_id = body.get("hook_id")
+        return {
+            "status": "success",
+            "message": "GitHub App webhook pong",
+            "zen": zen,
+            "hook_id": hook_id
+        }
+
+    # Handle installation lifecycle events
+    if event_name == "installation":
+        action = body.get("action", "")
+        inst = body.get("installation", {})
+        inst_id = inst.get("id")
+        account = inst.get("account", {}).get("login", "unknown")
+        account_type = inst.get("account", {}).get("type", "Organization")
+        target_type = inst.get("target_type", "Organization")
+
+        async with AsyncSessionLocal() as session:
+            if action == "created" and inst_id:
+                # Find existing or register under default tenant
+                stmt = select(GitHubInstallation).where(GitHubInstallation.installation_id == int(inst_id))
+                rec = (await session.execute(stmt)).scalar_one_or_none()
+                if rec:
+                    rec.is_active = True
+                    rec.account_login = account
+                    rec.account_type = account_type
+                else:
+                    rec = GitHubInstallation(
+                        tenant_id="tenant_default",
+                        installation_id=int(inst_id),
+                        account_login=account,
+                        account_type=account_type,
+                        target_type=target_type,
+                        is_active=True,
+                        installed_by=body.get("sender", {}).get("login", "github_admin")
+                    )
+                    session.add(rec)
+                await session.commit()
+
+                # Sync any initial repositories sent with installation
+                repos_initial = body.get("repositories", [])
+                for r in repos_initial:
+                    r_full = r.get("full_name")
+                    if r_full:
+                        r_stmt = select(GitHubRepository).where(
+                            GitHubRepository.tenant_id == rec.tenant_id,
+                            GitHubRepository.full_name == r_full
+                        )
+                        existing_repo = (await session.execute(r_stmt)).scalar_one_or_none()
+                        if not existing_repo:
+                            session.add(GitHubRepository(
+                                tenant_id=rec.tenant_id,
+                                installation_id=rec.id,
+                                github_repo_id=r.get("id", 0),
+                                repo_name=r.get("name", r_full.split("/")[-1]),
+                                full_name=r_full,
+                                is_private=r.get("private", True),
+                                default_branch="main"
+                            ))
+                await session.commit()
+                logger.info(f"[GitHub Webhook] Installation {inst_id} created and activated for tenant {rec.tenant_id}")
+
+            elif action in ["deleted", "suspend"] and inst_id:
+                stmt = select(GitHubInstallation).where(GitHubInstallation.installation_id == int(inst_id))
+                rec = (await session.execute(stmt)).scalar_one_or_none()
+                if rec:
+                    rec.is_active = False
+                    await session.commit()
+                    github_auth_service.invalidate_token_cache(rec.tenant_id, rec.installation_id)
+                    logger.info(f"[GitHub Webhook] Installation {inst_id} deactivated ({action})")
+
+            elif action == "unsuspend" and inst_id:
+                stmt = select(GitHubInstallation).where(GitHubInstallation.installation_id == int(inst_id))
+                rec = (await session.execute(stmt)).scalar_one_or_none()
+                if rec:
+                    rec.is_active = True
+                    await session.commit()
+                    logger.info(f"[GitHub Webhook] Installation {inst_id} reactivated")
+
+        return {
+            "status": "success",
+            "message": f"Installation lifecycle '{action}' processed for {account}",
+            "installation_id": inst_id
+        }
+
+    # Handle installation repository additions and removals
+    if event_name == "installation_repositories":
+        action = body.get("action", "")
+        inst = body.get("installation", {})
+        inst_id = inst.get("id")
+
+        async with AsyncSessionLocal() as session:
+            stmt = select(GitHubInstallation).where(GitHubInstallation.installation_id == int(inst_id))
+            installation = (await session.execute(stmt)).scalar_one_or_none()
+
+            if installation:
+                if action == "added":
+                    added = body.get("repositories_added", [])
+                    for r in added:
+                        r_full = r.get("full_name")
+                        if r_full:
+                            r_stmt = select(GitHubRepository).where(
+                                GitHubRepository.tenant_id == installation.tenant_id,
+                                GitHubRepository.full_name == r_full
+                            )
+                            if not (await session.execute(r_stmt)).scalar_one_or_none():
+                                session.add(GitHubRepository(
+                                    tenant_id=installation.tenant_id,
+                                    installation_id=installation.id,
+                                    github_repo_id=r.get("id", 0),
+                                    repo_name=r.get("name", r_full.split("/")[-1]),
+                                    full_name=r_full,
+                                    is_private=r.get("private", True),
+                                    default_branch="main"
+                                ))
+                    await session.commit()
+                    logger.info(f"[GitHub Webhook] Added {len(added)} repositories to installation {inst_id}")
+
+                elif action == "removed":
+                    removed = body.get("repositories_removed", [])
+                    for r in removed:
+                        r_full = r.get("full_name")
+                        if r_full:
+                            r_stmt = select(GitHubRepository).where(
+                                GitHubRepository.tenant_id == installation.tenant_id,
+                                GitHubRepository.full_name == r_full
+                            )
+                            repo_obj = (await session.execute(r_stmt)).scalar_one_or_none()
+                            if repo_obj:
+                                await session.delete(repo_obj)
+                    await session.commit()
+                    logger.info(f"[GitHub Webhook] Removed {len(removed)} repositories from installation {inst_id}")
+
+        return {
+            "status": "success",
+            "message": f"Repository changes ({action}) processed for installation {inst_id}",
+            "installation_id": inst_id
+        }
+
+    # Handle code events (push, pull_request)
+    return {
+        "status": "success",
+        "message": f"GitHub event '{event_name}' received.",
+        "delivery_id": x_github_delivery
     }

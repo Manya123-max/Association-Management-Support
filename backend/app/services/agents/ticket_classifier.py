@@ -49,6 +49,8 @@ class TicketClassificationResult(BaseModel):
     cluster_id: Optional[int] = 1
     cluster_name: Optional[str] = "Cluster 1: Identity, Access & User Lifecycle"
     specialist_agent: Optional[str] = "IdentityAccessAgent"
+    subtype: Optional[str] = "access_management"
+    sub_cluster_name: Optional[str] = "1.0 Identity, Access & User Lifecycle"
     twin_ticket_id: Optional[str] = None
     sop_playbook_ref: Optional[str] = None
     recommended_tools: Optional[List[str]] = []
@@ -169,12 +171,94 @@ class TicketClassifier:
         if c_id is None:
             c_id = 1
 
+        # 3. Derive Granular Extensible Subtype without altering 7 canonical clusters
+        subtype = "general_operational"
+        sub_name = None
+        if c_id == 1:
+            if any(w in text_lower for w in ["password", "unlock", "pwd", "credential"]):
+                subtype = "password_reset"
+                sub_name = "1.1 Password Reset & Credential Management"
+            elif any(w in text_lower for w in ["permission set", "perm set", "permission", "assign perm"]):
+                subtype = "permission_set_assignment"
+                sub_name = "1.2 Permission Set & Entitlement Management"
+            elif any(w in text_lower for w in ["deactivate", "offboard", "disable user"]):
+                subtype = "user_deactivation"
+                sub_name = "1.3 User Offboarding & Deactivation"
+            elif any(w in text_lower for w in ["reactivate", "enable user"]):
+                subtype = "user_reactivation"
+                sub_name = "1.4 User Reactivation"
+            elif any(w in text_lower for w in ["license", "psl", "assign license"]):
+                subtype = "license_assignment"
+                sub_name = "1.5 User License Allocation"
+            else:
+                subtype = "user_provisioning"
+                sub_name = "1.6 General User Lifecycle Management"
+        elif c_id == 2:
+            if any(w in text_lower for w in ["custom field", "add field", "field"]):
+                subtype = "custom_field_ddl"
+                sub_name = "2.1 Custom Field & Schema DDL"
+            elif any(w in text_lower for w in ["custom object", "new object", "entity"]):
+                subtype = "custom_object_ddl"
+                sub_name = "2.2 Custom Object Architecture"
+            elif any(w in text_lower for w in ["validation rule", "validation", "formula"]):
+                subtype = "validation_rule"
+                sub_name = "2.3 CRM Business Rules & Validation"
+            else:
+                subtype = "crm_configuration"
+                sub_name = "2.4 General CRM Customization"
+        elif c_id == 3:
+            if any(w in text_lower for w in ["cycle", "target", "territory"]):
+                subtype = "cycle_plan_ingestion"
+                sub_name = "3.1 Cycle Plan Ingestion & Target Alignment"
+            elif any(w in text_lower for w in ["excel", "spreadsheet", "csv"]):
+                subtype = "spreadsheet_etl"
+                sub_name = "3.2 Bulk Spreadsheet Reconciliation"
+            else:
+                subtype = "bulk_data_operation"
+                sub_name = "3.3 Relational Data Loader"
+        elif c_id == 4:
+            if any(w in text_lower for w in ["sso", "saml", "okta", "federation"]):
+                subtype = "sso_saml_configuration"
+                sub_name = "4.1 Single Sign-On & Identity Federation"
+            elif any(w in text_lower for w in ["cert", "certificate", "keys"]):
+                subtype = "certificate_rotation"
+                sub_name = "4.2 Security Certificate Rotation"
+            else:
+                subtype = "environment_and_release"
+                sub_name = "4.3 Sandbox & Environment Operations"
+        elif c_id == 5:
+            if any(w in text_lower for w in ["middleware", "mule", "boomi", "tibco"]):
+                subtype = "middleware_sync"
+                sub_name = "5.1 Enterprise Middleware Synchronization"
+            else:
+                subtype = "realtime_sync"
+                sub_name = "5.2 Change Data Capture & Sync Bus"
+        elif c_id == 6:
+            if any(w in text_lower for w in ["apex", "log", "trace", "nullpointer"]):
+                subtype = "apex_log_diagnostic"
+                sub_name = "6.1 Apex Runtime Diagnostics & Trace"
+            elif any(w in text_lower for w in ["defect", "bug", "payment failed", "broken"]):
+                subtype = "production_defect"
+                sub_name = "6.2 Production Defect Triage & Break-Fix"
+            else:
+                subtype = "application_diagnostic"
+                sub_name = "6.3 Application Feature Triage"
+        elif c_id == 7:
+            if any(w in text_lower for w in ["dashboard", "chart", "executive"]):
+                subtype = "dashboard_configuration"
+                sub_name = "7.1 Executive Dashboard Analytics"
+            else:
+                subtype = "analytics_reporting"
+                sub_name = "7.2 BI Extract & Report Matrix"
+
         c_name, agent, tier = CLUSTER_MAP[c_id]
         return {
             "cluster_id": c_id,
             "cluster_name": c_name,
             "specialist_agent": agent,
             "default_tier": tier,
+            "subtype": subtype,
+            "sub_cluster_name": sub_name or f"{c_id}.0 {c_name}",
             "twin_ticket_id": twin_ticket_id,
             "sop_playbook_ref": sop_ref or f"Golden_KB/Cluster_Playbooks/SOP-CLUSTER-0{c_id}",
             "recommended_tools": rec_tools
@@ -207,6 +291,8 @@ class TicketClassifier:
         result.cluster_id = cluster_info["cluster_id"]
         result.cluster_name = cluster_info["cluster_name"]
         result.specialist_agent = cluster_info["specialist_agent"]
+        result.subtype = cluster_info.get("subtype", "general_operational")
+        result.sub_cluster_name = cluster_info.get("sub_cluster_name")
         result.twin_ticket_id = cluster_info["twin_ticket_id"]
         result.sop_playbook_ref = cluster_info["sop_playbook_ref"]
         result.recommended_tools = cluster_info["recommended_tools"]

@@ -11,8 +11,9 @@ from fastapi import FastAPI, Response, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration
 from app.services.autonomous_scheduler import autonomous_scheduler
+from app.services.job_queue_service import job_queue_service
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,9 +39,11 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"[Database] Notice: Table auto-creation check skipped: {e}")
 
+    job_queue_service.start_worker()
     autonomous_scheduler.start()
     yield
     autonomous_scheduler.stop()
+    job_queue_service.stop_worker()
 
 app = FastAPI(
     title="NexusOps Managed Services Platform",
@@ -81,6 +84,8 @@ app.include_router(notifications.router, prefix="/api/v1")
 app.include_router(mcp.router, prefix="/api/v1")
 app.include_router(events.router, prefix="/api/v1")
 app.include_router(analytics.router, prefix="/api/v1")
+app.include_router(tenant_repositories.router, prefix="/api/v1")
+app.include_router(github_integration.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():

@@ -161,7 +161,7 @@ export function ResolutionWorkspacePage() {
   const isPasswordResetTicket = ticketFullText.includes('password') && (ticketFullText.includes('reset') || ticketFullText.includes('unlock') || ticketFullText.includes('change') || ticketFullText.includes('pwd'));
 
   let specialistName = ticket?.specialistAgent || planData?.specialist_agent || liveRun?.specialist_agent || planData?.agent_assigned || liveRun?.agent_assigned;
-  if (!specialistName) {
+  if (!specialistName || typeof specialistName !== 'string') {
     const rawSteps = planData?.proposed_plan || planData?.operations || planData?.proposed_steps || [];
     const stepsArr = Array.isArray(rawSteps) ? rawSteps : [];
     const stepStr = JSON.stringify(stepsArr).toLowerCase();
@@ -184,23 +184,28 @@ export function ResolutionWorkspacePage() {
       specialistName = "IdentityAccessAgent (Cluster 1)";
     }
   }
+  specialistName = String(specialistName || 'IdentityAccessAgent');
 
-  let step3Action = planData?.plan_summary;
+  let step3Action = typeof planData?.plan_summary === 'string' ? planData.plan_summary : (planData?.plan_summary ? JSON.stringify(planData.plan_summary) : null);
   if (!step3Action) {
     if (Array.isArray(planData?.operations) && planData.operations.length > 0) {
       const firstOp = planData.operations[0];
-      step3Action = `${firstOp?.op || 'Action'}: ${firstOp?.permission_set_name || firstOp?.username_or_email || firstOp?.target_user_id || 'Access Action'}`;
+      const targetEntity = typeof firstOp === 'object' ? (firstOp?.permission_set_name || firstOp?.username_or_email || firstOp?.target_user_id || 'Access Action') : 'Access Action';
+      step3Action = `${firstOp?.op || 'Action'}: ${typeof targetEntity === 'object' ? JSON.stringify(targetEntity) : String(targetEntity)}`;
     } else if (Array.isArray(planData?.proposed_plan) && planData.proposed_plan.length > 0) {
       const firstStep = planData.proposed_plan[0];
-      step3Action = `${firstStep?.action || 'Execute'} ${firstStep?.object_name || 'Record'}`;
+      const objName = typeof firstStep === 'object' ? firstStep?.object_name : 'Record';
+      step3Action = `${firstStep?.action || 'Execute'} ${typeof objName === 'object' ? JSON.stringify(objName) : String(objName || 'Record')}`;
     } else {
       step3Action = "Executes automated resolution plan";
     }
   }
+  step3Action = String(step3Action || "Executes automated resolution plan");
 
   let step4Action = liveRun?.salesforce_id 
-    ? `Verified Salesforce ID: ${liveRun.salesforce_id}` 
+    ? `Verified Salesforce ID: ${typeof liveRun.salesforce_id === 'object' ? JSON.stringify(liveRun.salesforce_id) : String(liveRun.salesforce_id)}` 
     : "Syncs resolution with Salesforce & Jira";
+  step4Action = String(step4Action);
   let workBriefTitle = `${specialistName} Work Brief`;
   let briefBadge = isPendingApproval ? "Approval Gated" : isResolved ? "Resolved & Verified" : "Plan Ready";
   
@@ -481,7 +486,7 @@ export function ResolutionWorkspacePage() {
         <div className="flex items-center gap-2 text-xs font-semibold text-on-surface-variant">
           <button onClick={() => navigate('/tickets')} className="hover:text-on-surface transition-colors font-bold">Tickets</button>
           <span className="text-outline-variant">/</span>
-          <span className="text-on-surface font-extrabold">{ticket.id}</span>
+          <span className="text-on-surface font-extrabold">{String(ticket.id || '')}</span>
           <span className="text-outline-variant">/</span>
           <span className="text-secondary font-bold">AI Agent Resolution Workspace</span>
         </div>
@@ -504,13 +509,13 @@ export function ResolutionWorkspacePage() {
             </span>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-secondary-fixed text-on-secondary-fixed">
               <span className="material-symbols-outlined text-sm">cloud_done</span>
-                {liveRun?.salesforce_id?.startsWith('00Q') ? 'Salesforce Lead Connected' : 
-                 liveRun?.salesforce_id?.startsWith('001') ? 'Salesforce Account Connected' :
-                 (liveRun?.salesforce_id?.startsWith('01I') || liveRun?.salesforce_id?.startsWith('a0')) ? 'Salesforce Custom Object Connected' : 'Salesforce Case Connected'}
+                {String(liveRun?.salesforce_id || '').startsWith('00Q') ? 'Salesforce Lead Connected' : 
+                 String(liveRun?.salesforce_id || '').startsWith('001') ? 'Salesforce Account Connected' :
+                 (String(liveRun?.salesforce_id || '').startsWith('01I') || String(liveRun?.salesforce_id || '').startsWith('a0')) ? 'Salesforce Custom Object Connected' : 'Salesforce Case Connected'}
             </span>
           </div>
           <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight truncate pt-1">
-            {ticket.id}: {ticket.title}
+            {String(ticket.id || '')}: {typeof ticket.title === 'string' ? ticket.title : JSON.stringify(ticket.title || '')}
           </h1>
         </div>
 
@@ -669,7 +674,7 @@ export function ResolutionWorkspacePage() {
             return (
               <div
                 key={idx}
-                style={{ clipPath: window.innerWidth >= 768 ? clipPathStyle : undefined }}
+                style={{ clipPath: typeof window !== 'undefined' && window.innerWidth >= 768 ? clipPathStyle : undefined }}
                 className={`relative px-5 py-3.5 flex flex-col justify-center gap-1 transition-all duration-300 ${
                   idx > 0 ? 'md:-ml-3.5' : ''
                 } ${
@@ -783,7 +788,7 @@ export function ResolutionWorkspacePage() {
                   <span className="material-symbols-outlined text-sm text-amber-800">shield</span>
                   Why Approval is Required &amp; System Impact:
                 </span>
-                <p className="text-amber-950 text-xs font-bold leading-relaxed">{planData.classification.complexity_reason}</p>
+                <p className="text-amber-950 text-xs font-bold leading-relaxed">{typeof planData.classification.complexity_reason === 'string' ? planData.classification.complexity_reason : JSON.stringify(planData.classification.complexity_reason)}</p>
               </div>
             )}
 
@@ -810,8 +815,8 @@ export function ResolutionWorkspacePage() {
                       </tr>
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Profile</td>
-                        <td className="px-3 py-2 font-mono">{planData?.before?.profile || 'None'}</td>
-                        <td className="px-3 py-2 font-mono text-primary font-bold">{planData?.expected_after?.profile || 'None'}</td>
+                        <td className="px-3 py-2 font-mono">{typeof planData?.before?.profile === 'object' ? JSON.stringify(planData.before.profile) : String(planData?.before?.profile || 'None')}</td>
+                        <td className="px-3 py-2 font-mono text-primary font-bold">{typeof planData?.expected_after?.profile === 'object' ? JSON.stringify(planData.expected_after.profile) : String(planData?.expected_after?.profile || 'None')}</td>
                       </tr>
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Permission Sets</td>
@@ -930,10 +935,10 @@ export function ResolutionWorkspacePage() {
                   Specialist Cluster
                 </span>
                 <span className="font-bold text-on-surface text-xs truncate">
-                  {ticket.clusterName || planData?.cluster_name || "Cluster 1: Identity, Access & User Lifecycle"}
+                  {typeof ticket.clusterName === 'string' ? ticket.clusterName : (planData?.cluster_name || "Cluster 1: Identity, Access & User Lifecycle")}
                 </span>
                 <span className="text-[10px] text-secondary font-mono font-semibold">
-                  {specialistName || "IdentityAccessAgent"}
+                  {typeof specialistName === 'string' ? specialistName : "IdentityAccessAgent"}
                 </span>
               </div>
 
@@ -943,7 +948,7 @@ export function ResolutionWorkspacePage() {
                   Canonical Twin Ticket
                 </span>
                 <span className="font-mono font-bold text-on-surface text-xs">
-                  {planData?.twin_ticket_id || (ticket.id === 'CRAFT-11' ? 'CBBAU-1046' : ticket.id === 'KAN-13' ? 'CBBAU-2104' : 'TWIN-CANONICAL-4340')}
+                  {String(planData?.twin_ticket_id || (ticket?.id === 'CRAFT-11' ? 'CBBAU-1046' : ticket?.id === 'KAN-13' ? 'CBBAU-2104' : 'TWIN-CANONICAL-4340'))}
                 </span>
                 <span className="text-[10px] text-on-surface-variant font-medium">
                   RAG Hybrid Pattern Match
@@ -956,7 +961,7 @@ export function ResolutionWorkspacePage() {
                   Confluence Runbook SOP
                 </span>
                 <span className="font-mono font-bold text-blue-700 text-xs truncate">
-                  {planData?.sop_playbook_ref || (ticket.id?.startsWith('CRAFT') ? 'SOP-SEC-101 / Live IS Space' : 'SOP-ADMIN-202')}
+                  {String(planData?.sop_playbook_ref || (ticket?.id?.startsWith('CRAFT') ? 'SOP-SEC-101 / Live IS Space' : 'SOP-ADMIN-202'))}
                 </span>
                 <a
                   href="https://forcecloudlabs-team.atlassian.net/wiki/spaces/IS"
@@ -1001,13 +1006,13 @@ export function ResolutionWorkspacePage() {
                 </span>
                 {liveRun?.fallback_category && (
                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700">
-                    {liveRun.fallback_category}
+                    {String(liveRun.fallback_category || '')}
                   </span>
                 )}
               </div>
               {liveRun?.human_remediation_guidance?.remediation_steps && Array.isArray(liveRun.human_remediation_guidance.remediation_steps) && liveRun.human_remediation_guidance.remediation_steps.length > 0 ? (
                 <div className="space-y-2 pt-1">
-                  <p className="font-normal text-on-surface leading-normal">{liveRun.human_remediation_guidance.root_cause}</p>
+                  <p className="font-normal text-on-surface leading-normal">{typeof liveRun.human_remediation_guidance.root_cause === 'string' ? liveRun.human_remediation_guidance.root_cause : JSON.stringify(liveRun.human_remediation_guidance.root_cause || '')}</p>
                   <div className="bg-surface-container-lowest p-2.5 rounded border border-outline-variant/20 space-y-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">3-Step Resolution Guide:</span>
                     <ol className="list-decimal list-inside space-y-1 text-xs text-on-surface font-normal">
@@ -1019,11 +1024,11 @@ export function ResolutionWorkspacePage() {
                 </div>
               ) : (liveRun?.tool_used && liveRun?.status === 'completed') ? (
                 <span>
-                  AI Reasoner selected tool: <strong className="font-mono text-secondary">{liveRun.tool_used}</strong>. Executed on Salesforce org. Created Record ID: <strong className="font-mono text-on-surface">{liveRun.salesforce_id || 'Success'}</strong>.
+                  AI Reasoner selected tool: <strong className="font-mono text-secondary">{typeof liveRun.tool_used === 'object' ? JSON.stringify(liveRun.tool_used) : String(liveRun.tool_used)}</strong>. Executed on Salesforce org. Created Record ID: <strong className="font-mono text-on-surface">{typeof liveRun.salesforce_id === 'object' ? JSON.stringify(liveRun.salesforce_id) : String(liveRun.salesforce_id || 'Success')}</strong>.
                 </span>
               ) : (liveRun?.status === 'awaiting_approval' || planData?.status === 'PENDING_APPROVAL') ? (
                 <span>
-                  AI Reasoner generated plan: <strong className="font-mono text-amber-700">{planData?.plan_summary || liveRun?.tool_used || 'Awaiting Approval'}</strong>. Execution paused awaiting authorization.
+                  AI Reasoner generated plan: <strong className="font-mono text-amber-700">{typeof (planData?.plan_summary || liveRun?.tool_used) === 'object' ? JSON.stringify(planData?.plan_summary || liveRun?.tool_used) : String(planData?.plan_summary || liveRun?.tool_used || 'Awaiting Approval')}</strong>. Execution paused awaiting authorization.
                 </span>
               ) : (executionError || liveRun?.error || liveRun?.status === 'error') ? (
                 <div className="space-y-1 text-rose-950">
@@ -1032,13 +1037,13 @@ export function ResolutionWorkspacePage() {
                     Execution Blocker Detail:
                   </span>
                   <div className="p-2.5 rounded bg-rose-100/90 border border-rose-300 font-mono text-xs whitespace-pre-wrap break-all text-rose-950 font-semibold">
-                    {executionError || liveRun?.error || 'Operation execution encountered a blocker.'}
+                    {typeof (executionError || liveRun?.error) === 'object' ? JSON.stringify(executionError || liveRun?.error) : String(executionError || liveRun?.error || 'Operation execution encountered a blocker.')}
                   </div>
                 </div>
               ) : ticket.agentReasoningText ? (
-                ticket.agentReasoningText
+                typeof ticket.agentReasoningText === 'string' ? ticket.agentReasoningText : JSON.stringify(ticket.agentReasoningText)
               ) : (
-                `Awaiting execution. AI Reasoner is prepared to ingest ticket ${ticket.id} and delegate to ${specialistName}.`
+                `Awaiting execution. AI Reasoner is prepared to ingest ticket ${String(ticket.id || '')} and delegate to ${specialistName}.`
               )}
             </div>
 
@@ -1053,7 +1058,7 @@ export function ResolutionWorkspacePage() {
                       <div className="flex items-start gap-2 min-w-0">
                         <span className="text-on-surface shrink-0 font-bold">{timeStr}</span>
                         <span className={`truncate ${s.status === 'running' ? 'text-secondary font-bold animate-pulse' : 'text-on-surface'}`}>
-                          {s.step} {s.detail ? `— ${s.detail}` : ''}
+                          {typeof s.step === 'string' ? s.step : JSON.stringify(s.step || '')} {s.detail ? `— ${typeof s.detail === 'string' ? s.detail : JSON.stringify(s.detail)}` : ''}
                         </span>
                       </div>
                       <span className={`text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded shrink-0 ${
@@ -1061,16 +1066,16 @@ export function ResolutionWorkspacePage() {
                         s.status === 'running' ? 'bg-blue-100 text-blue-800 animate-pulse' :
                         s.status === 'error' ? 'bg-rose-100 text-rose-800' : 'bg-surface-container text-on-surface-variant'
                       }`}>
-                        {s.status}
+                        {String(s.status || '')}
                       </span>
                     </div>
                   );
                 })
               ) : ticket.isResolvedByClaude || ticket.agentReasoningText ? (
                 <>
-                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Ingest</span><span>Ticket Ingestion Agent received request {ticket.id}</span></div>
+                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Ingest</span><span>Ticket Ingestion Agent received request {String(ticket.id || '')}</span></div>
                   <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Reasoner</span><span className="text-secondary font-bold">AI Reasoner evaluated and executed resolution</span></div>
-                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Salesforce</span><span className="text-on-surface font-extrabold">Salesforce Sync created record {liveRun?.salesforce_id || ticket.sfdcCaseId}</span></div>
+                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Salesforce</span><span className="text-on-surface font-extrabold">Salesforce Sync created record {String(liveRun?.salesforce_id || ticket.sfdcCaseId || '')}</span></div>
                   <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Jira Sync</span><span>Jira comment and ticket status synchronized</span></div>
                 </>
               ) : (
@@ -1097,12 +1102,12 @@ export function ResolutionWorkspacePage() {
             <div className="space-y-2.5 text-xs font-semibold">
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">
-                  {liveRun?.salesforce_id?.startsWith('001') ? 'Account Record ID' : 
-                   liveRun?.salesforce_id?.startsWith('00Q') ? 'Lead Record ID' : 
-                   (liveRun?.salesforce_id?.startsWith('01I') || liveRun?.salesforce_id?.startsWith('a0')) ? 'Custom Object ID' : 'Salesforce Record ID'}
+                  {String(liveRun?.salesforce_id || '').startsWith('001') ? 'Account Record ID' : 
+                   String(liveRun?.salesforce_id || '').startsWith('00Q') ? 'Lead Record ID' : 
+                   (String(liveRun?.salesforce_id || '').startsWith('01I') || String(liveRun?.salesforce_id || '').startsWith('a0')) ? 'Custom Object ID' : 'Salesforce Record ID'}
                 </span>
                 <code className="font-mono font-extrabold text-xs text-secondary">
-                  {isResolved ? (liveRun?.salesforce_id || ticket.sfdcCaseId || 'Synced') : 'Pending Execution'}
+                  {isResolved ? String(liveRun?.salesforce_id || ticket.sfdcCaseId || 'Synced') : 'Pending Execution'}
                 </code>
               </div>
               <div className="flex items-center justify-between">
@@ -1152,11 +1157,13 @@ export function ResolutionWorkspacePage() {
             <div className="space-y-3 text-sm font-medium">
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Key</span>
-                <code className="font-mono text-xs font-extrabold text-secondary">{ticket.id}</code>
+                <code className="font-mono text-xs font-extrabold text-secondary">{String(ticket.id || '')}</code>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Reporter</span>
-                <span className="text-on-surface font-semibold">{ticket.reporter || 'Manya Vishwakarma'}</span>
+                <span className="text-on-surface font-semibold">
+                  {typeof ticket.reporter === 'object' ? (ticket.reporter?.displayName || 'Manya Vishwakarma') : String(ticket.reporter || 'Manya Vishwakarma')}
+                </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Target Org</span>
@@ -1164,7 +1171,7 @@ export function ResolutionWorkspacePage() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Priority</span>
-                <span className="font-bold text-on-surface">{ticket.severity || 'Medium'}</span>
+                <span className="font-bold text-on-surface">{String(ticket.severity || 'Medium')}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
@@ -1182,7 +1189,7 @@ export function ResolutionWorkspacePage() {
             </span>
             <div className="p-4 rounded-lg bg-surface-container-low text-xs font-medium text-on-surface leading-relaxed relative overflow-hidden border border-outline-variant/15">
               <div className="absolute left-0 top-0 bottom-0 w-1 bg-secondary"></div>
-              "{ticket.summary}"
+              "{typeof ticket.summary === 'string' ? ticket.summary : (typeof ticket.title === 'string' ? ticket.title : JSON.stringify(ticket.summary || ''))}"
             </div>
           </div>
         </div>

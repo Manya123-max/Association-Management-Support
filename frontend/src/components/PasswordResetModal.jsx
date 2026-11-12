@@ -44,12 +44,20 @@ export function PasswordResetModal({
 
   const targetEmail = useMemo(() => {
     const emailMatch = combined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-    return emailMatch ? emailMatch[0] : (ticket?.reporter || 'intotech7@gmail.com');
+    if (emailMatch) return emailMatch[0];
+    const rep = ticket?.reporter;
+    if (typeof rep === 'string' && rep.includes('@')) return rep;
+    if (typeof rep === 'object' && rep?.emailAddress) return rep.emailAddress;
+    return 'intotech7@gmail.com';
   }, [combined, ticket]);
 
   const targetName = useMemo(() => {
     const nameMatch = combined.match(/(?:for|user|name|assignee):\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/i);
-    return nameMatch ? nameMatch[1] : (ticket?.reporter || 'Suriya Kris');
+    if (nameMatch) return nameMatch[1];
+    const rep = ticket?.reporter;
+    if (typeof rep === 'string') return rep;
+    if (typeof rep === 'object' && rep?.displayName) return rep.displayName;
+    return 'Suriya Kris';
   }, [combined, ticket]);
 
   // Initialise with a secure generated password whenever modal opens

@@ -318,20 +318,26 @@ export function TicketsQueuePage() {
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <div className="flex flex-col gap-1">
-                          <span className="font-semibold text-sm text-on-surface leading-tight">{t.reporter || t.customer || 'Jira User'}</span>
+                          <span className="font-semibold text-sm text-on-surface leading-tight">
+                            {typeof t.reporter === 'object' ? (t.reporter?.displayName || t.reporter?.name || 'Jira User') : String(t.reporter || t.customer || 'Jira User')}
+                          </span>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200/60 font-mono">
                               <span className="w-1.5 h-1.5 rounded-full bg-purple-600"></span>
-                              {t.specialistAgent || t.agentAssigned || 'IdentityAccessAgent'}
+                              {typeof (t.specialistAgent || t.agentAssigned) === 'string' ? (t.specialistAgent || t.agentAssigned) : 'IdentityAccessAgent'}
                             </span>
                           </div>
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col gap-1">
-                          <span className="font-semibold text-sm truncate max-w-md text-on-surface" title={t.title}>{t.title}</span>
+                          <span className="font-semibold text-sm truncate max-w-md text-on-surface" title={typeof t.title === 'string' ? t.title : ''}>
+                            {typeof t.title === 'string' ? t.title : JSON.stringify(t.title || '')}
+                          </span>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs text-on-surface-variant truncate max-w-sm">{t.summary}</span>
+                            <span className="text-xs text-on-surface-variant truncate max-w-sm">
+                              {typeof t.summary === 'string' ? t.summary : JSON.stringify(t.summary || '')}
+                            </span>
                             <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200/60 shrink-0">
                               Cluster {t.clusterId || 1}: {t.clusterName?.replace(/Cluster \d+:\s*/, '') || 'Identity & Access'}
                             </span>

@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     sharepoint_client_secret: str = Field(default="", env="SHAREPOINT_CLIENT_SECRET")
     sharepoint_site_id: str = Field(default="", env="SHAREPOINT_SITE_ID")
     github_token: str = Field(default="", env="GITHUB_TOKEN")
+    github_app_id: str = Field(default="", env="GITHUB_APP_ID")
+    github_app_slug: str = Field(default="ams-code-engineering", env="GITHUB_APP_SLUG")
+    github_app_private_key: str = Field(default="", env="GITHUB_APP_PRIVATE_KEY")
+    github_app_private_key_path: str = Field(default="", env="GITHUB_APP_PRIVATE_KEY_PATH")
+    github_webhook_secret: str = Field(default="", env="GITHUB_WEBHOOK_SECRET")
+    ams_public_url: str = Field(default="http://localhost:3001", env="AMS_PUBLIC_URL")
     gitlab_token: str = Field(default="", env="GITLAB_TOKEN")
     git_repo_path: str = Field(default="", env="GIT_REPO_PATH")
 

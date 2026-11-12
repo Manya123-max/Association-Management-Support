@@ -7,6 +7,12 @@
 **/.env.*
 backend/.env
 backend/.env.*
+*.pem
+**/*.pem
+*.key
+**/*.key
+secrets/
+**/secrets/
 
 # Git and OS Metadata
 .DS_Store

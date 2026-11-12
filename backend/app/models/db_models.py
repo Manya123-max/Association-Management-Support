@@ -9,10 +9,27 @@ from app.db.session import Base
 def utc_now():
     return datetime.now(timezone.utc)
 
+class Tenant(Base):
+    __tablename__ = "tenants"
+
+    id = Column(String(64), primary_key=True)                      # e.g. "tenant_default", "tenant_acme"
+    name = Column(String(255), nullable=False)                     # e.g. "Default Organization", "Acme Corp"
+    slug = Column(String(64), unique=True, nullable=False, index=True) # e.g. "default", "acme"
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    # Relationships
+    projects = relationship("Project", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+    github_installations = relationship("GitHubInstallation", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+    github_repositories = relationship("GitHubRepository", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+    project_repository_mappings = relationship("ProjectRepositoryMapping", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+
 class Project(Base):
     __tablename__ = "projects"
 
     id = Column(String(64), primary_key=True)                      # e.g. "proj_KAN", "proj_DEEP"
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
     jira_project_key = Column(String(32), unique=True, nullable=False, index=True) # e.g. "KAN", "DEEP", "NRUC"
     jira_project_id = Column(String(64), nullable=False)            # e.g. "10001"
     name = Column(String(255), nullable=False)                      # e.g. "Salesforce Helpdesk"
@@ -23,9 +40,11 @@ class Project(Base):
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     # Relationships
+    tenant = relationship("Tenant", back_populates="projects", lazy="selectin")
     config = relationship("ProjectConfig", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
     tickets = relationship("Ticket", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
     sync_state = relationship("SyncState", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
+    repository_mappings = relationship("ProjectRepositoryMapping", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
 
 class ProjectConfig(Base):
     __tablename__ = "project_config"
@@ -167,3 +186,73 @@ class WebhookDelivery(Base):
     ticket_id = Column(String(64), nullable=True)
     payload = Column(JSON, nullable=False)
     processed_at = Column(DateTime(timezone=True), default=utc_now, index=True)
+
+class GitHubInstallation(Base):
+    __tablename__ = "github_installations"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"gh_inst_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    installation_id = Column(BigInteger, nullable=False, index=True)
+    account_login = Column(String(255), nullable=False)
+    account_type = Column(String(32), default="Organization", nullable=False)
+    app_slug = Column(String(128), nullable=True)
+    target_type = Column(String(32), default="Organization", nullable=False)
+    permissions = Column(JSON, default=dict)
+    events = Column(JSON, default=list)
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    installed_by = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "installation_id", name="uq_tenant_github_installation"),
+    )
+
+    tenant = relationship("Tenant", back_populates="github_installations", lazy="selectin")
+    repositories = relationship("GitHubRepository", back_populates="installation", cascade="all, delete-orphan", lazy="selectin")
+
+class GitHubRepository(Base):
+    __tablename__ = "github_repositories"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"gh_repo_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    installation_id = Column(String(64), ForeignKey("github_installations.id", ondelete="CASCADE"), nullable=False, index=True)
+    github_repo_id = Column(BigInteger, nullable=False, index=True)
+    repo_name = Column(String(255), nullable=False)
+    full_name = Column(String(512), nullable=False)
+    is_private = Column(Boolean, default=True, nullable=False)
+    default_branch = Column(String(64), default="main", nullable=False)
+    archived = Column(Boolean, default=False, nullable=False)
+    permissions = Column(JSON, default=dict)
+    topics = Column(JSON, default=list)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "full_name", name="uq_tenant_repo_fullname"),
+    )
+
+    tenant = relationship("Tenant", back_populates="github_repositories", lazy="selectin")
+    installation = relationship("GitHubInstallation", back_populates="repositories", lazy="selectin")
+    project_mappings = relationship("ProjectRepositoryMapping", back_populates="repository", cascade="all, delete-orphan", lazy="selectin")
+
+class ProjectRepositoryMapping(Base):
+    __tablename__ = "project_repository_mappings"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"prm_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    jira_project_key = Column(String(32), ForeignKey("projects.jira_project_key", ondelete="CASCADE"), nullable=False, index=True)
+    repository_id = Column(String(64), ForeignKey("github_repositories.id", ondelete="CASCADE"), nullable=False, index=True)
+    is_primary = Column(Boolean, default=False, nullable=False)
+    branch_mapping_rule = Column(String(128), default="feature/{ticket_id}", nullable=False)
+    auto_pr_enabled = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("jira_project_key", "repository_id", name="uq_project_repo_mapping"),
+    )
+
+    tenant = relationship("Tenant", back_populates="project_repository_mappings", lazy="selectin")
+    project = relationship("Project", back_populates="repository_mappings", lazy="selectin")
+    repository = relationship("GitHubRepository", back_populates="project_mappings", lazy="selectin")
