@@ -1,0 +1,45 @@
+playbook_id: PB-USER-05-REPLICATE
+name: "User Access Replication from Reference User"
+task_category: "Access Control & Security Profiles"
+trigger_matches:
+  - "clone access"
+  - "replicate permissions"
+  - "same access as"
+  - "mirror access"
+  - "copy user permissions"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Identity & Access Management Team"
+reviewed_at: "2026-10-25"
+version: "1.0.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_query_user"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_assign_permission_set"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Assign Permission Sets"
+    - "View Setup and Configuration"
+  requester_needs: "Line Manager Approval"
+target_objects:
+  - "User"
+  - "PermissionSetAssignment"
+approver_roles:
+  - "salesforce_admin"
+standard_steps:
+  - "1. Query reference user's assigned Permission Sets, Public Groups, and Package Licenses."
+  - "2. Diff against target user's current assignments to build an exact grant delta."
+  - "3. Filter out prohibited administrator permission sets governed by SFDC-SEC-POL-202."
+  - "4. Present access comparison matrix in Human Approval Modal."
+  - "5. Upsert permission set assignments upon approval and log audit summary to Jira."
+

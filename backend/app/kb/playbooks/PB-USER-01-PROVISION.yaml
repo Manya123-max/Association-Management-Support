@@ -1,0 +1,47 @@
+playbook_id: PB-USER-01-PROVISION
+name: "New User Creation & Profile Assignment"
+task_category: "User Provisioning & Offboarding"
+trigger_matches:
+  - "create user"
+  - "new hire"
+  - "provision user"
+  - "onboard user"
+  - "add new user"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Identity & Access Management Team"
+reviewed_at: "2026-10-25"
+version: "1.2.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_query_user"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_provision_user"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Manage Users"
+    - "Assign Profiles and Roles"
+  requester_needs: "Line Manager or HR Ticket Authorization"
+target_objects:
+  - "User"
+  - "Profile"
+  - "UserRole"
+approver_roles:
+  - "salesforce_admin"
+  - "it_helpdesk_lead"
+standard_steps:
+  - "1. Query target Salesforce organization to ensure active Salesforce user license availability."
+  - "2. Verify username uniqueness and ensure email matches corporate enterprise domain."
+  - "3. Construct user payload assigning baseline Standard Profile and appropriate Role hierarchy."
+  - "4. Present proposed configuration in Dry-Run Modal for human lead approval."
+  - "5. Execute user provision via Salesforce REST API, trigger welcome email, and comment back to Jira."
+

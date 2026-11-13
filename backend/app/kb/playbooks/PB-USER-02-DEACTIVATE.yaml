@@ -1,0 +1,45 @@
+playbook_id: PB-USER-02-DEACTIVATE
+name: "Leaver Account Deactivation & Session Freeze"
+task_category: "User Provisioning & Offboarding"
+trigger_matches:
+  - "deactivate user"
+  - "offboarding"
+  - "freeze user"
+  - "disable account"
+  - "terminate access"
+risk_tier: 2
+default_execution_mode: "Human Approval Required"
+owner: "Security Operations & IAM"
+reviewed_at: "2026-10-25"
+version: "1.1.0"
+required_tools:
+  - name: "jira_get_issue"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_query_user"
+    mode: "read"
+    risk_tier: 1
+  - name: "salesforce_deactivate_user"
+    mode: "write"
+    risk_tier: 2
+  - name: "jira_add_comment"
+    mode: "write"
+    risk_tier: 2
+salesforce_permissions:
+  integration_user:
+    - "API Enabled"
+    - "Manage Users"
+  requester_needs: "HR Termination Notice or Security Ticket"
+target_objects:
+  - "User"
+  - "UserLogin"
+approver_roles:
+  - "security_lead"
+  - "salesforce_admin"
+standard_steps:
+  - "1. Look up target User record by FederationIdentifier or corporate email address."
+  - "2. Check for ownership of active open Opportunities, Accounts, or Workflow default steps."
+  - "3. Present deactivation impact analysis in Approval Plan."
+  - "4. Set IsActive=false and UserLogin.IsFrozen=true via Salesforce API."
+  - "5. Revoke active OAuth sessions and record audit trail on Jira ticket."
+
