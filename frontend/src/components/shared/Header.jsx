@@ -1,4 +1,5 @@
 import React from 'react';
+import { Search, PanelLeft, X } from 'lucide-react';
 import { useSearch } from '../../context/SearchContext';
 import { NotificationBell } from './NotificationBell';
 
