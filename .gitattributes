@@ -1,0 +1,19 @@
+# Exclude secrets, dependencies, and local artifacts from git archive bundles
+.env export-ignore
+*.env export-ignore
+.env.* export-ignore
+node_modules export-ignore
+**/node_modules export-ignore
+.git export-ignore
+.gitignore export-ignore
+.gitattributes export-ignore
+.vscode export-ignore
+.idea export-ignore
+.sf export-ignore
+*.zip export-ignore
+*.log export-ignore
+__pycache__ export-ignore
+**/__pycache__ export-ignore
+dist export-ignore
+**/dist export-ignore
+

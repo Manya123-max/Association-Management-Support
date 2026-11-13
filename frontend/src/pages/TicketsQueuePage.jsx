@@ -317,18 +317,30 @@ export function TicketsQueuePage() {
                         </div>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex flex-col gap-0.5">
+                        <div className="flex flex-col gap-1">
                           <span className="font-semibold text-sm text-on-surface leading-tight">{t.reporter || t.customer || 'Jira User'}</span>
-                          <span className="text-xs text-on-surface-variant font-medium">Assignee: <strong className="text-on-surface font-semibold">{t.agentAssigned || t.assignee || 'AI Reasoner'}</strong></span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200/60 font-mono">
+                              <span className="w-1.5 h-1.5 rounded-full bg-purple-600"></span>
+                              {t.specialistAgent || t.agentAssigned || 'IdentityAccessAgent'}
+                            </span>
+                          </div>
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col gap-1">
                           <span className="font-semibold text-sm truncate max-w-md text-on-surface" title={t.title}>{t.title}</span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-xs text-on-surface-variant truncate max-w-sm">{t.summary}</span>
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold bg-surface-container-high text-on-surface-variant shrink-0">
-                              Project: {projectId} | Risk: {t.securityRisk || 'Secure'}
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200/60 shrink-0">
+                              Cluster {t.clusterId || 1}: {t.clusterName?.replace(/Cluster \d+:\s*/, '') || 'Identity & Access'}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border shrink-0 ${
+                              t.tier === 'L3' || t.governanceTier?.includes('L3') ? 'bg-red-50 text-red-700 border-red-200' :
+                              t.tier === 'L2' || t.governanceTier?.includes('L2') || t.requiresApproval ? 'bg-amber-50 text-amber-700 border-amber-200' :
+                              'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}>
+                              {t.tier || (t.requiresApproval ? 'L2 Gated' : 'L1 Autonomous')}
                             </span>
                           </div>
                         </div>

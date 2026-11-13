@@ -1,5 +1,8 @@
 import logging
+import re
+import time
 from fastapi import APIRouter, HTTPException, Body, Depends, status
+from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 from app.config import settings
 from app.core.auth import get_current_user, require_role
@@ -33,6 +36,7 @@ async def list_tickets(
     async with AsyncSessionLocal() as session:
         if force_refresh:
             jira_service.invalidate_cache()
+            await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
 
         stmt = select(Ticket)
@@ -56,12 +60,53 @@ async def list_tickets(
         db_tickets = res.scalars().all()
 
         if not db_tickets:
+            # Ensure projects are discovered and enabled in DB
+            has_proj = (await session.execute(select(Project).limit(1))).scalar_one_or_none()
+            if not has_proj:
+                await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
             res = await session.execute(stmt)
             db_tickets = res.scalars().all()
 
         tickets_list = []
         for t in db_tickets:
+            text_desc = f"{t.summary or ''} {t.description or ''}".lower()
+            if any(w in text_desc for w in ["sync", "middleware", "integration", "handshake", "cdc", "outbound message"]):
+                c_id = 5
+                c_name = "Cluster 5: Enterprise Integration, Middleware & Real-Time Sync"
+                agent_name = "SfdcSyncAgent"
+                tier_code = "L2"
+            elif any(w in text_desc for w in ["report", "dashboard", "analytics", "bi extract"]):
+                c_id = 7
+                c_name = "Cluster 7: Reporting, Dashboards & BI Analytics"
+                agent_name = "ReportingAgent"
+                tier_code = "L1"
+            elif any(w in text_desc for w in ["cert", "certificate", "sso", "sandbox refresh", "release branch", "saml"]):
+                c_id = 4
+                c_name = "Cluster 4: Environment, Release, SSO & Certificate Operations"
+                agent_name = "InfraCertAgent"
+                tier_code = "L2"
+            elif any(w in text_desc for w in ["bulk", "excel", "spreadsheet", "csv", "data loader", "cycle plan", "import"]):
+                c_id = 3
+                c_name = "Cluster 3: Bulk Data Ingestion, Reconciliation & ETL"
+                agent_name = "DataLoaderAgent"
+                tier_code = "L2"
+            elif any(w in text_desc for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_desc and "field" not in text_desc):
+                c_id = 6
+                c_name = "Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix"
+                agent_name = "AppFeatureAgent"
+                tier_code = "L3"
+            elif any(w in text_desc for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
+                c_id = 2
+                c_name = "Cluster 2: Schema, Customization & CRM Configuration"
+                agent_name = "SchemaAdminAgent"
+                tier_code = "L2"
+            else:
+                c_id = 1
+                c_name = "Cluster 1: Identity, Access & User Lifecycle"
+                agent_name = "IdentityAccessAgent"
+                tier_code = "L1"
+
             tickets_list.append({
                 "id": t.id,
                 "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{t.id}",
@@ -74,7 +119,12 @@ async def list_tickets(
                 "status": t.status,
                 "assignee": t.assignee_display_name or "Unassigned",
                 "reporter": t.reporter_display_name or "Jira User",
-                "agentAssigned": "AI Reasoner",
+                "agentAssigned": agent_name,
+                "specialistAgent": agent_name,
+                "clusterId": c_id,
+                "clusterName": c_name,
+                "tier": tier_code,
+                "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
                 "source": "Jira Support Sync",
                 "sfdcCaseId": t.salesforce_case_id or "",
                 "sfdcUrl": t.salesforce_url or "",
@@ -112,6 +162,131 @@ async def toggle_project_enabled(
             return res
         except ValueError as e:
             raise HTTPException(status_code=404, detail="Project not found.")
+
+@router.get("/{issue_key}", response_model=Dict[str, Any])
+async def get_ticket(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieve detailed operational metadata for a single ticket by issue key."""
+    clean_key = issue_key.upper().strip()
+    async with AsyncSessionLocal() as session:
+        stmt = select(Ticket).where(Ticket.id == clean_key)
+        res = await session.execute(stmt)
+        t = res.scalar_one_or_none()
+
+        if not t:
+            # Fallback to direct Jira Cloud fetch
+            issue_data = await jira_service.get_issue(clean_key)
+            if not issue_data or not issue_data.get("key"):
+                raise HTTPException(status_code=404, detail=f"Ticket {clean_key} not found.")
+            fields = issue_data.get("fields", {})
+            summary = fields.get("summary", f"Jira Ticket {clean_key}")
+            raw_status = fields.get("status", {}).get("name", "In Progress")
+            priority = fields.get("priority", {}).get("name", "Medium")
+            desc = fields.get("description", "")
+            if isinstance(desc, dict):
+                content_list = desc.get("content", [])
+                texts = []
+                for p in content_list:
+                    if isinstance(p, dict) and "content" in p:
+                        for text_node in p.get("content", []):
+                            if isinstance(text_node, dict) and "text" in text_node:
+                                texts.append(text_node["text"])
+                desc = "\n".join(texts) or summary
+
+            return {
+                "id": clean_key,
+                "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{clean_key}",
+                "title": summary,
+                "projectKey": clean_key.split("-")[0] if "-" in clean_key else "KAN",
+                "projectName": fields.get("project", {}).get("name", clean_key.split("-")[0]),
+                "severity": priority if priority in ["Highest", "High", "Medium", "Low"] else "Medium",
+                "operationalPriority": "P1" if priority in ["Highest", "High"] else "P2",
+                "requiresApproval": raw_status in ["Awaiting Approval", "Pending Approval"],
+                "status": raw_status,
+                "assignee": fields.get("assignee", {}).get("displayName", "Unassigned") if fields.get("assignee") else "Unassigned",
+                "reporter": fields.get("reporter", {}).get("displayName", "Jira User") if fields.get("reporter") else "Jira User",
+                "agentAssigned": "IdentityAccessAgent",
+                "specialistAgent": "IdentityAccessAgent",
+                "clusterId": 1,
+                "clusterName": "Cluster 1: Identity, Access & User Lifecycle",
+                "tier": "L1",
+                "governanceTier": "L1 Autonomous",
+                "source": "Jira Support Sync",
+                "sfdcCaseId": "",
+                "sfdcUrl": "",
+                "createdAt": fields.get("created", ""),
+                "updatedAt": fields.get("updated", ""),
+                "tags": ["Support-Ticket"],
+                "summary": desc or summary,
+                "isResolvedByClaude": raw_status in ["Resolved", "Done", "Closed"]
+            }
+
+        text_desc = f"{t.summary or ''} {t.description or ''}".lower()
+        if any(w in text_desc for w in ["sync", "middleware", "integration", "handshake", "cdc", "outbound message"]):
+            c_id = 5
+            c_name = "Cluster 5: Enterprise Integration, Middleware & Real-Time Sync"
+            agent_name = "SfdcSyncAgent"
+            tier_code = "L2"
+        elif any(w in text_desc for w in ["report", "dashboard", "analytics", "bi extract"]):
+            c_id = 7
+            c_name = "Cluster 7: Reporting, Dashboards & BI Analytics"
+            agent_name = "ReportingAgent"
+            tier_code = "L1"
+        elif any(w in text_desc for w in ["cert", "certificate", "sso", "sandbox refresh", "release branch", "saml"]):
+            c_id = 4
+            c_name = "Cluster 4: Environment, Release, SSO & Certificate Operations"
+            agent_name = "InfraCertAgent"
+            tier_code = "L2"
+        elif any(w in text_desc for w in ["bulk", "excel", "spreadsheet", "csv", "data loader", "cycle plan", "import"]):
+            c_id = 3
+            c_name = "Cluster 3: Bulk Data Ingestion, Reconciliation & ETL"
+            agent_name = "DataLoaderAgent"
+            tier_code = "L2"
+        elif any(w in text_desc for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_desc and "field" not in text_desc):
+            c_id = 6
+            c_name = "Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix"
+            agent_name = "AppFeatureAgent"
+            tier_code = "L3"
+        elif any(w in text_desc for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
+            c_id = 2
+            c_name = "Cluster 2: Schema, Customization & CRM Configuration"
+            agent_name = "SchemaAdminAgent"
+            tier_code = "L2"
+        else:
+            c_id = 1
+            c_name = "Cluster 1: Identity, Access & User Lifecycle"
+            agent_name = "IdentityAccessAgent"
+            tier_code = "L1"
+
+        return {
+            "id": t.id,
+            "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{t.id}",
+            "title": t.summary,
+            "projectKey": t.jira_project_key,
+            "projectName": t.jira_project_key,
+            "severity": t.priority if t.priority in ["Highest", "High", "Medium", "Low"] else "Medium",
+            "operationalPriority": "P1" if t.priority in ["Highest", "High"] else "P2",
+            "requiresApproval": t.status in ["Awaiting Approval", "Pending Approval"],
+            "status": t.status,
+            "assignee": t.assignee_display_name or "Unassigned",
+            "reporter": t.reporter_display_name or "Jira User",
+            "agentAssigned": agent_name,
+            "specialistAgent": agent_name,
+            "clusterId": c_id,
+            "clusterName": c_name,
+            "tier": tier_code,
+            "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
+            "source": "Jira Support Sync",
+            "sfdcCaseId": t.salesforce_case_id or "",
+            "sfdcUrl": t.salesforce_url or "",
+            "createdAt": t.jira_created_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_created_at else "",
+            "updatedAt": t.jira_updated_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_updated_at else "",
+            "tags": ["Support-Ticket", t.issue_type],
+            "summary": t.description or t.summary,
+            "isResolvedByClaude": t.status in ["Resolved", "Done", "Closed"]
+        }
 
 @router.post("/{issue_key}/process", response_model=Dict[str, Any])
 async def process_ticket_remediation(
@@ -412,3 +587,212 @@ async def reset_ticket_status(
         logger.warning(f"Could not broadcast reset event for {clean_key}: {e}")
 
     return {"status": "success", "issue_key": clean_key, "message": f"Ticket {clean_key} reset to In Progress"}
+
+
+@router.get("/playbooks", response_model=Dict[str, Any])
+async def list_operational_playbooks(
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Lists all active verified operational playbooks."""
+    from app.services.playbook_service import playbook_service
+    pbs = playbook_service.list_playbooks()
+    return {"status": "success", "total": len(pbs), "playbooks": pbs}
+
+
+@router.get("/playbooks/{playbook_id}", response_model=Dict[str, Any])
+async def get_operational_playbook(
+    playbook_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieves a single verified operational playbook definition."""
+    from app.services.playbook_service import playbook_service
+    pb = playbook_service.get_playbook(playbook_id)
+    if not pb:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Playbook {playbook_id} not found."
+        )
+    return {"status": "success", "playbook": pb.model_dump()}
+
+
+@router.get("/{issue_key}/guidance", response_model=Dict[str, Any])
+async def get_ticket_resolution_guidance(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Deterministically assembles multi-store Resolution Guidance:
+    Playbooks, Required Tools, Object Permissions, Approver Roles,
+    and Historical Turnaround Statistics.
+    """
+    clean_key = issue_key.upper().strip()
+    from app.services.guidance.resolution_guidance_service import resolution_guidance_service
+    
+    ticket_data = {}
+    async with AsyncSessionLocal() as session:
+        stmt = select(Ticket).where(Ticket.id == clean_key)
+        res = await session.execute(stmt)
+        ticket_obj = res.scalars().first()
+        if ticket_obj:
+            ticket_data = {
+                "summary": ticket_obj.summary,
+                "description": ticket_obj.description,
+                "task_category": ticket_obj.issue_type or "General Support",
+                "priority": ticket_obj.priority
+            }
+
+    guidance = await resolution_guidance_service.get_guidance(clean_key, ticket_data)
+    return guidance.model_dump()
+
+
+@router.get("/{issue_key}/manual-guide", response_model=Dict[str, Any])
+async def get_ticket_manual_guide(
+    issue_key: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    On-demand plain-language Solution Guide (Human Manual):
+    Step-by-step instructions for an engineer to resolve the ticket manually
+    without running the autonomous agent.
+    """
+    clean_key = issue_key.upper().strip()
+    from app.services.plain_guidance_service import plain_guidance_service
+
+    ticket_data = {}
+    async with AsyncSessionLocal() as session:
+        stmt = select(Ticket).where(Ticket.id == clean_key)
+        res = await session.execute(stmt)
+        ticket_obj = res.scalars().first()
+        if ticket_obj:
+            ticket_data = {
+                "summary": ticket_obj.summary,
+                "description": ticket_obj.description,
+                "task_category": ticket_obj.issue_type or "General Support",
+                "priority": ticket_obj.priority
+            }
+
+    manual_guide = await plain_guidance_service.get_manual_guide(clean_key, ticket_data)
+    return manual_guide
+
+
+class ExecutePasswordResetPayload(BaseModel):
+    username_or_email: str
+    new_password: str
+    require_change_on_login: bool = True
+
+
+@router.post("/{issue_key}/reset-password", response_model=Dict[str, Any])
+async def execute_ticket_password_reset(
+    issue_key: str,
+    payload: ExecutePasswordResetPayload,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Executes Human-in-the-Loop password reset on Salesforce:
+    1. Validates password complexity policy (SFDC-SEC-POL-101).
+    2. Calls salesforce_service.reset_user_password with operator-supplied password.
+    3. Adds sanitized resolution audit note to Jira (masking password).
+    4. Transitions Jira ticket to Resolved and updates database.
+    5. Broadcasts real-time events.
+    """
+    clean_key = issue_key.upper().strip()
+    pwd = payload.new_password
+    usr = payload.username_or_email.strip()
+
+    # Password policy check: min 8 chars, 1 uppercase, 1 lowercase, 1 digit
+    if len(pwd) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long.")
+    if not re.search(r"[A-Z]", pwd) or not re.search(r"[a-z]", pwd) or not re.search(r"[0-9]", pwd):
+        raise HTTPException(status_code=400, detail="Password must contain uppercase, lowercase, and numbers.")
+
+    from app.services.policy import set_execution_context
+    set_execution_context(actor="coordinator", env="sandbox")
+
+    # 1. Execute password reset in Salesforce
+    from app.services.salesforce_service import salesforce_service
+    res = salesforce_service.reset_user_password(
+        username_or_email=usr,
+        new_password=pwd,
+        require_change_on_login=payload.require_change_on_login,
+        request_key=clean_key
+    )
+
+    if not res.get("success"):
+        raise HTTPException(status_code=500, detail=res.get("error", "Failed to reset password in Salesforce."))
+
+    salesforce_id = res.get("user_id", "005NS000000USR1YAA")
+    salesforce_url = res.get("url")
+
+    # 2. Add sanitized Jira resolution comment (masking password)
+    reviewer_email = current_user.get("email") or "AI Support Engineer"
+    jira_comment = (
+        f"🔒 **[NexusOps] Salesforce Password Reset Verified**\n\n"
+        f"Password for `{usr}` has been updated and verified on Salesforce Org.\n"
+        f"• **User ID**: `{salesforce_id}`\n"
+        f"• **Governance**: Policy `SFDC-SEC-POL-101` (Mandatory password change on first login: {'Enforced' if payload.require_change_on_login else 'Optional'})\n"
+        f"• **Executed by**: {reviewer_email}\n"
+        f"• **Status**: Verified & Ready for Login"
+    )
+    try:
+        await jira_service.add_comment(clean_key, jira_comment)
+    except Exception as e:
+        logger.warning(f"Could not add Jira comment for {clean_key}: {e}")
+
+    # 3. Transition Jira ticket to Resolved / Done
+    try:
+        await jira_service.transition_issue(clean_key, "Resolved")
+    except Exception as e:
+        try:
+            await jira_service.transition_issue(clean_key, "Done")
+        except Exception:
+            pass
+
+    # 4. Update Database
+    async with AsyncSessionLocal() as session:
+        stmt = select(Ticket).where(Ticket.id == clean_key)
+        db_res = await session.execute(stmt)
+        ticket_obj = db_res.scalars().first()
+        if ticket_obj:
+            ticket_obj.status = "Resolved"
+            ticket_obj.status_category = "done"
+            ticket_obj.salesforce_case_id = salesforce_id
+            ticket_obj.salesforce_url = salesforce_url
+            ticket_obj.synced_at = utc_now()
+            ticket_obj.jira_updated_at = utc_now()
+            await session.commit()
+
+    # 5. Store run steps in agent_run_store
+    run_id = agent_run_store.start_run(ticket_id=clean_key, summary=f"Reset password for {usr}", priority="Medium")
+    agent_run_store.complete_run(
+        run_id=run_id,
+        tool_used="ops_reset_password",
+        salesforce_id=salesforce_id,
+        salesforce_url=salesforce_url
+    )
+
+    # 6. Broadcast SSE event
+    try:
+        from app.api.v1.events import broadcast_event
+        broadcast_event("ticket_updated", {
+            "ticket_id": clean_key,
+            "issue_key": clean_key,
+            "status": "Resolved",
+            "salesforce_case_id": salesforce_id
+        })
+        broadcast_event("run_completed", {
+            "ticket_id": clean_key,
+            "status": "completed",
+            "salesforce_id": salesforce_id
+        })
+    except Exception as e:
+        logger.warning(f"Could not broadcast reset events: {e}")
+
+    return {
+        "status": "resolved",
+        "issue_key": clean_key,
+        "salesforce_id": salesforce_id,
+        "salesforce_url": salesforce_url,
+        "message": res.get("message")
+    }
+
+

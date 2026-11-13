@@ -149,11 +149,30 @@ export const apiService = {
 
     // Check memory cache first if force is false
     if (!force) {
-      const cached = liveTicketsCache.find(t => t.id.toUpperCase() === cleanId);
+      const cached = liveTicketsCache.find(t => (t?.id && String(t.id).toUpperCase() === cleanId) || (t?.key && String(t.key).toUpperCase() === cleanId));
       if (cached) return cached;
     }
 
-    // Fetch directly from backend REST endpoint
+    // Attempt 1: Fetch directly from /tickets/${cleanId} endpoint
+    try {
+      const t = await api(`/tickets/${cleanId}`);
+      if (t && (t.id || t.key)) {
+        const ticketObj = {
+          ...t,
+          id: t.id || t.key,
+          title: t.title || t.summary || `Ticket ${cleanId}`
+        };
+        const idx = liveTicketsCache.findIndex(cached => (cached?.id && String(cached.id).toUpperCase() === cleanId));
+        if (idx >= 0) {
+          liveTicketsCache[idx] = ticketObj;
+        } else {
+          liveTicketsCache.push(ticketObj);
+        }
+        return ticketObj;
+      }
+    } catch (_) {}
+
+    // Attempt 2: Fetch directly from /jira/issues/${cleanId} endpoint
     try {
       const data = await api(`/jira/issues/${cleanId}`);
       if (data && data.key) {
@@ -325,6 +344,31 @@ export const apiService = {
 
   formatSalesforceUrl(id, rawUrl) {
     return formatSalesforceUrl(id, rawUrl);
+  },
+
+  async getTicketGuidance(issueKey) {
+    if (!issueKey) return null;
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/guidance`).catch(() => null);
+  },
+
+  async getManualGuide(issueKey) {
+    if (!issueKey) return null;
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/manual-guide`).catch(() => null);
+  },
+
+  async getPlaybooks() {
+    return await api('/tickets/playbooks').catch(() => ({ playbooks: [] }));
+  },
+
+  async resetTicketPassword(issueKey, payload) {
+    if (!issueKey) throw new Error("issueKey is required");
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
   },
 
   async getTicketPlan(issueKey) {

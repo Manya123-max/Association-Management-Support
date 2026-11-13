@@ -1,9 +1,8 @@
 import os
-import glob
 import json
 import logging
-import pandas as pd
 from typing import Dict, Any, List, Optional
+
 try:
     from qdrant_client import QdrantClient
     from qdrant_client.http import models as qmodels
@@ -12,203 +11,216 @@ except ImportError:
     HAS_QDRANT = False
 
 logger = logging.getLogger("ingest_analyzed_data")
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-# Default path to analyzed data directory
-ANALYZED_DATA_DIR = r"c:\Users\manya\Downloads\Customer Management Support\analyzed data"
+WORKSPACE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
+DEFAULT_JSONL_PATH = os.path.join(WORKSPACE_ROOT, "backend", "data", "master_unified_tickets.jsonl")
+DEFAULT_OUTPUT_PATH = os.path.join(os.path.dirname(__file__), "ingested_kb_fallback.json")
+
 QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
 QDRANT_PORT = int(os.getenv("QDRANT_PORT", 6333))
 
-class RAGDataIngestor:
+# 7 Standard Cluster Playbook Templates
+CLUSTER_PLAYBOOKS = [
+    {
+        "playbook_id": "SOP-CLUSTER-01-IDENTITY",
+        "cluster_id": 1,
+        "cluster_name": "Cluster 1: Identity, Access & User Lifecycle",
+        "specialist_agent": "IdentityAccessAgent",
+        "default_tier": "L1_AUTONOMOUS",
+        "tools": ["salesforce.query_user", "salesforce.create_user", "salesforce.assign_permission_set", "salesforce.reset_password", "salesforce.deactivate_user"],
+        "sop_rules": "Verify user existence via SOQL -> Resolve target PermissionSetId or ProfileId -> Execute mutation -> Verify readback -> Post resolution audit."
+    },
+    {
+        "playbook_id": "SOP-CLUSTER-02-SCHEMA",
+        "cluster_id": 2,
+        "cluster_name": "Cluster 2: Schema, Customization & CRM Configuration",
+        "specialist_agent": "SchemaAdminAgent",
+        "default_tier": "L2_GATED_APPROVAL",
+        "tools": ["salesforce.tooling_create_custom_field", "salesforce.tooling_update_picklist", "salesforce.metadata_deploy_validation_rule"],
+        "sop_rules": "Enforce '__c' naming convention -> Check for field name collision -> Render schema diff preview in human approval modal -> Tooling API deploy."
+    },
+    {
+        "playbook_id": "SOP-CLUSTER-03-DATALOAD",
+        "cluster_id": 3,
+        "cluster_name": "Cluster 3: Data Operations & Mass Maintenance",
+        "specialist_agent": "DataLoaderAgent",
+        "default_tier": "L2_GATED_APPROVAL",
+        "tools": ["data_loader.build_dependency_dag", "data_loader.topological_sort", "salesforce.bulk_upsert", "data_loader.verify_cascade_integrity"],
+        "sop_rules": "Parse tabular sheet -> Topologically sort foreign key parent-child DAG -> Dry-run validate lookups -> Render row count approval gate -> Bulk API 2.0 upsert."
+    },
+    {
+        "playbook_id": "SOP-CLUSTER-04-DEVOPS",
+        "cluster_id": 4,
+        "cluster_name": "Cluster 4: Environment, Release & DevOps Operations",
+        "specialist_agent": "InfraCertAgent",
+        "default_tier": "L2_GATED_APPROVAL",
+        "tools": ["devops.git_backfill_branch", "salesforce.metadata_deploy_package", "salesforce.query_sandbox_status"],
+        "sop_rules": "Validate target sandbox status -> Perform automated Git backfill -> Check for merge conflicts -> Deploy manifest -> Verify readback."
+    },
+    {
+        "playbook_id": "SOP-CLUSTER-05-INTEGRATION",
+        "cluster_id": 5,
+        "cluster_name": "Cluster 5: Integrations, APIs & External Pipelines",
+        "specialist_agent": "SfdcSyncAgent",
+        "default_tier": "L2_GATED_APPROVAL",
+        "tools": ["integrations.verify_service_principal", "salesforce.query_api_traffic_logs", "salesforce.rotate_connected_app_cert"],
+        "sop_rules": "Inspect OAuth/JWT certificate expiry -> Verify middleware endpoints -> Rotate Connected App secret or Service Principal -> Validate handshake."
+    },
+    {
+        "playbook_id": "SOP-CLUSTER-06-INCIDENTS",
+        "cluster_id": 6,
+        "cluster_name": "Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix",
+        "specialist_agent": "AppFeatureAgent",
+        "default_tier": "L3_HUMAN_CO_PILOT",
+        "tools": ["salesforce.query_apex_debug_logs", "salesforce.inspect_flow_interview_errors", "jira.generate_rca_diagnostic_package"],
+        "sop_rules": "Query Apex debug logs and Flow faults -> Isolate stack trace error lines -> Generate comprehensive RCA diagnostic package -> Stage recommendation for human engineer."
+    },
+    {
+        "playbook_id": "SOP-CLUSTER-07-REPORTING",
+        "cluster_id": 7,
+        "cluster_name": "Cluster 7: Reporting, Dashboards & BI Analytics",
+        "specialist_agent": "ReportingAgent",
+        "default_tier": "L1_AUTONOMOUS",
+        "tools": ["salesforce.analytics_query_report", "salesforce.analytics_add_field_to_report", "salesforce.analytics_update_dashboard_component"],
+        "sop_rules": "Fetch Report or Dashboard metadata -> Add requested non-sensitive custom fields -> Test execution output -> Save definition."
+    }
+]
+
+class UnifiedRAGIngestor:
     """
-    Dynamic Ingestion Pipeline for Enterprise Ticket Datasets.
-    Reads Excel (.xlsx) and CSV (.csv) files, extracts diagnostic & runbook intelligence,
-    constructs composite embedding text strings, and indexes them into Qdrant Hybrid KB.
+    Ingests the master unified dataset (4,340 deduplicated tickets) into the Golden Knowledge Base.
+    Generates structured historical twin tickets, cluster playbooks, and governance policies for
+    both the local zero-dependency JSON fallback and the Qdrant vector database.
     """
 
-    def __init__(self, data_dir: str = ANALYZED_DATA_DIR):
-        self.data_dir = data_dir
+    def __init__(self, jsonl_path: str = DEFAULT_JSONL_PATH):
+        self.jsonl_path = jsonl_path
         self.client = None
         if HAS_QDRANT:
             try:
                 self.client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=5)
                 logger.info(f"Connected to Qdrant at {QDRANT_HOST}:{QDRANT_PORT}")
             except Exception as e:
-                logger.warning(f"Could not connect to Qdrant: {e}. Ingestor will generate JSON KB fallback.")
+                logger.warning(f"Could not connect to Qdrant ({e}). Generating fallback JSON KB.")
 
-    def derive_sf_agent_tier(self, priority: str, defect_classification: str = "") -> str:
+    def process_master_dataset(self) -> Dict[str, Any]:
         """
-        Derives Tier 1 / Tier 2 / Tier 3 routing dynamically.
+        Reads master_unified_tickets.jsonl and transforms every ticket into a standardized
+        Golden Knowledge Base document with complete classification, risk scores, and tool DAGs.
         """
-        p_upper = str(priority or "").upper()
-        c_upper = str(defect_classification or "").upper()
+        if not os.path.exists(self.jsonl_path):
+            raise FileNotFoundError(f"Master dataset not found at: {self.jsonl_path}")
 
-        if p_upper in ["BLOCKER", "CRITICAL", "P1"] or c_upper == "PRODUCT ISSUE":
-            return "L3"
-        if p_upper in ["HIGH", "P2"] or c_upper in ["SOLUTION REQUIRED", "NEW REQUIREMENT", "REQUIREMENT UPDATE"]:
-            return "L2"
-        return "L1"
+        twin_tickets = []
+        jira_resolution_kb = []
+        itsm_runbook_kb = []
 
-    def clean_text(self, val: Any) -> str:
-        if pd.isna(val) or val is None:
-            return ""
-        return str(val).strip()
+        logger.info(f"Ingesting master dataset from: {self.jsonl_path}")
+        with open(self.jsonl_path, "r", encoding="utf-8") as f:
+            for line_idx, line in enumerate(f, 1):
+                line = line.strip()
+                if not line:
+                    continue
 
-    def process_jira_defects(self, df: pd.DataFrame, source_file: str) -> List[Dict[str, Any]]:
-        """
-        Processes Jira defect tracking sheets containing rich Root Cause Analysis (RCA).
-        """
-        records = []
-        project_id = "Wiley_CRM" if "Wiley" in source_file else ("AMS2" if "AMS2" in source_file else "Clarien")
-        
-        for idx, row in df.iterrows():
-            summary = self.clean_text(row.get("Summary") or row.get("Summary"))
-            description = self.clean_text(row.get("Description"))
-            rca = self.clean_text(row.get("RCA"))
-            task_category = self.clean_text(row.get("Task Category"))
-            module = self.clean_text(row.get("Module") or row.get("Business Area"))
-            priority = self.clean_text(row.get("Priority") or row.get("Severity"))
-            defect_class = self.clean_text(row.get("Defect Classification"))
-            ticket_id = self.clean_text(row.get("Issue key") or row.get("Issue Key") or f"{project_id}-{idx+1}")
-            cherwell_id = self.clean_text(row.get("Requirement ID (Cherwell)"))
+                try:
+                    row = json.loads(line)
+                except Exception as e:
+                    logger.warning(f"Skipping malformed JSON at line {line_idx}: {e}")
+                    continue
 
-            if not summary and not description:
-                continue
+                ticket_id = str(row.get("ticket_id", f"TICKET-{line_idx}")).strip()
+                title = str(row.get("title", "")).strip()
+                description = str(row.get("description", "")).strip()
+                source_system = str(row.get("source_system", "Enterprise_CRM")).strip()
+                priority = str(row.get("priority", "Medium")).strip()
+                status = str(row.get("status", "Resolved")).strip()
 
-            agent_tier = self.derive_sf_agent_tier(priority, defect_class)
+                cluster_id = int(row.get("cluster_id", 1))
+                cluster_name = str(row.get("cluster_name", "Cluster 1: Identity, Access & User Lifecycle")).strip()
+                sub_cluster_name = str(row.get("sub_cluster_name", "")).strip()
+                specialist_agent = str(row.get("specialist_agent", "IdentityAccessAgent")).strip()
+                governance_tier = str(row.get("governance_tier", "L1_AUTONOMOUS")).strip()
+                
+                # Derive simplified Tier (L1 / L2 / L3)
+                sf_agent_tier = "L1" if "L1" in governance_tier else ("L2" if "L2" in governance_tier else "L3")
+                
+                target_sobjects = str(row.get("target_salesforce_objects", "Case")).strip()
+                recommended_tools = str(row.get("recommended_tools", "")).strip()
+                
+                # Construct composite embedding string capturing full operational context
+                embedding_text = str(row.get("vector_text_payload") or "").strip()
+                if not embedding_text:
+                    embedding_text = (
+                        f"[System: {source_system}] [Cluster {cluster_id}: {cluster_name}] "
+                        f"[Sub-Cluster: {sub_cluster_name}] [Agent: {specialist_agent}] [Tier: {sf_agent_tier}]\n"
+                        f"Title: {title}\n"
+                        f"Symptom: {description[:300] if description else title}\n"
+                        f"Target SObjects: {target_sobjects}\n"
+                        f"Tools: {recommended_tools}\n"
+                        f"Operational Blueprint: Resolve {sub_cluster_name} using {specialist_agent}."
+                    )
 
-            # Construct composite embedding string capturing full diagnostic chain
-            embedding_text = (
-                f"[Project: {project_id}] [Category: {task_category or 'General'}] "
-                f"[Module: {module or 'General'}] [Priority: {priority or 'Medium'}] "
-                f"[Classification: {defect_class or 'Unspecified'}] [Tier: {agent_tier}]\n"
-                f"Title: {summary}\n"
-                f"Symptom: {description[:300] if description else summary}\n"
-                f"Root Cause: {rca if rca else 'Standard operational defect'}\n"
-                f"Resolution Pattern: Apply {defect_class or 'Fix'} logic in {module or 'Salesforce Core'}."
-            )
+                record = {
+                    "ticket_id": ticket_id,
+                    "project_id": source_system,
+                    "ticket_source": source_system,
+                    "title": title,
+                    "description": description[:600],
+                    "task_category": row.get("legacy_category") or sub_cluster_name or "General",
+                    "module": target_sobjects,
+                    "priority": priority,
+                    "status": status,
+                    "cluster_id": cluster_id,
+                    "cluster_name": cluster_name,
+                    "sub_cluster_name": sub_cluster_name,
+                    "specialist_agent": specialist_agent,
+                    "governance_tier": governance_tier,
+                    "sf_agent_tier": sf_agent_tier,
+                    "security_risk_score": row.get("security_risk_score", 3),
+                    "agent_effort_score": row.get("agent_effort_score", 3),
+                    "estimated_minutes_saved": row.get("estimated_minutes_saved", 30),
+                    "target_salesforce_objects": target_sobjects,
+                    "recommended_tools": recommended_tools,
+                    "rca_text": sub_cluster_name or "Standard operational pattern",
+                    "embedding_text": embedding_text,
+                    "confidence_score": 0.95
+                }
 
-            payload = {
-                "ticket_id": ticket_id,
-                "project_id": project_id,
-                "ticket_source": "jira_defect",
-                "title": summary,
-                "task_category": task_category,
-                "module": module,
-                "priority": priority,
-                "defect_classification": defect_class,
-                "sf_agent_tier": agent_tier,
-                "rca_text": rca,
-                "cherwell_id": cherwell_id,
-                "description": description[:500],
-                "embedding_text": embedding_text,
-                "confidence_score": 1.0 if rca else 0.8
-            }
-            records.append(payload)
+                twin_tickets.append(record)
 
-        return records
-
-    def process_itsm_service_requests(self, df: pd.DataFrame, source_file: str) -> List[Dict[str, Any]]:
-        """
-        Processes ITSM runbook service requests.
-        """
-        records = []
-        project_id = "Wiley_JSM" if "Wiley" in source_file else "Cherwell_ITSM"
-
-        for idx, row in df.iterrows():
-            title = self.clean_text(row.get("Title") or row.get("Summary"))
-            category = self.clean_text(row.get("Task Category"))
-            original_subcat = self.clean_text(row.get("Original Sub-Category") or row.get("Original Category"))
-            request_id = self.clean_text(row.get("Request ID") or row.get("Issue Key") or f"SR-{idx+1}")
-            status = self.clean_text(row.get("Status"))
-            priority = self.clean_text(row.get("Priority") or "Medium")
-
-            if not title and not category:
-                continue
-
-            agent_tier = self.derive_sf_agent_tier(priority)
-
-            embedding_text = (
-                f"[Project: {project_id}] [Domain: {category or 'Service Desk'}] [Tier: {agent_tier}]\n"
-                f"Operation: {title}\n"
-                f"Original Subcategory: {original_subcat}\n"
-                f"Execution Pattern: Automated runbook procedure for {category} in environment SFT3/PROD."
-            )
-
-            payload = {
-                "runbook_id": request_id,
-                "project_id": project_id,
-                "ticket_source": "itsm_service_request",
-                "title": title,
-                "task_category": category,
-                "original_subcategory": original_subcat,
-                "status": status,
-                "sf_agent_tier": agent_tier,
-                "embedding_text": embedding_text,
-                "confidence_score": 0.95 if status.lower() in ["closed", "resolved"] else 0.75
-            }
-            records.append(payload)
-
-        return records
-
-    def process_all_files(self) -> Dict[str, List[Dict[str, Any]]]:
-        """
-        Scans analyzed data directory for .xlsx and .csv files and extracts all records.
-        """
-        jira_records = []
-        itsm_records = []
-
-        files = sorted(glob.glob(os.path.join(self.data_dir, "*.xlsx"))) + sorted(glob.glob(os.path.join(self.data_dir, "*.csv")))
-        logger.info(f"Found {len(files)} dataset files to process in {self.data_dir}")
-
-        for fpath in files:
-            fname = os.path.basename(fpath)
-            logger.info(f"Processing dataset file: {fname}")
-
-            if fname.endswith(".xlsx"):
-                xl = pd.ExcelFile(fpath)
-                for sheet in xl.sheet_names:
-                    df = xl.parse(sheet)
-                    logger.info(f"  Reading sheet '{sheet}' ({len(df)} rows)")
-                    if any(col in df.columns for col in ["RCA", "Defect Classification", "Issue key", "Issue Key", "Module"]):
-                        jira_records.extend(self.process_jira_defects(df, fname))
-                    elif any(col in df.columns for col in ["Request ID", "Original Sub-Category", "Original Category", "Task Category"]):
-                        itsm_records.extend(self.process_itsm_service_requests(df, fname))
-                    elif "CRM_Prod" in sheet:
-                        jira_records.extend(self.process_jira_defects(df, fname))
-                    elif "JSM" in sheet or "Service_Request" in sheet:
-                        itsm_records.extend(self.process_itsm_service_requests(df, fname))
-            elif fname.endswith(".csv"):
-                df = pd.read_csv(fpath)
-                logger.info(f"  Reading CSV '{fname}' ({len(df)} rows)")
-                if any(col in df.columns for col in ["RCA", "Defect Classification", "Module"]):
-                    jira_records.extend(self.process_jira_defects(df, fname))
+                # Maintain backwards compatibility for existing golden_kb_service queries
+                if cluster_id == 6 or "Defect" in cluster_name or "Incident" in cluster_name:
+                    jira_resolution_kb.append(record)
                 else:
-                    itsm_records.extend(self.process_itsm_service_requests(df, fname))
+                    itsm_runbook_kb.append(record)
 
-        logger.info(f"Extraction summary: {len(jira_records)} Jira Defect Records, {len(itsm_records)} ITSM Runbook Records")
+        logger.info(f"Ingestion parsed {len(twin_tickets)} unique historical tickets.")
+        logger.info(f"  - Jira Defect & Incident RCA Records: {len(jira_resolution_kb)}")
+        logger.info(f"  - ITSM & Operational Runbook Records: {len(itsm_runbook_kb)}")
+
         return {
-            "jira_resolution_kb": jira_records,
-            "itsm_runbook_kb": itsm_records
+            "twin_tickets_kb": twin_tickets,
+            "jira_resolution_kb": jira_resolution_kb,
+            "itsm_runbook_kb": itsm_runbook_kb,
+            "cluster_playbooks_kb": CLUSTER_PLAYBOOKS,
+            "total_count": len(twin_tickets),
+            "generated_at": "2026-11-09T08:18:00Z"
         }
 
-    def save_json_fallback(self, data: Dict[str, List[Dict[str, Any]]], output_path: str = None):
-        """
-        Saves ingested dataset records as structured JSON files for local RAG retrieval fallback.
-        """
-        if output_path is None:
-            output_path = os.path.join(os.path.dirname(__file__), "ingested_kb_fallback.json")
-        
+    def save_json_fallback(self, data: Dict[str, Any], output_path: str = DEFAULT_OUTPUT_PATH):
+        """Saves the complete knowledge base to ingested_kb_fallback.json for sub-15ms local RAG."""
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        logger.info(f"Successfully saved fallback JSON Knowledge Base to {output_path}")
+        size_mb = os.path.getsize(output_path) / (1024 * 1024)
+        logger.info(f"Successfully serialized {data['total_count']} GKB records to {output_path} ({size_mb:.2f} MB)")
 
 def run_ingestion():
-    ingestor = RAGDataIngestor()
-    extracted_data = ingestor.process_all_files()
+    ingestor = UnifiedRAGIngestor()
+    extracted_data = ingestor.process_master_dataset()
     ingestor.save_json_fallback(extracted_data)
-    logger.info(f"Ingestion Complete! Extracted {len(extracted_data['jira_resolution_kb'])} Jira RCA patterns and {len(extracted_data['itsm_runbook_kb'])} ITSM operational runbooks.")
+    logger.info(f"=== Golden Knowledge Base Ingestion Complete: {extracted_data['total_count']} tickets indexed ===")
 
 if __name__ == "__main__":
     run_ingestion()
-

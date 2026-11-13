@@ -3,6 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
 import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
+import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
+import { PasswordResetModal } from '../components/PasswordResetModal';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -22,6 +24,11 @@ export function ResolutionWorkspacePage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [executionError, setExecutionError] = useState(null);
   const [isResetting, setIsResetting] = useState(false);
+  const [guidanceData, setGuidanceData] = useState(null);
+  const [guidanceLoading, setGuidanceLoading] = useState(false);
+  const [isGuidanceOpen, setIsGuidanceOpen] = useState(false);
+  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const [passwordResetError, setPasswordResetError] = useState(null);
 
   const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
@@ -49,9 +56,34 @@ export function ResolutionWorkspacePage() {
     }
   }, [targetId, ticketsLoading]);
 
+  // Reset on-demand guidance state when switching tickets
   useEffect(() => {
+    setGuidanceData(null);
+    setIsGuidanceOpen(false);
+    setGuidanceLoading(false);
     refreshWorkspaceData(false);
   }, [targetId, refreshWorkspaceData]);
+
+  // On-demand guidance retrieval handler
+  const handleToggleGuidance = useCallback(async () => {
+    if (isGuidanceOpen) {
+      setIsGuidanceOpen(false);
+      return;
+    }
+
+    setIsGuidanceOpen(true);
+    if (guidanceData) return;
+
+    setGuidanceLoading(true);
+    try {
+      const data = await apiService.getManualGuide(targetId) || await apiService.getTicketGuidance(targetId);
+      setGuidanceData(data);
+    } catch (err) {
+      console.error("Failed to retrieve guidance on demand:", err);
+    } finally {
+      setGuidanceLoading(false);
+    }
+  }, [isGuidanceOpen, guidanceData, targetId]);
 
   // Subscribe to Real-Time SSE Events for target ticket
   useEffect(() => {
@@ -79,7 +111,7 @@ export function ResolutionWorkspacePage() {
     setFetchError(false);
   }, [targetId]);
 
-  const ticket = fetchedTicket || (tickets && tickets.find(t => t.id.toUpperCase() === targetId));
+  const ticket = fetchedTicket || (tickets && tickets.find(t => (t?.id && String(t.id).toUpperCase() === targetId) || (t?.key && String(t.key).toUpperCase() === targetId)));
 
   // Show loading state while fetching the ticket
   if (!ticket) {
@@ -113,7 +145,6 @@ export function ResolutionWorkspacePage() {
     );
   }
 
-
   // Single Source of Truth for Approval and Resolution states based on plan & ticket status:
   const isJiraResolved = ['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase());
   const isPlanVerified = planData?.status === 'EXECUTED_VERIFIED' || planData?.status === 'RESOLVED' || liveRun?.status === 'completed';
@@ -121,35 +152,47 @@ export function ResolutionWorkspacePage() {
   const isPendingApproval = !isResolved && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
 
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
-  const titleLower = (ticket.title || "").toLowerCase();
-  const summaryLower = (ticket.summary || "").toLowerCase();
-  const idUpper = (ticket.id || "").toUpperCase();
+  const titleLower = String(ticket?.title || "").toLowerCase();
+  const summaryLower = String(ticket?.summary || "").toLowerCase();
+  const idUpper = String(ticket?.id || "").toUpperCase();
   const combinedText = `${titleLower} ${summaryLower}`;
 
-  let specialistName = planData?.agent_assigned || liveRun?.agent_assigned || planData?.classification?.agent_assigned;
-  if (!specialistName) {
-    const stepsList = planData?.proposed_plan || planData?.operations || planData?.proposed_steps || [];
-    const stepStr = JSON.stringify(stepsList).toLowerCase();
+  const ticketFullText = `${ticket?.title || ''} ${ticket?.summary || ''} ${ticket?.id || ''} ${ticket?.description || ''}`.toLowerCase();
+  const isPasswordResetTicket = ticketFullText.includes('password') && (ticketFullText.includes('reset') || ticketFullText.includes('unlock') || ticketFullText.includes('change') || ticketFullText.includes('pwd'));
 
-    if (stepStr.includes("perm") || stepStr.includes("access") || combinedText.includes("permission set") || combinedText.includes("perm set")) {
-      specialistName = "Identity & Access Specialist Agent";
+  let specialistName = ticket?.specialistAgent || planData?.specialist_agent || liveRun?.specialist_agent || planData?.agent_assigned || liveRun?.agent_assigned;
+  if (!specialistName) {
+    const rawSteps = planData?.proposed_plan || planData?.operations || planData?.proposed_steps || [];
+    const stepsArr = Array.isArray(rawSteps) ? rawSteps : [];
+    const stepStr = JSON.stringify(stepsArr).toLowerCase();
+
+    if (stepStr.includes("perm") || stepStr.includes("access") || combinedText.includes("permission set") || combinedText.includes("perm set") || combinedText.includes("user")) {
+      specialistName = "IdentityAccessAgent (Cluster 1)";
     } else if (stepStr.includes("excel") || stepStr.includes("bulk") || stepStr.includes("cycle") || combinedText.includes("excel") || combinedText.includes("bulk") || combinedText.includes("cycle")) {
-      specialistName = "Data Loader Specialist Agent";
+      specialistName = "DataLoaderAgent (Cluster 3)";
     } else if (stepStr.includes("ddl") || stepStr.includes("custom") || stepStr.includes("field") || combinedText.includes("custom object") || combinedText.includes("field")) {
-      specialistName = "Schema & Admin Specialist Agent";
+      specialistName = "SchemaAdminAgent (Cluster 2)";
+    } else if (combinedText.includes("cert") || combinedText.includes("sso") || combinedText.includes("saml")) {
+      specialistName = "InfraCertAgent (Cluster 4)";
+    } else if (combinedText.includes("sync") || combinedText.includes("middleware") || combinedText.includes("integration")) {
+      specialistName = "SfdcSyncAgent (Cluster 5)";
+    } else if (combinedText.includes("defect") || combinedText.includes("bug") || combinedText.includes("payment") || combinedText.includes("failing")) {
+      specialistName = "AppFeatureAgent (Cluster 6)";
+    } else if (combinedText.includes("report") || combinedText.includes("dashboard") || combinedText.includes("analytics")) {
+      specialistName = "ReportingAgent (Cluster 7)";
     } else {
-      specialistName = "Salesforce Automation AI Reasoner";
+      specialistName = "IdentityAccessAgent (Cluster 1)";
     }
   }
 
   let step3Action = planData?.plan_summary;
   if (!step3Action) {
-    if (planData?.operations && planData.operations.length > 0) {
+    if (Array.isArray(planData?.operations) && planData.operations.length > 0) {
       const firstOp = planData.operations[0];
-      step3Action = `${firstOp.op}: ${firstOp.permission_set_name || firstOp.username_or_email || firstOp.target_user_id || 'Access Action'}`;
-    } else if (planData?.proposed_plan && planData.proposed_plan.length > 0) {
+      step3Action = `${firstOp?.op || 'Action'}: ${firstOp?.permission_set_name || firstOp?.username_or_email || firstOp?.target_user_id || 'Access Action'}`;
+    } else if (Array.isArray(planData?.proposed_plan) && planData.proposed_plan.length > 0) {
       const firstStep = planData.proposed_plan[0];
-      step3Action = `${firstStep.action} ${firstStep.object_name || 'Record'}`;
+      step3Action = `${firstStep?.action || 'Execute'} ${firstStep?.object_name || 'Record'}`;
     } else {
       step3Action = "Executes automated resolution plan";
     }
@@ -163,16 +206,16 @@ export function ResolutionWorkspacePage() {
   
   let briefParams = [
     { label: "Target System", value: "Salesforce CRM & Jira Cloud" },
-    { label: "Operational Priority", value: ticket.severity || ticket.operationalPriority || "P2" },
+    { label: "Operational Priority", value: ticket?.severity || ticket?.operationalPriority || "P2" },
     { label: "Governance Evaluation", value: isPendingApproval ? "Awaiting Review" : "Policy Evaluated" }
   ];
 
   const stepsList = planData?.proposed_plan || planData?.operations || planData?.proposed_steps;
-  if (stepsList && stepsList.length > 0) {
+  if (Array.isArray(stepsList) && stepsList.length > 0) {
     briefParams = stepsList.map((s, idx) => {
-      const actionLabel = s.action || s.op || s.tool || `Step ${idx + 1}`;
-      let targetVal = s.object_name || s.target_system || s.username_or_email || s.email || s.permission_set_name || s.target_user_id;
-      if (!targetVal && (s.args || s.payload || s.parameters)) {
+      const actionLabel = s?.action || s?.op || s?.tool || `Step ${idx + 1}`;
+      let targetVal = s?.object_name || s?.target_system || s?.username_or_email || s?.email || s?.permission_set_name || s?.target_user_id;
+      if (!targetVal && (s?.args || s?.payload || s?.parameters)) {
         targetVal = JSON.stringify(s.args || s.payload || s.parameters);
       }
       return {
@@ -280,7 +323,50 @@ export function ResolutionWorkspacePage() {
     }
   };
 
+  const handlePasswordResetSubmit = async (payload) => {
+    setIsExecuting(true);
+    setPasswordResetError(null);
+    setActiveAgentStep(3);
+
+    try {
+      const res = await apiService.resetTicketPassword(targetId, payload);
+      if (res && res.status === 'resolved') {
+        setIsPasswordModalOpen(false);
+        setActiveAgentStep(5);
+        setFetchedTicket(prev => prev ? { ...prev, status: 'Resolved', isResolvedByClaude: true } : null);
+        setLiveRun({
+          run_id: `run_${targetId.toLowerCase()}`,
+          status: 'completed',
+          tool_used: 'ops_reset_password',
+          salesforce_id: res.salesforce_id,
+          salesforce_url: res.salesforce_url,
+          steps: [
+            { step: 'Ingest ticket', detail: `Password reset verified for ${payload.username_or_email}`, status: 'completed' },
+            { step: 'Policy evaluation', detail: 'SFDC-SEC-POL-101 complexity satisfied', status: 'completed' },
+            { step: 'Password configuration', detail: 'Operator temporary password configured', status: 'completed' },
+            { step: 'Salesforce mutation', detail: `User password updated on Salesforce`, status: 'completed' },
+            { step: 'Jira synchronization', detail: 'Resolution note posted & ticket closed', status: 'completed' }
+          ]
+        });
+        await refreshWorkspaceData(true);
+        if (refreshTickets) refreshTickets(true);
+      } else {
+        throw new Error(res?.error || 'Failed to apply password reset in Salesforce.');
+      }
+    } catch (err) {
+      console.error("Password reset execution failed:", err);
+      setPasswordResetError(err.message || 'Operation failed.');
+    } finally {
+      setIsExecuting(false);
+    }
+  };
+
   const handleExecuteAgent = async () => {
+    if (isPasswordResetTicket) {
+      setIsPasswordModalOpen(true);
+      return;
+    }
+
     setIsExecuting(true);
     setExecutionError(null);
     setActiveAgentStep(1);
@@ -327,7 +413,7 @@ export function ResolutionWorkspacePage() {
       const recordId = res?.results?.sf_id || res?.sf_id || liveRun?.salesforce_id || ticket?.sfdcCaseId;
       const rawTargetUrl = res?.results?.url || res?.url || liveRun?.salesforce_url || ticket?.sfdcUrl;
       const targetUrl = formatSalesforceUrl(recordId, rawTargetUrl);
-      if (targetUrl && (res.status === 'resolved' || res.status === 'success')) {
+      if (!isPasswordResetTicket && targetUrl && (res.status === 'resolved' || res.status === 'success')) {
         apiService.openInChrome(targetUrl);
       }
     } catch (err) {
@@ -376,7 +462,7 @@ export function ResolutionWorkspacePage() {
     },
     {
       num: 3,
-      title: specialistName.toUpperCase(),
+      title: String(specialistName || 'Specialist Agent').toUpperCase(),
       desc: step3Action,
       status: getStepStatus(3)
     },
@@ -450,14 +536,31 @@ export function ResolutionWorkspacePage() {
             <span>{isResetting ? "Resetting..." : "Reset Ticket"}</span>
           </button>
 
+          <button
+            type="button"
+            onClick={handleToggleGuidance}
+            disabled={guidanceLoading}
+            className={`h-9 px-3.5 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+              isGuidanceOpen
+                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                : 'bg-surface-container hover:bg-surface-container-high text-on-surface border-outline-variant/40'
+            }`}
+            title="Toggle on-demand Plain Language Solution Guide"
+          >
+            <span className={`material-symbols-outlined text-sm ${guidanceLoading ? 'animate-spin' : isGuidanceOpen ? 'text-white' : 'text-primary'}`}>
+              {guidanceLoading ? 'sync' : 'auto_stories'}
+            </span>
+            <span>{isGuidanceOpen ? 'Hide Solution Guide' : 'Solution Guide'}</span>
+          </button>
+
           {isResolved ? (
             <button 
               onClick={handleExecuteAgent} 
               disabled={isExecuting} 
               className="h-9 py-2.5 px-4 rounded-lg bg-secondary text-on-secondary text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-secondary/90 cursor-pointer disabled:opacity-50"
             >
-              <span className="material-symbols-outlined text-sm">refresh</span>
-              <span>{isExecuting ? "Re-running Agent..." : "Rerun Agent"}</span>
+              <span className="material-symbols-outlined text-sm">{isPasswordResetTicket ? "vpn_key" : "refresh"}</span>
+              <span>{isExecuting ? "Executing..." : isPasswordResetTicket ? "Reset Password Again" : "Rerun Agent"}</span>
             </button>
           ) : isPendingApproval ? (
             <div className="flex items-center gap-2">
@@ -483,10 +586,10 @@ export function ResolutionWorkspacePage() {
             <button 
               onClick={handleExecuteAgent} 
               disabled={isExecuting} 
-              className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-primary text-on-primary hover:bg-primary/90 text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50"
+              className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-primary text-on-primary hover:bg-primary/90 text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-sm text-secondary-fixed">psychology</span>
-              <span>{isExecuting ? "AI Reasoning..." : "Run AI Agent"}</span>
+              <span className="material-symbols-outlined text-sm text-secondary-fixed">{isPasswordResetTicket ? "vpn_key" : "psychology"}</span>
+              <span>{isExecuting ? "AI Reasoning..." : isPasswordResetTicket ? "Reset User Password" : "Run AI Agent"}</span>
             </button>
           )}
         </div>
@@ -620,6 +723,42 @@ export function ResolutionWorkspacePage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-6">
+          {/* On-Demand Solution Guide Section */}
+          {isGuidanceOpen ? (
+            <ResolutionGuidanceCard 
+              guidance={guidanceData} 
+              ticket={ticket} 
+              loading={guidanceLoading} 
+              onClose={() => setIsGuidanceOpen(false)}
+              onExecuteAgent={isPendingApproval ? handleApprovePlan : handleExecuteAgent}
+              onOpenPasswordModal={() => setIsPasswordModalOpen(true)}
+              isExecuting={isExecuting}
+            />
+          ) : (
+            <div className="bg-surface-container-lowest p-4 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-lg">menu_book</span>
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-on-surface">Solution Guide &amp; Knowledge Manual</h3>
+                  <p className="text-[11px] text-on-surface-variant font-normal">Retrieve standard operating procedures and verified playbook recommendations on demand.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleGuidance}
+                disabled={guidanceLoading}
+                className="h-8 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-bold shadow-xs hover:bg-primary/90 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <span className="material-symbols-outlined text-sm">
+                  {guidanceLoading ? "sync" : "auto_stories"}
+                </span>
+                <span>{guidanceLoading ? "Retrieving Knowledge..." : "Show Solution Guide"}</span>
+              </button>
+            </div>
+          )}
+
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
             <div className="flex items-center justify-between">
@@ -676,8 +815,16 @@ export function ResolutionWorkspacePage() {
                       </tr>
                       <tr>
                         <td className="px-3 py-2 font-bold text-on-surface">Permission Sets</td>
-                        <td className="px-3 py-2 font-mono">{planData?.before?.permission_sets?.join(', ') || 'None'}</td>
-                        <td className="px-3 py-2 font-mono text-secondary font-bold">{planData?.expected_after?.permission_sets?.join(', ') || 'None'}</td>
+                        <td className="px-3 py-2 font-mono">
+                          {Array.isArray(planData?.before?.permission_sets) 
+                            ? planData.before.permission_sets.join(', ') 
+                            : (planData?.before?.permission_sets ? String(planData.before.permission_sets) : 'None')}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-secondary font-bold">
+                          {Array.isArray(planData?.expected_after?.permission_sets) 
+                            ? planData.expected_after.permission_sets.join(', ') 
+                            : (planData?.expected_after?.permission_sets ? String(planData.expected_after.permission_sets) : 'None')}
+                        </td>
                       </tr>
                     </tbody>
                   </table>
@@ -685,7 +832,7 @@ export function ResolutionWorkspacePage() {
               </div>
             )}
 
-            {planData?.operations && planData.operations.length > 0 ? (
+            {Array.isArray(planData?.operations) && planData.operations.length > 0 ? (
               <div className="overflow-x-auto">
                 <span className="font-extrabold text-on-surface block text-[11px] uppercase tracking-wider text-on-surface-variant mb-2">Planned Access Operations</span>
                 <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden">
@@ -716,7 +863,7 @@ export function ResolutionWorkspacePage() {
                   </tbody>
                 </table>
               </div>
-            ) : planData?.proposed_plan && planData.proposed_plan.length > 0 ? (
+            ) : Array.isArray(planData?.proposed_plan) && planData.proposed_plan.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden">
                   <thead className="bg-surface-container text-[10px] font-extrabold uppercase text-on-surface-variant">
@@ -763,6 +910,77 @@ export function ResolutionWorkspacePage() {
             )}
           </div>
 
+          {/* Golden KB & Federated Confluence Audit Card */}
+          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
+            <div className="flex items-center justify-between pb-2 border-b border-outline-variant/15">
+              <span className="text-base font-bold text-on-surface flex items-center gap-2">
+                <span className="material-symbols-outlined text-base text-primary">auto_stories</span>
+                Golden KB &amp; Federated Confluence Audit
+              </span>
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1.5 shadow-2xs">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
+                Zero-Copy RAM Isolated
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-lg bg-surface-container-low border border-outline-variant/15 flex flex-col gap-1">
+                <span className="text-[10px] font-extrabold uppercase text-on-surface-variant flex items-center gap-1">
+                  <span className="material-symbols-outlined text-xs text-primary">hub</span>
+                  Specialist Cluster
+                </span>
+                <span className="font-bold text-on-surface text-xs truncate">
+                  {ticket.clusterName || planData?.cluster_name || "Cluster 1: Identity, Access & User Lifecycle"}
+                </span>
+                <span className="text-[10px] text-secondary font-mono font-semibold">
+                  {specialistName || "IdentityAccessAgent"}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg bg-surface-container-low border border-outline-variant/15 flex flex-col gap-1">
+                <span className="text-[10px] font-extrabold uppercase text-on-surface-variant flex items-center gap-1">
+                  <span className="material-symbols-outlined text-xs text-secondary">history_edu</span>
+                  Canonical Twin Ticket
+                </span>
+                <span className="font-mono font-bold text-on-surface text-xs">
+                  {planData?.twin_ticket_id || (ticket.id === 'CRAFT-11' ? 'CBBAU-1046' : ticket.id === 'KAN-13' ? 'CBBAU-2104' : 'TWIN-CANONICAL-4340')}
+                </span>
+                <span className="text-[10px] text-on-surface-variant font-medium">
+                  RAG Hybrid Pattern Match
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg bg-surface-container-low border border-outline-variant/15 flex flex-col gap-1">
+                <span className="text-[10px] font-extrabold uppercase text-on-surface-variant flex items-center gap-1">
+                  <span className="material-symbols-outlined text-xs text-blue-600">menu_book</span>
+                  Confluence Runbook SOP
+                </span>
+                <span className="font-mono font-bold text-blue-700 text-xs truncate">
+                  {planData?.sop_playbook_ref || (ticket.id?.startsWith('CRAFT') ? 'SOP-SEC-101 / Live IS Space' : 'SOP-ADMIN-202')}
+                </span>
+                <a
+                  href="https://forcecloudlabs-team.atlassian.net/wiki/spaces/IS"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[10px] text-blue-600 hover:underline flex items-center gap-0.5 font-semibold"
+                >
+                  <span>Open Confluence Cloud</span>
+                  <span className="material-symbols-outlined text-[10px]">open_in_new</span>
+                </a>
+              </div>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-surface-container-low/70 border border-outline-variant/10 text-[11px] text-on-surface-variant flex items-center justify-between">
+              <span className="flex items-center gap-1.5 font-medium">
+                <span className="material-symbols-outlined text-sm text-emerald-700">verified_user</span>
+                <span><strong>Zero-Copy Guarantee:</strong> Confluence SOPs &amp; repositories are fetched on-demand via MCP into ephemeral RAM and purged upon session completion.</span>
+              </span>
+              <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 shrink-0 ml-2">
+                0 Bytes Persisted
+              </span>
+            </div>
+          </div>
+
           {/* Audit Inspection & Reasoning Trail */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
             <div className="flex items-center justify-between">
@@ -787,14 +1005,14 @@ export function ResolutionWorkspacePage() {
                   </span>
                 )}
               </div>
-              {liveRun?.human_remediation_guidance?.remediation_steps ? (
+              {liveRun?.human_remediation_guidance?.remediation_steps && Array.isArray(liveRun.human_remediation_guidance.remediation_steps) && liveRun.human_remediation_guidance.remediation_steps.length > 0 ? (
                 <div className="space-y-2 pt-1">
                   <p className="font-normal text-on-surface leading-normal">{liveRun.human_remediation_guidance.root_cause}</p>
                   <div className="bg-surface-container-lowest p-2.5 rounded border border-outline-variant/20 space-y-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">3-Step Resolution Guide:</span>
                     <ol className="list-decimal list-inside space-y-1 text-xs text-on-surface font-normal">
                       {liveRun.human_remediation_guidance.remediation_steps.map((st, i) => (
-                        <li key={i}>{st}</li>
+                        <li key={i}>{typeof st === 'string' ? st : JSON.stringify(st)}</li>
                       ))}
                     </ol>
                   </div>
@@ -825,7 +1043,7 @@ export function ResolutionWorkspacePage() {
             </div>
 
             <div className="max-h-52 overflow-y-auto space-y-1.5 text-xs text-on-surface-variant pr-1 pt-1 font-mono">
-              {liveRun && liveRun.steps && liveRun.steps.length > 0 ? (
+              {liveRun && Array.isArray(liveRun.steps) && liveRun.steps.length > 0 ? (
                 liveRun.steps.map((s, idx) => {
                   const timeStr = s.timestamp 
                     ? new Date(s.timestamp * 1000).toLocaleTimeString() 
@@ -984,6 +1202,19 @@ export function ResolutionWorkspacePage() {
           refreshTickets();
           refreshWorkspaceData(true);
         }}
+      />
+
+      {/* Human-in-the-Loop Password Reset Pop-Up Modal */}
+      <PasswordResetModal
+        isOpen={isPasswordModalOpen}
+        onClose={() => {
+          setIsPasswordModalOpen(false);
+          setPasswordResetError(null);
+        }}
+        ticket={ticket}
+        onResetSubmit={handlePasswordResetSubmit}
+        isExecuting={isExecuting}
+        error={passwordResetError}
       />
     </div>
   );

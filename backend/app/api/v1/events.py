@@ -1,4 +1,5 @@
 import asyncio
+import time
 import json
 import logging
 from typing import AsyncGenerator, Dict, Any
@@ -19,7 +20,7 @@ subscriber_queues = set()
 
 def broadcast_event(event_type: str, payload: dict):
     """Broadcast real-time SSE payload to all connected frontend clients."""
-    data_str = json.dumps({"type": event_type, "data": payload, "timestamp": asyncio.get_event_loop().time()})
+    data_str = json.dumps({"type": event_type, "data": payload, "timestamp": time.time()})
     for q in list(subscriber_queues):
         try:
             q.put_nowait(data_str)

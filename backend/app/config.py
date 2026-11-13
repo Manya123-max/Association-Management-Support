@@ -25,6 +25,18 @@ class Settings(BaseSettings):
     sf_client_secret: str = Field(default="", env="SF_CLIENT_SECRET")
     sf_domain: str = Field(default="login", env="SF_DOMAIN")
 
+    # Federated In-Situ Zero-Copy MCP Integration
+    confluence_base_url: str = Field(default="", env="CONFLUENCE_BASE_URL")
+    confluence_user_email: str = Field(default="", env="CONFLUENCE_USER_EMAIL")
+    confluence_api_token: str = Field(default="", env="CONFLUENCE_API_TOKEN")
+    sharepoint_tenant_id: str = Field(default="", env="SHAREPOINT_TENANT_ID")
+    sharepoint_client_id: str = Field(default="", env="SHAREPOINT_CLIENT_ID")
+    sharepoint_client_secret: str = Field(default="", env="SHAREPOINT_CLIENT_SECRET")
+    sharepoint_site_id: str = Field(default="", env="SHAREPOINT_SITE_ID")
+    github_token: str = Field(default="", env="GITHUB_TOKEN")
+    gitlab_token: str = Field(default="", env="GITLAB_TOKEN")
+    git_repo_path: str = Field(default="", env="GIT_REPO_PATH")
+
     backend_host: str = Field(default="0.0.0.0", env="BACKEND_HOST")
     backend_port: int = Field(default=8000, env="BACKEND_PORT")
     environment: str = Field(default="development", env="ENVIRONMENT")

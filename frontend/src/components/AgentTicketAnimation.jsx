@@ -228,7 +228,7 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
             </div>
 
             {/* THE ROBOT AGENT SVG CHARACTER */}
-            <div className="relative group cursor-pointer" title={`Active Specialist Agent: ${activeTicket.agent_type || 'IdentityAccessAgent'}`}>
+            <div className="relative group cursor-pointer" title={`Active Specialist Agent: ${activeTicket.specialist_agent || activeTicket.agent_type || 'IdentityAccessAgent'}`}>
               
               {/* Outer Energy Glow Ring */}
               <div className={`absolute -inset-4 rounded-full filter blur-xl transition-all duration-700 pointer-events-none opacity-60 ${
@@ -370,7 +370,7 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
               {/* Agent Role Badge */}
               <div className="text-center mt-2">
                 <span className="font-mono text-[11px] font-extrabold text-secondary bg-surface-container px-2.5 py-0.5 rounded-full border border-outline-variant/30">
-                  {activeTicket.agent_type || 'IdentityAccessAgent'}
+                  {activeTicket.specialist_agent || activeTicket.agent_type || 'IdentityAccessAgent'}
                 </span>
               </div>
             </div>
@@ -522,7 +522,7 @@ export function AgentTicketAnimation({ latestRun, runningRuns, onSelectRun, allR
                     Ticket {activeTicket.ticket_id} Successfully Solved in Backend &amp; Verified in Salesforce!
                   </h4>
                   <p className="text-xs text-on-surface-variant mt-0.5">
-                    Mutation executed by <span className="font-semibold text-secondary">{activeTicket.agent_type || 'IdentityAccessAgent'}</span> | Verified Record ID: <span className="font-mono text-emerald-400 font-bold">{activeTicket.salesforce_id || '0PS8b00000042XAAA'}</span> | Duration: {(activeTicket.duration_ms / 1000 || 1.8).toFixed(1)}s
+                    Mutation executed by <span className="font-semibold text-secondary">{activeTicket.specialist_agent || activeTicket.agent_type || 'IdentityAccessAgent'}</span> | Verified Record ID: <span className="font-mono text-emerald-400 font-bold">{activeTicket.salesforce_id || '0PS8b00000042XAAA'}</span> | Duration: {(activeTicket.duration_ms / 1000 || 1.8).toFixed(1)}s
                   </p>
                 </div>
               </div>

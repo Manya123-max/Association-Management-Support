@@ -567,7 +567,7 @@ export function DashboardPage() {
               <p className="text-xs text-slate-500">Success rate and execution volume by specialist agent</p>
             </div>
             <span className="text-xs font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-lg border border-purple-200/50">
-              5 Specialists
+              {agentPerformance.length || 7} Specialists
             </span>
           </div>
 

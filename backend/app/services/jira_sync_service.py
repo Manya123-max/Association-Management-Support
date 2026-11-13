@@ -235,7 +235,7 @@ class JiraSyncService:
             "success": True,
             "project_key": key,
             "tickets_synced": ingested_count,
-            "last_sync_cursor": sync_st.last_sync_cursor.isoformat() if sync_st.last_sync_cursor else None
+            "last_sync_cursor": sync_st.last_sync_cursor.isoformat() if sync_st.last_sync_cursor else None if sync_st.last_sync_cursor else None
         }
 
     async def incremental_sync_project(self, session: AsyncSession, project_key: str) -> Dict[str, Any]:
@@ -306,7 +306,7 @@ class JiraSyncService:
             await session.execute(ticket_stmt)
             synced_count += 1
 
-            if parsed["jira_updated_at"] > latest_cursor:
+            if not latest_cursor or parsed["jira_updated_at"] > latest_cursor:
                 latest_cursor = parsed["jira_updated_at"]
 
         # Reconcile all live tickets for the project to purge deleted issues
@@ -335,7 +335,7 @@ class JiraSyncService:
             "success": True,
             "project_key": key,
             "tickets_updated": synced_count,
-            "last_sync_cursor": sync_st.last_sync_cursor.isoformat()
+            "last_sync_cursor": sync_st.last_sync_cursor.isoformat() if sync_st.last_sync_cursor else None
         }
 
     async def sync_all_enabled_projects(self, session: AsyncSession) -> List[Dict[str, Any]]:

@@ -7,11 +7,18 @@ export function ResolutionGuidanceCard({
   loading,
   onClose,
   onExecuteAgent,
+  onOpenPasswordModal,
   isExecuting = false
 }) {
   const [completedSteps, setCompletedSteps] = useState({});
   const [showSimilarModal, setShowSimilarModal] = useState(false);
   const [feedbackGiven, setFeedbackGiven] = useState(null); // 'yes' | 'no' | null
+
+  // Check if current ticket is password reset
+  const isPasswordReset = useMemo(() => {
+    const text = `${ticket?.title || ''} ${ticket?.summary || ''} ${ticket?.id || ''} ${ticket?.description || ''}`.toLowerCase();
+    return text.includes('password') || text.includes('pwd');
+  }, [ticket]);
 
   // Normalise API response into Human Manual format
   const data = useMemo(() => {
@@ -187,15 +194,30 @@ export function ResolutionGuidanceCard({
                     </p>
                     {step.link && step.link.url && (
                       <div className="pt-0.5">
-                        <a
-                          href={step.link.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <span>{step.link.label || 'Open in Salesforce'}</span>
-                          <span>↗</span>
-                        </a>
+                        {isPasswordReset ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onOpenPasswordModal) onOpenPasswordModal();
+                              else if (onExecuteAgent) onExecuteAgent();
+                            }}
+                            className="text-xs font-bold text-blue-700 hover:text-blue-900 inline-flex items-center gap-1.5 cursor-pointer bg-blue-50 hover:bg-blue-100 px-3 py-1 rounded-lg border border-blue-200 transition-colors shadow-2xs"
+                            title="Open in-app password reset pop-up"
+                          >
+                            <span className="material-symbols-outlined text-sm text-blue-600">vpn_key</span>
+                            <span>Set User Password (In-App Pop-Up)</span>
+                          </button>
+                        ) : (
+                          <a
+                            href={step.link.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <span>{step.link.label || 'Open in Salesforce'}</span>
+                            <span>↗</span>
+                          </a>
+                        )}
                       </div>
                     )}
                     {step.expectedResult && (
@@ -232,20 +254,29 @@ export function ResolutionGuidanceCard({
       <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h4 className="text-sm font-bold text-gray-900">
-            Would you rather not do it by hand?
+            {isPasswordReset ? "Reset password with the agent?" : "Would you rather not do it by hand?"}
           </h4>
           <p className="text-xs text-gray-600 mt-0.5 leading-relaxed">
-            The agent can do these steps for you. It takes about 20 seconds once an administrator approves.
+            {isPasswordReset 
+              ? "The agent will pop up a window for you to select or generate a password, then apply it directly to Salesforce without redirecting." 
+              : "The agent can do these steps for you. It takes about 20 seconds once an administrator approves."}
           </p>
         </div>
         {onExecuteAgent && (
           <button
             type="button"
-            onClick={onExecuteAgent}
+            onClick={() => {
+              if (isPasswordReset && onOpenPasswordModal) {
+                onOpenPasswordModal();
+              } else {
+                onExecuteAgent();
+              }
+            }}
             disabled={isExecuting}
-            className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0 cursor-pointer"
+            className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0 cursor-pointer flex items-center gap-1.5"
           >
-            {isExecuting ? 'Agent Running...' : 'Let the agent do it'}
+            {isPasswordReset && <span className="material-symbols-outlined text-sm">vpn_key</span>}
+            <span>{isExecuting ? 'Agent Running...' : isPasswordReset ? 'Enter Password & Reset via Agent' : 'Let the agent do it'}</span>
           </button>
         )}
       </div>

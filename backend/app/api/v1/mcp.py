@@ -6,6 +6,7 @@ from app.config import settings
 from app.services.jira_mcp_service import jira_mcp_registry
 from app.services.salesforce_mcp_service import salesforce_mcp_registry
 from app.services.ops_mcp_service import ops_mcp_registry
+from app.services.kb.federated_mcp_service import federated_mcp_registry, ephemeral_cache
 from app.services.runbook_service import runbook_service
 from app.services.policy import policy_engine, PolicyDecision
 from app.services.jira_service import jira_service
@@ -33,6 +34,7 @@ async def list_all_mcp_tools(current_user: Dict[str, Any] = Depends(get_current_
     jira_tools = jira_mcp_registry.get_tool_definitions()
     sf_tools = salesforce_mcp_registry.get_tool_definitions()
     ops_tools = ops_mcp_registry.get_tool_definitions()
+    federated_tools = federated_mcp_registry.get_tool_definitions()
     
     runbook_service.discover_tools()
 
@@ -53,14 +55,20 @@ async def list_all_mcp_tools(current_user: Dict[str, Any] = Depends(get_current_
                 "server_name": "ops_mcp_server",
                 "tool_count": len(ops_tools),
                 "tools": ops_tools
+            },
+            "federated": {
+                "server_name": "federated_zero_copy_kb_server",
+                "tool_count": len(federated_tools),
+                "tools": federated_tools,
+                "zero_copy_guarantee": True
             }
         },
-        "total_tools": len(jira_tools) + len(sf_tools) + len(ops_tools)
+        "total_tools": len(jira_tools) + len(sf_tools) + len(ops_tools) + len(federated_tools)
     }
 
 @router.post("/execute", response_model=Dict[str, Any])
 async def execute_mcp_tool(
-    payload: Dict[str, Any] = Body(...),
+    payload: Dict[str, Any] = Body(default={}),
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
     """
@@ -72,6 +80,12 @@ async def execute_mcp_tool(
     - Derived Environment: Read strictly from server settings.environment.
     - Write Tool Authorization: Restricts write tools to 'admin' role.
     """
+    if not payload:
+        raise HTTPException(
+            status_code=400,
+            detail="Request body cannot be empty. Send a JSON object with 'tool_name' and 'arguments'."
+        )
+
     tool_name = payload.get("tool_name")
     server = payload.get("server")
     arguments = payload.get("arguments", {})
@@ -125,6 +139,8 @@ async def execute_mcp_tool(
             server = "salesforce"
         elif tool_name.startswith("ops_"):
             server = "ops"
+        elif tool_name.startswith(("confluence_", "sharepoint_", "repo_", "sheet_")):
+            server = "federated"
 
     if server == "jira":
         return await jira_mcp_registry.execute_tool(tool_name, arguments)
@@ -132,8 +148,38 @@ async def execute_mcp_tool(
         return await salesforce_mcp_registry.execute_tool(tool_name, arguments)
     elif server == "ops":
         return await ops_mcp_registry.execute_tool(tool_name, arguments)
+    elif server == "federated":
+        return await federated_mcp_registry.execute_tool(tool_name, arguments)
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported MCP server or tool prefix for '{tool_name}'")
+
+@router.post("/session/clear", response_model=Dict[str, Any])
+async def clear_session_ephemeral_cache(
+    session_id: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = Body(default={}),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Zero-Copy Guarantee Enforcer: Purges all ephemeral documents, spreadsheets,
+    and repository ASTs cached in RAM for a specific ticket analysis session.
+    Accepts session_id in JSON body or as a query parameter ?session_id=...
+    """
+    target_session_id = session_id or (payload.get("session_id") if isinstance(payload, dict) else None)
+    if not target_session_id:
+        raise HTTPException(status_code=400, detail="Missing required 'session_id' parameter")
+
+    purged_count = ephemeral_cache.clear_session(target_session_id)
+    return {
+        "success": True,
+        "session_id": target_session_id,
+        "purged_documents_count": purged_count,
+        "message": f"Zero-Copy Guarantee: Successfully purged {purged_count} in-memory documents for session {target_session_id}."
+    }
+
+@router.get("/session/stats", response_model=Dict[str, Any])
+async def get_session_cache_stats(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Returns telemetry on in-memory ephemeral document cache ensuring zero-copy compliance."""
+    return ephemeral_cache.get_stats()
 
 @router.get("/runbooks", response_model=Dict[str, Any])
 async def list_runbook_manifests(current_user: Dict[str, Any] = Depends(get_current_user)):

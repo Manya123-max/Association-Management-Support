@@ -1,24 +1,54 @@
-# Environment & Secrets
+# Environment & Secrets (NEVER COMMIT)
 .env
+.env.*
 *.env
+*.env.*
+**/.env
+**/.env.*
 backend/.env
+backend/.env.*
 
-# Dependencies & Build Outputs
+# Git and OS Metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.sf/
+
+# Dependencies & Package Archives
 node_modules/
+**/node_modules/
 frontend/node_modules/
+package-lock.json.bak
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+
+# Build Outputs
 dist/
+**/dist/
 frontend/dist/
+build/
+*.egg-info/
 
 # Python Cache & Bytecode
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Runtime State & Local Data
 backend/data/*.json
 backend/data/undo_logs/
+backend/data/memory/*.json
 *.log
+**/*.log
 !backend/data/.gitkeep
 *.deprecated
 describe_results.json
@@ -27,6 +57,7 @@ _archive/
 
 # Data & Asset Attachments
 *.xlsx
+*.csv
 analyzed data/
 Ticket_level/
 download_assets.py

@@ -29,9 +29,8 @@ services:
     image: postgres:16.4-alpine
     container_name: cms_postgres
     restart: unless-stopped
-    # Ports not published to host for security isolation
-    expose:
-      - "5432"
+    ports:
+      - "5434:5432"
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-cms_user}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-cms_postgres_password_secure_2026}
@@ -81,6 +80,8 @@ services:
     restart: unless-stopped
     ports:
       - "3001:80"
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
     depends_on:
       - cms-backend
     networks:

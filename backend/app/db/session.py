@@ -1,11 +1,18 @@
 import os
 from typing import AsyncGenerator
+from dotenv import load_dotenv
+
+# Ensure environment variables from workspace .env are loaded
+load_dotenv(os.path.join(os.path.dirname(__file__), "../../../.env"))
+load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
+load_dotenv(".env")
+
 from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 POSTGRES_USER = os.getenv("POSTGRES_USER", "cms_user")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "cms_password")
+POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "cms_postgres_password_secure_2026")
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
 POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5434")
 POSTGRES_DB = os.getenv("POSTGRES_DB", "cms_db")
