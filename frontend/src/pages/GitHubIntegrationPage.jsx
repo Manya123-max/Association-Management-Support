@@ -20,7 +20,8 @@ import {
   Sliders,
   AlertCircle,
   Check,
-  Code
+  Code,
+  Copy
 } from 'lucide-react';
 import { apiService } from '../services/apiService';
 
@@ -53,7 +54,18 @@ export function GitHubIntegrationPage() {
   const [disconnectModalOpen, setDisconnectModalOpen] = useState(false);
   const [targetDisconnectInst, setTargetDisconnectInst] = useState(null);
   const [addMappingModalOpen, setAddMappingModalOpen] = useState(false);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [availableInstallations, setAvailableInstallations] = useState([]);
+  const [loadingAvailable, setLoadingAvailable] = useState(false);
+  const [connectingInstId, setConnectingInstId] = useState(null);
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [manualInstId, setManualInstId] = useState('');
+  const [manualAccountLogin, setManualAccountLogin] = useState('');
+  const [connecting, setConnecting] = useState(false);
   const [notification, setNotification] = useState(null);
+  const [installingPopupActive, setInstallingPopupActive] = useState(false);
+  const popupRef = React.useRef(null);
+  const pollIntervalRef = React.useRef(null);
 
   // Mapping Form State
   const [newMappingRepoId, setNewMappingRepoId] = useState('');
@@ -91,6 +103,54 @@ export function GitHubIntegrationPage() {
     }
   }, []);
 
+  const loadAvailableInstallations = useCallback(async () => {
+    setLoadingAvailable(true);
+    try {
+      const res = await apiService.getAvailableGitHubInstallations();
+      setAvailableInstallations(res?.installations || []);
+    } catch (err) {
+      console.error('Failed to load available installations:', err);
+      setAvailableInstallations([]);
+    } finally {
+      setLoadingAvailable(false);
+    }
+  }, []);
+
+  const handleOpenConnectModal = () => {
+    setConnectModalOpen(true);
+    setShowManualForm(false);
+    loadAvailableInstallations();
+  };
+
+  const handle1ClickConnect = async (instId, login) => {
+    setConnectingInstId(instId);
+    try {
+      showNotification('info', `Connecting ${login || 'installation'} and synchronizing repositories...`);
+      const res = await apiService.completeGitHubInstallationCallback(instId, 'install', 'tenant_default');
+      showNotification('success', res.message || `Connected ${login} successfully!`);
+      setConnectModalOpen(false);
+      await loadAllData();
+      if (selectedProjectKey) await loadProjectMappings(selectedProjectKey);
+      setTimeout(() => {
+        document.getElementById('repositories-table')?.scrollIntoView({ behavior: 'smooth' });
+      }, 300);
+    } catch (err) {
+      showNotification('error', `Connection failed: ${err.message}`);
+    } finally {
+      setConnectingInstId(null);
+    }
+  };
+
+  const handleViewRepositories = (accountLogin = null) => {
+    if (accountLogin) {
+      setSearchQuery(accountLogin);
+    }
+    setConnectModalOpen(false);
+    setTimeout(() => {
+      document.getElementById('repositories-table')?.scrollIntoView({ behavior: 'smooth' });
+    }, 150);
+  };
+
   const loadProjectMappings = useCallback(async (projectKey) => {
     if (!projectKey) return;
     setMappingsLoading(true);
@@ -114,6 +174,213 @@ export function GitHubIntegrationPage() {
     }
   }, [selectedProjectKey, loadProjectMappings]);
 
+  // Catch 1-click GitHub installation redirect params (installation_id, setup_action, state)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const installationId = params.get('installation_id');
+    const setupAction = params.get('setup_action') || 'install';
+    const stateParam = params.get('state');
+
+    if (installationId) {
+      const idNum = parseInt(installationId, 10);
+
+      // If running inside a popup window, signal parent opener window and close popup
+      if (window.opener && !window.opener.closed) {
+        try {
+          window.opener.postMessage({ type: 'GITHUB_INSTALL_SUCCESS', installationId: idNum }, '*');
+          window.close();
+          return;
+        } catch (_) {}
+      }
+
+      const runCallback = async () => {
+        showNotification('info', `Connecting GitHub installation #${idNum} and synchronizing repositories...`);
+        try {
+          const res = await apiService.completeGitHubInstallationCallback(idNum, setupAction, stateParam);
+          showNotification('success', res.message || 'GitHub App connected and repositories synchronized successfully!');
+          window.history.replaceState({}, document.title, window.location.pathname);
+          await loadAllData();
+          if (selectedProjectKey) await loadProjectMappings(selectedProjectKey);
+          setTimeout(() => {
+            document.getElementById('repositories-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 300);
+        } catch (err) {
+          showNotification('error', `Failed to connect installation from redirect: ${err.message}`);
+        }
+      };
+      runCallback();
+    }
+  }, [loadAllData, selectedProjectKey, loadProjectMappings]);
+
+  // Listen for messages from child popup window
+  useEffect(() => {
+    const handleMessage = async (event) => {
+      if (event.data?.type === 'GITHUB_INSTALL_SUCCESS') {
+        const idNum = event.data.installationId;
+        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+        setInstallingPopupActive(false);
+        if (popupRef.current && !popupRef.current.closed) {
+          try { popupRef.current.close(); } catch (_) {}
+        }
+        showNotification('info', `GitHub installation #${idNum} completed. Synchronizing repositories...`);
+        try {
+          const res = await apiService.completeGitHubInstallationCallback(idNum, 'install', 'tenant_default');
+          showNotification('success', res.message || 'GitHub App connected and repositories synchronized successfully!');
+          await loadAllData();
+          if (selectedProjectKey) await loadProjectMappings(selectedProjectKey);
+          setTimeout(() => {
+            document.getElementById('repositories-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 300);
+        } catch (err) {
+          showNotification('error', `Failed to sync installation: ${err.message}`);
+        }
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [loadAllData, selectedProjectKey, loadProjectMappings]);
+
+  // Open GitHub installation in a dedicated popup window and auto-detect completion
+  const handleLaunchGitHubInstall = (e) => {
+    if (e) e.preventDefault();
+    const slug = statusInfo?.app_slug || 'ams-code-engineering';
+    const installUrl = `https://github.com/apps/${slug}/installations/new?state=tenant_default`;
+
+    // Center coordinates for popup
+    const width = 850;
+    const height = 850;
+    const left = Math.max(0, Math.floor(window.screen.width / 2 - width / 2));
+    const top = Math.max(0, Math.floor(window.screen.height / 2 - height / 2));
+
+    const popup = window.open(
+      installUrl,
+      'GitHubAppInstallWindow',
+      `width=${width},height=${height},top=${top},left=${left},scrollbars=yes,status=no`
+    );
+
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      // If browser blocked popup, fallback to same-tab navigation
+      window.location.href = installUrl;
+      return;
+    }
+
+    popupRef.current = popup;
+    setInstallingPopupActive(true);
+
+    const initialTimestamp = Date.now();
+    const existingIds = new Set(installations.map(i => i.installation_id));
+    const initialUpdatedMap = new Map();
+    installations.forEach(i => {
+      if (i.updated_at) initialUpdatedMap.set(i.installation_id, new Date(i.updated_at).getTime());
+    });
+
+    if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+
+    let pollAttempts = 0;
+    pollIntervalRef.current = setInterval(async () => {
+      pollAttempts += 1;
+
+      // Stop polling after 4 minutes if user abandoned
+      if (pollAttempts > 160) {
+        clearInterval(pollIntervalRef.current);
+        setInstallingPopupActive(false);
+        return;
+      }
+
+      try {
+        const available = await apiService.getAvailableGitHubInstallations();
+        const detected = available?.installations || [];
+
+        // Check if an installation was newly created, not yet connected, or updated while popup open
+        const matched = detected.find(i => {
+          if (!existingIds.has(i.installation_id)) return true;
+          if (!i.is_connected) return true;
+          if (i.updated_at) {
+            const upTime = new Date(i.updated_at).getTime();
+            const prevTime = initialUpdatedMap.get(i.installation_id) || 0;
+            if (upTime > prevTime && upTime >= initialTimestamp - 5000) return true;
+          }
+          return false;
+        });
+
+        if (matched) {
+          clearInterval(pollIntervalRef.current);
+          setInstallingPopupActive(false);
+
+          // Close the popup window automatically!
+          if (popupRef.current && !popupRef.current.closed) {
+            try {
+              popupRef.current.close();
+            } catch (_) {}
+          }
+
+          showNotification('info', `Detected GitHub installation for ${matched.account_login}. Synchronizing repositories...`);
+          const res = await apiService.completeGitHubInstallationCallback(
+            matched.installation_id,
+            'install',
+            'tenant_default'
+          );
+          showNotification('success', res.message || `Connected ${matched.account_login} and synchronized repositories!`);
+          await loadAllData();
+          if (selectedProjectKey) await loadProjectMappings(selectedProjectKey);
+          setTimeout(() => {
+            document.getElementById('repositories-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 300);
+          return;
+        }
+
+        // If user manually closed popup
+        if (popup.closed) {
+          clearInterval(pollIntervalRef.current);
+          setInstallingPopupActive(false);
+          loadAllData();
+        }
+      } catch (err) {
+        console.error('Polling error:', err);
+      }
+    }, 1500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+    };
+  }, []);
+
+  // Auto-detect newly added GitHub installations if user configured on GitHub and focused back
+  useEffect(() => {
+    const handleFocusCheck = async () => {
+      try {
+        const available = await apiService.getAvailableGitHubInstallations();
+        const unlinked = (available?.installations || []).filter(i => !i.is_connected);
+        if (unlinked.length > 0) {
+          const target = unlinked[0];
+          showNotification('info', `Detected new GitHub installation for ${target.account_login}. Synchronizing...`);
+          const res = await apiService.completeGitHubInstallationCallback(target.installation_id, 'install', 'tenant_default');
+          showNotification('success', res.message || `Connected ${target.account_login} and synchronized repositories!`);
+          await loadAllData();
+          if (selectedProjectKey) await loadProjectMappings(selectedProjectKey);
+          setTimeout(() => {
+            document.getElementById('repositories-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 300);
+        }
+      } catch (_) {}
+    };
+
+    window.addEventListener('focus', handleFocusCheck);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleFocusCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.removeEventListener('focus', handleFocusCheck);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [loadAllData, selectedProjectKey, loadProjectMappings]);
+
   // Synchronize repositories
   const handleSyncInstallation = async (instId) => {
     setSyncing(true);
@@ -126,6 +393,31 @@ export function GitHubIntegrationPage() {
       showNotification('error', `Sync failed: ${err.message}`);
     } finally {
       setSyncing(false);
+    }
+  };
+
+  // Connect existing GitHub Installation manually (e.g. for local dev when webhooks aren't public)
+  const handleConnectInstallation = async (e) => {
+    e.preventDefault();
+    if (!manualInstId || !manualAccountLogin) return;
+    setConnecting(true);
+    try {
+      await apiService.registerInstallation({
+        installation_id: parseInt(manualInstId.trim(), 10),
+        account_login: manualAccountLogin.trim(),
+        account_type: 'User',
+        app_slug: statusInfo?.app_slug || 'ams-code-engineering'
+      });
+      showNotification('success', `Installation ${manualAccountLogin} registered. Synchronizing repositories...`);
+      setConnectModalOpen(false);
+      const instNum = parseInt(manualInstId.trim(), 10);
+      setManualInstId('');
+      setManualAccountLogin('');
+      await handleSyncInstallation(instNum);
+    } catch (err) {
+      showNotification('error', `Failed to register installation: ${err.message}`);
+    } finally {
+      setConnecting(false);
     }
   };
 
@@ -248,15 +540,14 @@ export function GitHubIntegrationPage() {
           </button>
 
           {statusInfo?.app_slug && (
-            <a
-              href={`https://github.com/apps/${statusInfo.app_slug}/installations/new`}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              onClick={handleLaunchGitHubInstall}
               className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-purple-600 rounded-lg hover:bg-purple-700 shadow-xs transition"
+              title="Install or configure GitHub App in the same tab"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               Install GitHub App
-            </a>
+            </button>
           )}
         </div>
       </div>
@@ -290,10 +581,33 @@ export function GitHubIntegrationPage() {
               <span className="text-slate-500">Private Key:</span>
               <span className="font-semibold text-slate-700">{statusInfo?.private_key_configured ? 'Loaded (PEM)' : 'Missing'}</span>
             </div>
-            <div className="flex justify-between py-1.5">
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
               <span className="text-slate-500">Webhook Secret:</span>
               <span className="font-semibold text-slate-700">{statusInfo?.webhook_secret_configured ? 'Configured' : 'Missing'}</span>
             </div>
+            <div className="flex justify-between py-1.5 items-center">
+              <span className="text-slate-500">Setup URL:</span>
+              <div className="flex items-center gap-1.5">
+                <code className="font-mono font-medium text-slate-700 text-[11px] bg-slate-100 px-1.5 py-0.5 rounded">
+                  {statusInfo?.setup_url || `${window.location.origin}/integrations`}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(statusInfo?.setup_url || `${window.location.origin}/integrations`);
+                    showNotification('success', 'Setup URL copied to clipboard!');
+                  }}
+                  className="p-1 text-slate-400 hover:text-purple-600 rounded transition"
+                  title="Copy Setup URL for GitHub App settings"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-2.5 bg-purple-50/70 rounded-lg border border-purple-100 text-[11px] text-purple-900 leading-relaxed">
+            <strong>Auto-Redirect Note:</strong> For GitHub to automatically redirect back to ResolveNow after you click Install on GitHub, ensure <strong>Setup URL</strong> in your GitHub App settings is set to <code className="bg-white px-1 py-0.5 rounded border border-purple-200 font-mono text-[10px]">{statusInfo?.setup_url || `${window.location.origin}/integrations`}</code> and <strong>Redirect on update</strong> is enabled.
           </div>
 
           {statusInfo?.setup_instructions && (
@@ -311,15 +625,30 @@ export function GitHubIntegrationPage() {
               <Radio className="w-4 h-4 text-purple-600" />
               Connected GitHub Installations ({installations.length})
             </h2>
+
+            <button
+              onClick={handleOpenConnectModal}
+              className="px-2.5 py-1 text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg border border-purple-200 transition flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Connect Installed App
+            </button>
           </div>
 
           {installations.length === 0 ? (
             <div className="text-center py-8 px-4 bg-slate-50 rounded-lg border border-dashed border-slate-200">
               <GitHubIcon className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-              <p className="text-xs font-semibold text-slate-700">No GitHub installations connected yet.</p>
+              <p className="text-xs font-semibold text-slate-700">No GitHub installations registered yet.</p>
               <p className="text-[11px] text-slate-500 mt-1 max-w-sm mx-auto">
-                Install the AMS Code Engineering GitHub App on your GitHub organization or account to authorize repositories.
+                If you already installed the GitHub App on your personal or organization account:
               </p>
+              <button
+                onClick={handleOpenConnectModal}
+                className="mt-3 px-3.5 py-1.5 text-xs font-semibold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow-xs transition inline-flex items-center gap-1.5"
+              >
+                <Radio className="w-3.5 h-3.5" />
+                Connect Installed App (1-Click)
+              </button>
             </div>
           ) : (
             <div className="space-y-3">
@@ -352,6 +681,14 @@ export function GitHubIntegrationPage() {
 
                   <div className="flex items-center gap-2 self-end sm:self-auto">
                     <button
+                      onClick={() => handleViewRepositories(inst.account_login)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg shadow-2xs transition flex items-center gap-1"
+                      title="Scroll to repositories in registry"
+                    >
+                      <span>View Repos</span>
+                      <ArrowRight className="w-3 h-3 text-purple-600" />
+                    </button>
+                    <button
                       onClick={() => handleSyncInstallation(inst.installation_id)}
                       disabled={syncing}
                       className="px-3 py-1.5 text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg border border-purple-200 transition flex items-center gap-1.5"
@@ -378,7 +715,7 @@ export function GitHubIntegrationPage() {
       </div>
 
       {/* Repository Registry Section */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+      <div id="repositories-table" className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden scroll-mt-6">
         <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
@@ -747,6 +1084,260 @@ export function GitHubIntegrationPage() {
                 className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-xs transition"
               >
                 Disconnect
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Connect GitHub Installation (1-Click or Discovered) */}
+      {connectModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Radio className="w-4 h-4 text-purple-600" />
+                  Connect Installed GitHub App
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Connect your GitHub accounts and synchronize authorized repositories in 1 click.
+                </p>
+              </div>
+              <button
+                onClick={() => setConnectModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 text-sm font-bold p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Discovered GitHub Installations */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">
+                  Detected GitHub Installations
+                </span>
+                <button
+                  type="button"
+                  onClick={loadAvailableInstallations}
+                  disabled={loadingAvailable}
+                  className="text-[11px] text-purple-600 hover:text-purple-700 font-semibold flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingAvailable ? 'animate-spin' : ''}`} />
+                  Check again
+                </button>
+              </div>
+
+              {loadingAvailable ? (
+                <div className="py-8 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 space-y-2">
+                  <RefreshCw className="w-5 h-5 text-purple-600 animate-spin mx-auto" />
+                  <p className="text-xs text-slate-600 font-medium">Detecting installed GitHub accounts & organizations...</p>
+                </div>
+              ) : availableInstallations.length === 0 ? (
+                <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl text-center space-y-2">
+                  <AlertCircle className="w-5 h-5 text-amber-600 mx-auto" />
+                  <p className="text-xs font-semibold text-amber-900">No active installations detected on GitHub</p>
+                  <p className="text-[11px] text-amber-700 leading-relaxed">
+                    Install the GitHub App on your personal account or organization first.
+                  </p>
+                  <button
+                    onClick={handleLaunchGitHubInstall}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-bold shadow-xs transition mt-1"
+                    title="Install GitHub App in the same tab"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Install GitHub App
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                  {availableInstallations.map((inst) => {
+                    const isAlreadyConnected = inst.is_connected || installations.some(i => i.installation_id === inst.installation_id);
+                    const isBusy = connectingInstId === inst.installation_id;
+
+                    return (
+                      <div
+                        key={inst.installation_id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 bg-slate-50 hover:bg-purple-50/30 border border-slate-200 rounded-xl gap-3 transition"
+                      >
+                        <div className="flex items-center gap-3">
+                          {inst.account_avatar_url ? (
+                            <img
+                              src={inst.account_avatar_url}
+                              alt={inst.account_login}
+                              className="w-10 h-10 rounded-lg border border-slate-200 bg-white"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center font-bold text-sm">
+                              {inst.account_login?.charAt(0).toUpperCase()}
+                            </div>
+                          )}
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-slate-900">{inst.account_login}</span>
+                              <span className="px-1.5 py-0.5 bg-slate-200 text-slate-700 text-[10px] font-semibold rounded">
+                                {inst.account_type || 'User'}
+                              </span>
+                              {isAlreadyConnected && (
+                                <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
+                                  Connected
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2">
+                              <span>ID: <code className="font-mono">{inst.installation_id}</code></span>
+                              <span>•</span>
+                              <span>{inst.repository_selection === 'all' ? 'All repositories' : 'Selected repositories'}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 self-end sm:self-auto">
+                          {isAlreadyConnected ? (
+                            <button
+                              type="button"
+                              onClick={() => handleViewRepositories(inst.account_login)}
+                              className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg shadow-2xs transition flex items-center gap-1"
+                            >
+                              View Repositories
+                              <ArrowRight className="w-3.5 h-3.5 text-purple-600" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handle1ClickConnect(inst.installation_id, inst.account_login)}
+                              disabled={isBusy}
+                              className="px-3.5 py-1.5 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-50 rounded-lg shadow-xs transition flex items-center gap-1.5"
+                            >
+                              {isBusy ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              Connect & View Repos
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Direct Link to GitHub for New Account / Repos */}
+            <div className="p-3 bg-purple-50/60 rounded-xl border border-purple-100 text-xs flex items-center justify-between gap-3">
+              <div>
+                <p className="font-semibold text-purple-950">Install on another account?</p>
+                <p className="text-[11px] text-purple-700">Add organizations or select additional repositories on GitHub.</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleLaunchGitHubInstall}
+                className="px-3 py-1.5 text-xs font-semibold text-purple-700 hover:text-purple-800 bg-white border border-purple-200 rounded-lg shadow-2xs transition shrink-0 flex items-center gap-1"
+                title="Configure on GitHub in the same tab"
+              >
+                <ExternalLink className="w-3 h-3" />
+                Configure on GitHub
+              </button>
+            </div>
+
+            {/* Optional Collapsible Manual Entry Fallback */}
+            <div className="pt-2 border-t border-slate-100 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowManualForm(!showManualForm)}
+                className="text-slate-500 hover:text-slate-700 font-medium text-[11px] flex items-center gap-1"
+              >
+                <span>{showManualForm ? '▼ Hide manual entry' : '▶ Advanced: Connect manually with Installation ID'}</span>
+              </button>
+
+              {showManualForm && (
+                <form onSubmit={handleConnectInstallation} className="space-y-3 mt-3 pt-3 border-t border-slate-100">
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">GitHub Account / Organization Login *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Droid-users"
+                      value={manualAccountLogin}
+                      onChange={(e) => setManualAccountLogin(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Installation ID *</label>
+                    <input
+                      type="number"
+                      required
+                      placeholder="e.g. 182454704"
+                      value={manualInstId}
+                      onChange={(e) => setManualInstId(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono focus:outline-none focus:ring-1 focus:ring-purple-500 text-xs"
+                    />
+                  </div>
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="submit"
+                      disabled={connecting || !manualInstId || !manualAccountLogin}
+                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-900 rounded-lg transition"
+                    >
+                      {connecting ? 'Connecting...' : 'Connect Manually'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConnectModalOpen(false)}
+                className="px-4 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Installing GitHub App Active Overlay */}
+      {installingPopupActive && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4">
+            <div className="w-14 h-14 bg-purple-100 text-purple-700 rounded-2xl flex items-center justify-center mx-auto animate-pulse">
+              <GitHubIcon className="w-8 h-8" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Installing GitHub App...</h3>
+              <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                Complete the repository selection in the opened GitHub window. As soon as you click <strong className="text-slate-800">Install</strong> or <strong className="text-slate-800">Save</strong> on GitHub, this window will automatically detect your repositories and close.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 text-xs text-purple-700 font-semibold bg-purple-50 py-2.5 px-3 rounded-xl border border-purple-100">
+              <RefreshCw className="w-4 h-4 animate-spin text-purple-600" />
+              <span>Waiting for approval on GitHub...</span>
+            </div>
+
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+                  if (popupRef.current && !popupRef.current.closed) {
+                    try {
+                      popupRef.current.close();
+                    } catch (_) {}
+                  }
+                  setInstallingPopupActive(false);
+                }}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-700 px-3 py-1.5 rounded-lg transition"
+              >
+                Cancel
               </button>
             </div>
           </div>

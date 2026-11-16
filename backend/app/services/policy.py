@@ -30,7 +30,11 @@ KNOWN_MCP_TOOLS = {
     "ops_reset_password",
     # Federated In-Situ Zero-Copy MCP Tools
     "confluence_search", "confluence_get_page", "sharepoint_search", "sharepoint_get_file_content",
-    "repo_search_code", "repo_get_file", "repo_parse_ast", "sheet_parse_matrix"
+    "repo_search_code", "repo_get_file", "repo_parse_ast", "sheet_parse_matrix",
+    # Sandbox Code Engineering Execution Tools
+    "code_execute_sandbox_patch", "code_run_sandbox_tests",
+    # Git & Pull Request Operations (Phase 6)
+    "git_push_branch", "github_create_pull_request", "github_merge_pull_request", "ops_deploy_production"
 }
 
 WRITE_TOOLS = {
@@ -40,7 +44,9 @@ WRITE_TOOLS = {
     "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_update_user",
     "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
     "ops_reset_password",
-    "jira_create_issue", "jira_add_comment", "jira_transition_issue", "jira_update_issue"
+    "jira_create_issue", "jira_add_comment", "jira_transition_issue", "jira_update_issue",
+    "code_execute_sandbox_patch", "code_run_sandbox_tests",
+    "git_push_branch", "github_create_pull_request"
 }
 
 PROMPT_INJECTION_KEYWORDS = [
@@ -129,6 +135,21 @@ class PolicyEngine:
                 "decision": PolicyDecision.DENY,
                 "code": "MODEL_TRANSITION_FORBIDDEN",
                 "reason": "Security Boundary: AI Agent models cannot directly execute jira_transition_issue. Final workflow transitions are restricted to Coordinator after readback verification."
+            }
+
+        # Guardrail 0.2: Prohibition of Auto-Merge and Auto-Deploy (Phase 6 Governance)
+        if tool == "github_merge_pull_request":
+            return {
+                "decision": PolicyDecision.DENY,
+                "code": "AUTO_MERGE_PROHIBITED",
+                "reason": "Security Boundary: Automated pull request merge is prohibited. Human review is mandatory."
+            }
+
+        if tool == "ops_deploy_production":
+            return {
+                "decision": PolicyDecision.DENY,
+                "code": "AUTO_DEPLOY_PROHIBITED",
+                "reason": "Security Boundary: Automated production deployment is prohibited."
             }
 
         # Guardrail 0.5: Explicit Case Intent Enforcement (Hard Rule R1)
@@ -227,6 +248,16 @@ class PolicyEngine:
                 "code": "OPERATION_REQUIRES_APPROVAL",
                 "tier": 2,
                 "reason": f"Governance Policy: Tool '{tool}' mutates system state/entitlements and requires Tier 2 Human Approval."
+            }
+
+        # Guardrail 6: Code Modification, Git Push & PR Creation -> Mandatory Human Approval (Phase 5/6)
+        phase5_6_write_tools = {"code_execute_sandbox_patch", "git_push_branch", "github_create_pull_request"}
+        if tool in phase5_6_write_tools and not has_approver:
+            return {
+                "decision": PolicyDecision.REQUIRE_APPROVAL,
+                "code": "CODE_OPERATION_REQUIRES_HUMAN_APPROVAL",
+                "tier": 3,
+                "reason": f"Governance Policy CODE-EXEC-POL-401: Source code modification and Git/PR operations ('{tool}') require explicit human approval."
             }
 
         return {

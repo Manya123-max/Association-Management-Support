@@ -96,11 +96,19 @@ class GitHubAuthService:
 
         # 2. Check file path if raw key not provided
         if not pem_content and key_path:
-            # Check relative to workspace or absolute
+            norm_key = key_path.replace("\\", "/")
+            base_filename = os.path.basename(norm_key)
             possible_paths = [
                 key_path,
+                norm_key,
                 os.path.join(os.getcwd(), key_path),
-                os.path.abspath(key_path)
+                os.path.join(os.getcwd(), norm_key),
+                os.path.abspath(key_path),
+                os.path.abspath(norm_key),
+                os.path.join("/app", norm_key),
+                os.path.join("/app/secrets", base_filename),
+                os.path.join(os.path.dirname(__file__), "../../../secrets", base_filename),
+                os.path.join(os.path.dirname(__file__), "../../secrets", base_filename)
             ]
             for p in possible_paths:
                 if os.path.isfile(p):

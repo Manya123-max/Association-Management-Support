@@ -31,6 +31,7 @@ class GitHubStatusResponse(BaseModel):
     webhook_secret_configured: bool
     app_slug: str
     ams_public_url: str
+    setup_url: str
     setup_instructions: Optional[str] = None
 
 
@@ -38,6 +39,12 @@ class GitHubSetupUrlResponse(BaseModel):
     install_url: str
     app_slug: str
     tenant_id: str
+
+
+class GitHubInstallationCallbackRequest(BaseModel):
+    installation_id: int = Field(..., description="GitHub App numeric installation ID")
+    setup_action: Optional[str] = Field("install", description="'install', 'update', or 'request'")
+    state: Optional[str] = Field(None, description="Tenant ID passed during setup")
 
 
 # --- Endpoints ---
@@ -70,6 +77,8 @@ async def get_github_integration_status(
             "GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH (pointing to a valid .pem file) in .env."
         )
 
+    setup_url = f"{public_url.rstrip('/')}/integrations"
+
     return GitHubStatusResponse(
         configured=is_ready,
         app_id_configured=has_app_id,
@@ -77,6 +86,7 @@ async def get_github_integration_status(
         webhook_secret_configured=has_webhook_secret,
         app_slug=slug,
         ams_public_url=public_url,
+        setup_url=setup_url,
         setup_instructions=instructions
     )
 
@@ -96,6 +106,137 @@ async def get_github_setup_url(
         app_slug=slug,
         tenant_id=tenant_id
     )
+
+
+@router.get("/available-installations")
+async def list_available_installations(
+    tenant_id: str = Depends(get_current_tenant_id)
+):
+    """
+    Lists all GitHub installations for this App discovered directly from GitHub via App JWT.
+    Compares against tenant's database to indicate which are already connected.
+    """
+    if not github_auth_service.is_configured():
+        return {"configured": False, "installations": []}
+
+    try:
+        remote_installations = await github_service.list_app_installations()
+    except Exception as e:
+        logger.warning(f"[AvailableInstallations] Failed to query GitHub: {e}")
+        return {"configured": True, "installations": [], "error": str(e)}
+
+    async with AsyncSessionLocal() as session:
+        local_installations = await tenant_repository_service.list_installations(session, tenant_id)
+        local_inst_map = {inst.installation_id: inst for inst in local_installations}
+
+        result = []
+        for r_inst in remote_installations:
+            inst_id = r_inst["installation_id"]
+            local = local_inst_map.get(inst_id)
+            is_connected = bool(local and local.is_active)
+            result.append({
+                **r_inst,
+                "is_connected": is_connected,
+                "local_id": local.id if local else None,
+                "tenant_id": tenant_id
+            })
+
+        return {
+            "configured": True,
+            "tenant_id": tenant_id,
+            "count": len(result),
+            "installations": result
+        }
+
+
+@router.post("/installations/callback")
+async def github_installation_callback(
+    payload: GitHubInstallationCallbackRequest,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator"]))
+):
+    """
+    Seamless 1-click installation callback:
+    Receives installation_id from GitHub redirect or 1-click connect button.
+    Fetches account details directly from GitHub via App JWT, registers/activates
+    the installation for the authenticated tenant, and automatically synchronizes
+    all authorized repositories into the database in one operation.
+    """
+    # 1. Fetch remote installation metadata directly from GitHub using App JWT
+    try:
+        remote = await github_service.get_installation_remote_details(payload.installation_id)
+    except Exception as e:
+        logger.error(f"[Callback] Failed to fetch remote installation {payload.installation_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to verify installation {payload.installation_id} on GitHub: {str(e)}"
+        )
+
+    account_login = remote.get("account_login") or f"github-inst-{payload.installation_id}"
+    account_type = remote.get("account_type") or "User"
+    permissions = remote.get("permissions") or {}
+    events = remote.get("events") or []
+    app_slug = getattr(settings, "github_app_slug", "ams-code-engineering")
+
+    # 2. Register or update the installation in the database
+    async with AsyncSessionLocal() as session:
+        try:
+            installation = await tenant_repository_service.register_installation(
+                session=session,
+                tenant_id=tenant_id,
+                installation_id=payload.installation_id,
+                account_login=account_login,
+                account_type=account_type,
+                app_slug=app_slug,
+                installed_by=current_user.get("username", "admin"),
+                permissions=permissions,
+                events=events
+            )
+            installation.is_active = True
+            await session.commit()
+            await session.refresh(installation)
+        except Exception as e:
+            logger.error(f"[Callback] Failed to register installation: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Database error registering installation: {str(e)}"
+            )
+
+        # 3. Automatically synchronize all authorized repositories
+        try:
+            synced = await github_service.sync_installation_repositories(session, tenant_id, payload.installation_id)
+        except Exception as e:
+            logger.warning(f"[Callback] Installation registered but initial repo sync failed: {e}")
+            synced = []
+
+        return {
+            "status": "success",
+            "message": f"Successfully connected {account_login} and synchronized {len(synced)} repositories.",
+            "tenant_id": tenant_id,
+            "installation": {
+                "id": installation.id,
+                "installation_id": installation.installation_id,
+                "account_login": installation.account_login,
+                "account_type": installation.account_type,
+                "is_active": installation.is_active
+            },
+            "synced_count": len(synced),
+            "repositories": [
+                {
+                    "id": r.id,
+                    "github_repo_id": r.github_repo_id,
+                    "owner": r.owner,
+                    "repo_name": r.repo_name,
+                    "full_name": r.full_name,
+                    "visibility": r.visibility,
+                    "default_branch": r.default_branch,
+                    "primary_language": r.primary_language,
+                    "is_active": r.is_active,
+                    "last_synced_at": r.last_synced_at.isoformat() if r.last_synced_at else None
+                }
+                for r in synced
+            ]
+        }
 
 
 @router.get("/installations")

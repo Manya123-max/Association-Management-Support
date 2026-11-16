@@ -376,6 +376,70 @@ async def handle_github_webhook(
             "installation_id": inst_id
         }
 
+    # Handle pull_request lifecycle events (opened, closed, synchronize) (Phase 6)
+    if event_name == "pull_request":
+        action = body.get("action", "")
+        pr = body.get("pull_request", {})
+        pr_number = pr.get("number")
+        repo_full = body.get("repository", {}).get("full_name")
+        pr_state = pr.get("state")
+        merged = pr.get("merged", False)
+        final_state = "merged" if merged else pr_state
+
+        if pr_number and repo_full:
+            from app.models.db_models import CodeExecutionTask
+            from datetime import datetime, timezone
+            async with AsyncSessionLocal() as session:
+                stmt = select(CodeExecutionTask).where(CodeExecutionTask.pr_number == pr_number)
+                task = (await session.execute(stmt)).scalars().first()
+                if task:
+                    task.pr_status = final_state
+                    task.audit_events = (task.audit_events or []) + [{
+                        "event": "WEBHOOK_PR_UPDATED",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "action": action,
+                        "state": final_state,
+                        "delivery_id": x_github_delivery
+                    }]
+                    await session.commit()
+                    logger.info(f"[GitHub Webhook] Updated Task {task.id} with PR #{pr_number} state '{final_state}' ({action})")
+
+        return {
+            "status": "success",
+            "message": f"PR #{pr_number} event '{action}' processed.",
+            "delivery_id": x_github_delivery
+        }
+
+    # Handle CI check runs and commit status events (Phase 6)
+    if event_name in ["check_run", "status"]:
+        commit_sha = body.get("commit", {}).get("sha") or body.get("check_run", {}).get("head_sha") or body.get("sha")
+
+        if commit_sha:
+            from app.models.db_models import CodeExecutionTask
+            from datetime import datetime, timezone
+            async with AsyncSessionLocal() as session:
+                stmt = select(CodeExecutionTask).where(CodeExecutionTask.commit_sha == commit_sha)
+                task = (await session.execute(stmt)).scalars().first()
+                if task:
+                    ci_status = task.ci_status or {}
+                    ci_status["latest_webhook_event"] = event_name
+                    ci_status["state"] = body.get("state") or body.get("check_run", {}).get("conclusion") or "in_progress"
+                    task.ci_status = ci_status
+                    task.audit_events = (task.audit_events or []) + [{
+                        "event": "WEBHOOK_CI_UPDATED",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "event_name": event_name,
+                        "delivery_id": x_github_delivery
+                    }]
+                    await session.commit()
+                    logger.info(f"[GitHub Webhook] Updated Task {task.id} CI status for commit {commit_sha[:8]}")
+
+        return {
+            "status": "success",
+            "message": f"CI event '{event_name}' processed.",
+            "delivery_id": x_github_delivery
+        }
+
     # Handle code events (push, pull_request)
     return {
         "status": "success",

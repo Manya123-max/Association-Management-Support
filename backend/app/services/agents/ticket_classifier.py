@@ -145,6 +145,8 @@ class TicketClassifier:
             c_id = 3
         elif any(w in text_lower for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_lower and "field" not in text_lower):
             c_id = 6
+        elif any(w in text_lower for w in ["repo", "repository", "github", "codebase", "branch", "pull request"]) and any(w in text_lower for w in ["feature", "endpoint", "implement", "develop", "code", "service"]):
+            c_id = 6
         elif any(w in text_lower for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
             c_id = 2
         elif any(w in text_lower for w in ["user", "permission", "perm set", "password", "login", "access", "profile", "role"]):
@@ -174,6 +176,7 @@ class TicketClassifier:
         # 3. Derive Granular Extensible Subtype without altering 7 canonical clusters
         subtype = "general_operational"
         sub_name = None
+        specialist_agent = None
         if c_id == 1:
             if any(w in text_lower for w in ["password", "unlock", "pwd", "credential"]):
                 subtype = "password_reset"
@@ -234,15 +237,37 @@ class TicketClassifier:
                 subtype = "realtime_sync"
                 sub_name = "5.2 Change Data Capture & Sync Bus"
         elif c_id == 6:
-            if any(w in text_lower for w in ["apex", "log", "trace", "nullpointer"]):
-                subtype = "apex_log_diagnostic"
-                sub_name = "6.1 Apex Runtime Diagnostics & Trace"
-            elif any(w in text_lower for w in ["defect", "bug", "payment failed", "broken"]):
-                subtype = "production_defect"
-                sub_name = "6.2 Production Defect Triage & Break-Fix"
+            # Cluster 6 Extension:
+            # - 6.1 Salesforce application diagnostics -> Existing AppFeatureAgent
+            # - 6.2 Repository-based software bug fix -> CodeEngineeringAgent
+            # - 6.3 Repository-based feature development -> CodeEngineeringAgent
+            is_sfdc = any(w in text_lower for w in [
+                "apex", "apex class", "trigger", "flow", "soql", "visualforce", "lwc",
+                "salesforce", "sfdc", "apexlog"
+            ])
+            is_repo_explicit = any(w in text_lower for w in [
+                "repo", "repository", "github", "git repo", "codebase", "pull request"
+            ]) or (
+                bool(re.search(r"\b[a-zA-Z0-9_\-]+\.(py|js|ts|jsx|tsx|json|yml|yaml|java|go)\b", combined_text))
+                and not is_sfdc
+            )
+
+            if is_repo_explicit and any(w in text_lower for w in ["feature", "implement", "add endpoint", "enhancement", "new capability", "new route", "develop"]):
+                subtype = "repo_feature_development"
+                sub_name = "6.3 Repository-Based Feature Development"
+                specialist_agent = "CodeEngineeringAgent"
+            elif is_repo_explicit or (not is_sfdc and any(w in text_lower for w in ["bug", "fix", "defect", "broken", "patch", "traceback", "pytest", "jest", "crash"])):
+                subtype = "repo_software_bug_fix"
+                sub_name = "6.2 Repository-Based Software Bug Fix"
+                specialist_agent = "CodeEngineeringAgent"
             else:
-                subtype = "application_diagnostic"
-                sub_name = "6.3 Application Feature Triage"
+                if any(w in text_lower for w in ["apex", "log", "trace", "nullpointer"]):
+                    subtype = "apex_log_diagnostic"
+                    sub_name = "6.1 Apex Runtime Diagnostics & Trace"
+                else:
+                    subtype = "salesforce_app_diagnostics"
+                    sub_name = "6.1 Salesforce Application Diagnostics"
+                specialist_agent = "AppFeatureAgent"
         elif c_id == 7:
             if any(w in text_lower for w in ["dashboard", "chart", "executive"]):
                 subtype = "dashboard_configuration"
@@ -251,11 +276,12 @@ class TicketClassifier:
                 subtype = "analytics_reporting"
                 sub_name = "7.2 BI Extract & Report Matrix"
 
-        c_name, agent, tier = CLUSTER_MAP[c_id]
+        c_name, default_agent, tier = CLUSTER_MAP[c_id]
+        assigned_agent = specialist_agent or default_agent
         return {
             "cluster_id": c_id,
             "cluster_name": c_name,
-            "specialist_agent": agent,
+            "specialist_agent": assigned_agent,
             "default_tier": tier,
             "subtype": subtype,
             "sub_cluster_name": sub_name or f"{c_id}.0 {c_name}",
@@ -458,23 +484,30 @@ class TicketClassifier:
                 proposed_plan=[]
             )
 
-        # Explicit check for Application Defects / Production Errors (Cluster 6 Break-Fix)
+        # Explicit check for Application Defects / Production Errors / Repo Tasks (Cluster 6 Break-Fix & Code Engineering)
         has_defect_error = any(k in text_lower for k in ["defect", "bug", "incident", "rca", "payment failed", "already exists error", "entity already exists", "trigger failure", "system.assert", "broken"]) or ("error" in text_lower and not any(k in text_lower for k in ["custom field", "add field", "password", "reset"]))
-        if has_defect_error:
+        has_repo_task = any(k in text_lower for k in ["repo", "repository", "github", "codebase", "branch", "pull request"]) and any(k in text_lower for k in ["feature", "endpoint", "implement", "bug", "fix", "code", "service", "develop"])
+        if has_defect_error or has_repo_task:
+            is_feature = any(k in text_lower for k in ["feature", "implement", "add endpoint", "develop"]) and not any(k in text_lower for k in ["bug", "defect", "broken", "fix"])
+            reason = (
+                "Repository Feature Development task detected. Requires CodeEngineeringAgent architectural plan & human engineer review."
+                if is_feature else
+                "Production Defect / Repository Bug detected. Requires diagnostic trace & human engineer review."
+            )
             return TicketClassificationResult(
                 tier="L3",
                 execution_mode="HUMAN_ESCALATE_L3",
                 is_complex=True,
-                complexity_reason="Production Defect / Application Exception detected. Requires diagnostic trace & human engineer review.",
+                complexity_reason=reason,
                 confidence_score=0.95,
-                target_objects=["Case", "ApexLog"],
+                target_objects=["Repository"] if has_repo_task else ["Case", "ApexLog"],
                 project_id=project_id,
                 security_eval=SecurityEvaluation(
                     security_risk_score=7,
                     is_privilege_escalation=False,
                     is_ddl_mutation=False,
                     prohibited_actions_detected=[],
-                    security_warning_notes="Diagnostic root cause analysis required. Escalating to Human Engineer."
+                    security_warning_notes="Diagnostic root cause analysis and code engineering plan required. Escalating to Human Engineer."
                 ),
                 agent_effort_eval=AgentEffortEvaluation(
                     agent_effort_score=8,

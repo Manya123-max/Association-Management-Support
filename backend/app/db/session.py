@@ -24,7 +24,7 @@ DATABASE_URL = os.getenv(
 
 SYNC_DATABASE_URL = os.getenv(
     "SYNC_DATABASE_URL",
-    f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
+    DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg2://") if "postgresql+asyncpg://" in DATABASE_URL else f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
 )
 
 engine_kwargs = {"echo": False, "future": True}

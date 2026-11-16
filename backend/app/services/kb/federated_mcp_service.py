@@ -482,13 +482,19 @@ class FederatedMCPToolRegistry:
                     query=arguments.get("query", ""),
                     path=arguments.get("path"),
                     file_pattern=arguments.get("file_pattern"),
-                    session_id=session_id
+                    session_id=session_id,
+                    owner=arguments.get("owner"),
+                    repo=arguments.get("repo") or arguments.get("repository"),
+                    tenant_id=arguments.get("tenant_id")
                 )
             elif tool_name == "repo_get_file":
                 return await self._repo_get_file(
                     path=arguments.get("path", ""),
                     branch=arguments.get("branch", "main"),
-                    session_id=session_id
+                    session_id=session_id,
+                    owner=arguments.get("owner"),
+                    repo=arguments.get("repo") or arguments.get("repository"),
+                    tenant_id=arguments.get("tenant_id")
                 )
             elif tool_name == "repo_parse_ast":
                 return await self._repo_parse_ast(
@@ -764,8 +770,45 @@ class FederatedMCPToolRegistry:
     # ==========================================================================
     # REPOSITORY & AST IMPLEMENTATION
     # ==========================================================================
-    async def _repo_search_code(self, query: str, path: Optional[str], file_pattern: Optional[str], session_id: str) -> Dict[str, Any]:
-        """Indexed search across Salesforce DX classes, triggers, flows, and permission sets."""
+    async def _repo_search_code(
+        self,
+        query: str,
+        path: Optional[str],
+        file_pattern: Optional[str],
+        session_id: str,
+        owner: Optional[str] = None,
+        repo: Optional[str] = None,
+        tenant_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Indexed search across live GitHub repositories and in-situ Salesforce DX files."""
+        # 1. Search live GitHub repository if owner & repo are provided
+        if owner and repo:
+            try:
+                from app.db.session import AsyncSessionLocal
+                from app.services.github_service import github_service
+                t_id = tenant_id or "tenant_default"
+                async with AsyncSessionLocal() as db_session:
+                    live_matches = await github_service.search_code(
+                        session=db_session,
+                        tenant_id=t_id,
+                        owner=owner,
+                        repo=repo,
+                        query=query
+                    )
+                    if live_matches:
+                        return {
+                            "success": True,
+                            "query": query,
+                            "repository": f"{owner}/{repo}",
+                            "total_matches": len(live_matches),
+                            "matches": live_matches,
+                            "source": "live_github",
+                            "zero_copy": True
+                        }
+            except Exception as e:
+                logger.debug(f"[RepoSearch] Live GitHub search notice (falling back to in-situ): {e}")
+
+        # 2. Fallback to In-Situ Salesforce DX file index
         q_lower = query.lower()
         results = []
 
@@ -792,16 +835,57 @@ class FederatedMCPToolRegistry:
             "query": query,
             "total_matches": len(results),
             "matches": results,
+            "source": "in_situ_sfdx",
             "zero_copy": True
         }
 
-    async def _repo_get_file(self, path: str, branch: str, session_id: str) -> Dict[str, Any]:
-        """Retrieves file content with zero-copy session caching."""
-        cache_key = f"repo_file_{path}_{branch}"
+    async def _repo_get_file(
+        self,
+        path: str,
+        branch: str,
+        session_id: str,
+        owner: Optional[str] = None,
+        repo: Optional[str] = None,
+        tenant_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Retrieves file content from live GitHub or in-situ repository with zero-copy session caching."""
+        cache_key = f"repo_file_{owner or 'sfdx'}_{repo or 'in_situ'}_{path}_{branch}"
         cached = self._cache.get(session_id, cache_key)
         if cached:
             return cached
 
+        # 1. Fetch from live GitHub repository if owner and repo are provided
+        if owner and repo:
+            try:
+                from app.db.session import AsyncSessionLocal
+                from app.services.github_service import github_service
+                t_id = tenant_id or "tenant_default"
+                async with AsyncSessionLocal() as db_session:
+                    live_res = await github_service.get_file_content(
+                        session=db_session,
+                        tenant_id=t_id,
+                        owner=owner,
+                        repo=repo,
+                        path=path,
+                        ref=branch
+                    )
+                    if live_res.get("type") == "file":
+                        resp_data = {
+                            "success": True,
+                            "path": live_res.get("path", path),
+                            "branch": branch,
+                            "type": "file",
+                            "content": live_res.get("content", ""),
+                            "byte_size": len(live_res.get("content", "").encode("utf-8")),
+                            "source": "live_github",
+                            "zero_copy": True
+                        }
+                        self._cache.put(session_id, cache_key, resp_data)
+                        return resp_data
+            except Exception as e:
+                logger.debug(f"[RepoGetFile] Live GitHub fetch notice (falling back to in-situ): {e}")
+
+        # 2. Fallback to In-Situ Salesforce DX files
         target_file = None
         for f in _IN_SITU_SFDX_REPO_FILES:
             if f["path"].lower() == path.lower() or os.path.basename(f["path"]).lower() == os.path.basename(path).lower():
@@ -822,6 +906,7 @@ class FederatedMCPToolRegistry:
             "type": target_file.get("type"),
             "content": target_file.get("content"),
             "byte_size": len(target_file.get("content", "").encode("utf-8")),
+            "source": "in_situ_sfdx",
             "zero_copy": True
         }
 
@@ -829,7 +914,7 @@ class FederatedMCPToolRegistry:
         return response_data
 
     async def _repo_parse_ast(self, path: str, content: Optional[str], session_id: str) -> Dict[str, Any]:
-        """Parses Salesforce metadata XML or Apex class/trigger into an AST symbol index."""
+        """Parses Salesforce metadata XML, Apex, Python, or JS/TS into an AST symbol index."""
         raw_content = content
         if not raw_content:
             file_res = await self._repo_get_file(path=path, branch="main", session_id=session_id)
@@ -912,6 +997,32 @@ class FederatedMCPToolRegistry:
                     "target_sobject": trig_match.group(2),
                     "events": [e.strip() for e in trig_match.group(3).split(",")]
                 }
+
+        # 4. Parse Python (.py)
+        elif fname.endswith(".py"):
+            ast_result["file_type"] = "Python"
+            try:
+                import ast as py_ast
+                tree = py_ast.parse(raw_content)
+                classes = [n.name for n in py_ast.walk(tree) if isinstance(n, py_ast.ClassDef)]
+                functions = [n.name for n in py_ast.walk(tree) if isinstance(n, (py_ast.FunctionDef, getattr(py_ast, "AsyncFunctionDef", py_ast.FunctionDef)))]
+                ast_result["symbols"] = {
+                    "classes": classes,
+                    "functions": functions
+                }
+            except Exception as e:
+                ast_result["symbols"] = {"parse_error": str(e)}
+
+        # 5. Parse JavaScript / TypeScript
+        elif any(fname.endswith(ext) for ext in [".js", ".jsx", ".ts", ".tsx"]):
+            ast_result["file_type"] = "JavaScript/TypeScript"
+            func_matches = re.findall(r"(?:function\s+([A-Za-z0-9_]+)|const\s+([A-Za-z0-9_]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)", raw_content)
+            functions = [f1 or f2 for f1, f2 in func_matches if f1 or f2]
+            classes = re.findall(r"class\s+([A-Za-z0-9_]+)", raw_content)
+            ast_result["symbols"] = {
+                "classes": classes,
+                "functions": functions
+            }
 
         return {
             "success": True,

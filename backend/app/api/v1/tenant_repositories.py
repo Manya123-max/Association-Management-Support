@@ -123,6 +123,9 @@ async def register_installation(
             }
         except TenantNotFoundError as e:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        except Exception as e:
+            logger.error(f"[RegisterInstallation] Error: {e}")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to register installation: {str(e)}")
 
 
 @router.post("/installations/{installation_id}/sync")

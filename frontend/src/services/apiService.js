@@ -31,8 +31,14 @@ async function api(path, opts = {}) {
     headers
   });
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new ApiError(res.status, body || res.statusText);
+    let msg = res.statusText;
+    try {
+      const json = await res.json();
+      msg = json.detail || json.error || json.message || JSON.stringify(json);
+    } catch {
+      msg = (await res.text().catch(() => '')) || res.statusText;
+    }
+    throw new ApiError(res.status, msg);
   }
   return res.json();
 }
@@ -610,6 +616,28 @@ export const apiService = {
 
   async getGitHubInstallations() {
     return await api('/github/installations');
+  },
+
+  async getAvailableGitHubInstallations() {
+    return await api('/github/available-installations');
+  },
+
+  async completeGitHubInstallationCallback(installationId, setupAction = 'install', state = null) {
+    return await api('/github/installations/callback', {
+      method: 'POST',
+      body: JSON.stringify({
+        installation_id: installationId,
+        setup_action: setupAction,
+        state: state
+      })
+    });
+  },
+
+  async registerInstallation(payload) {
+    return await api('/tenant/installations', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
   },
 
   async getGitHubInstallationDetails(installationId) {

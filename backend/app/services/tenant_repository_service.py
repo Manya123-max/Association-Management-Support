@@ -109,7 +109,10 @@ class TenantRepositoryService:
         """
         tenant = await self.get_tenant(session, tenant_id)
         if not tenant:
-            raise TenantNotFoundError(f"Tenant '{tenant_id}' does not exist.")
+            if tenant_id == DEFAULT_TENANT_ID:
+                tenant = await self.ensure_default_tenant(session)
+            else:
+                raise TenantNotFoundError(f"Tenant '{tenant_id}' does not exist.")
 
         # Check if already registered for this tenant
         stmt = select(GitHubInstallation).where(

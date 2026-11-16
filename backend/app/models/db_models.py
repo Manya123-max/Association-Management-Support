@@ -263,3 +263,33 @@ class ProjectRepositoryMapping(Base):
     tenant = relationship("Tenant", back_populates="project_repository_mappings", lazy="selectin")
     project = relationship("Project", back_populates="repository_mappings", lazy="selectin")
     repository = relationship("GitHubRepository", back_populates="project_mappings", lazy="selectin")
+
+
+class CodeExecutionTask(Base):
+    __tablename__ = "code_execution_tasks"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"code_task_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    repository_id = Column(String(64), ForeignKey("github_repositories.id", ondelete="CASCADE"), nullable=False, index=True)
+    approval_id = Column(String(64), nullable=True)
+    plan_hash = Column(String(64), nullable=False, index=True)
+    branch = Column(String(128), nullable=False)
+    status = Column(String(32), default="PENDING_APPROVAL", nullable=False, index=True)
+    modified_files = Column(JSON, default=list)
+    diff_content = Column(Text, nullable=True)
+    test_results = Column(JSON, default=dict)
+    commit_sha = Column(String(64), nullable=True)
+    pr_number = Column(Integer, nullable=True, index=True)
+    pr_url = Column(String(512), nullable=True)
+    pr_status = Column(String(32), nullable=True)
+    ci_status = Column(JSON, default=dict)
+    error_details = Column(Text, nullable=True)
+    audit_events = Column(JSON, default=list)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    tenant = relationship("Tenant", lazy="selectin")
+    repository = relationship("GitHubRepository", lazy="selectin")
+

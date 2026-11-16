@@ -15,6 +15,14 @@ import { GitHubIntegrationPage } from './pages/GitHubIntegrationPage';
 import { apiService } from './services/apiService';
 
 export function App() {
+  React.useEffect(() => {
+    // If GitHub redirected to root or any non-integrations route with installation_id, forward immediately
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('installation_id') && window.location.pathname !== '/integrations') {
+      window.location.replace(`/integrations${window.location.search}`);
+    }
+  }, []);
+
   const handleSimulateInflux = async () => {
     await apiService.simulateInflux();
     window.location.reload();
