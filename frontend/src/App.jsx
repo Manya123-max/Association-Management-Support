@@ -11,6 +11,7 @@ import { NotificationCenterPage } from './pages/NotificationCenterPage';
 import { RaiseIncidentPage } from './pages/RaiseIncidentPage';
 import { ResolutionHistoryPage } from './pages/ResolutionHistoryPage';
 import { SpecialistProfilePage } from './pages/SpecialistProfilePage';
+import { GitHubIntegrationPage } from './pages/GitHubIntegrationPage';
 import { apiService } from './services/apiService';
 
 export function App() {
@@ -39,7 +40,7 @@ export function App() {
                 <Route path="/history" element={<ResolutionHistoryPage />} />
                 <Route path="/profile" element={<SpecialistProfilePage />} />
                 <Route path="/governance" element={<SpecialistProfilePage />} />
-                <Route path="/integrations" element={<Navigate to="/" replace />} />
+                <Route path="/integrations" element={<GitHubIntegrationPage />} />
               </Routes>
             </ErrorBoundary>
           </MainLayout>

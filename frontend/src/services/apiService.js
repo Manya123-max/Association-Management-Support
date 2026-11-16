@@ -596,6 +596,81 @@ export const apiService = {
 
   async orchestrateTicket(issueKey) {
     return await api(`/agents/orchestrate/${issueKey}`, { method: 'POST' });
+  },
+
+  // --- GitHub App & Multi-Tenant Repository Registry ---
+
+  async getGitHubIntegrationStatus() {
+    return await api('/github/status');
+  },
+
+  async getGitHubSetupUrl() {
+    return await api('/github/setup-url');
+  },
+
+  async getGitHubInstallations() {
+    return await api('/github/installations');
+  },
+
+  async getGitHubInstallationDetails(installationId) {
+    return await api(`/github/installations/${installationId}`);
+  },
+
+  async syncGitHubInstallation(installationId) {
+    return await api(`/github/installations/${installationId}/sync`, { method: 'POST' });
+  },
+
+  async disconnectGitHubInstallation(installationId) {
+    return await api(`/github/installations/${installationId}`, { method: 'DELETE' });
+  },
+
+  async getTenantRepositories(params = {}) {
+    const cleanParams = new URLSearchParams();
+    if (params.search) cleanParams.append('search', params.search);
+    if (params.installation_id) cleanParams.append('installation_id', params.installation_id);
+    if (params.is_active !== undefined && params.is_active !== null) {
+      cleanParams.append('is_active', params.is_active);
+    }
+    const qs = cleanParams.toString();
+    return await api(`/tenant/repositories${qs ? `?${qs}` : ''}`);
+  },
+
+  async updateRepositoryStatus(repositoryId, isActive) {
+    return await api(`/tenant/repositories/${repositoryId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive })
+    });
+  },
+
+  async getProjectRepositoryMappings(projectKey) {
+    return await api(`/tenant/projects/${projectKey}/repositories`);
+  },
+
+  async createProjectRepositoryMapping(projectKey, payload) {
+    return await api(`/tenant/projects/${projectKey}/repositories`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async updateProjectRepositoryMapping(projectKey, repositoryId, payload) {
+    return await api(`/tenant/projects/${projectKey}/repositories/${repositoryId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async removeProjectRepositoryMapping(projectKey, repositoryId) {
+    return await api(`/tenant/projects/${projectKey}/repositories/${repositoryId}`, {
+      method: 'DELETE'
+    });
+  },
+
+  async resolveTicketRepository(projectKey, preferredRepoId = null) {
+    return await api(`/tenant/projects/${projectKey}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ preferred_repo_id: preferredRepoId })
+    });
   }
 };
 

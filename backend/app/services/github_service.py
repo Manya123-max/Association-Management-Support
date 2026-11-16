@@ -170,12 +170,19 @@ class GitHubService:
             data = resp.json()
             items = data.get("repositories", [])
             for r in items:
+                fn = r.get("full_name") or f"{r.get('owner', {}).get('login', '')}/{r.get('name', '')}"
+                owner_login = r.get("owner", {}).get("login") or (fn.split("/")[0] if "/" in fn else "")
+                is_priv = r.get("private", True)
+                vis = r.get("visibility") or ("private" if is_priv else "public")
                 repos.append({
                     "github_repo_id": r.get("id"),
                     "repo_name": r.get("name"),
-                    "full_name": r.get("full_name"),
-                    "is_private": r.get("private", True),
+                    "full_name": fn,
+                    "owner": owner_login,
+                    "visibility": vis,
+                    "is_private": is_priv,
                     "default_branch": r.get("default_branch", "main"),
+                    "primary_language": r.get("language"),
                     "html_url": r.get("html_url"),
                     "description": r.get("description"),
                     "archived": r.get("archived", False),
@@ -198,7 +205,11 @@ class GitHubService:
     ) -> List[GitHubRepository]:
         """
         Fetches live repositories from GitHub and synchronizes them into PostgreSQL github_repositories table.
+        Stores complete metadata: GitHub repo ID, installation ID, owner, repo_name, full_name, default_branch,
+        visibility, primary_language, last_synced_at, and active status.
         """
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
         installation = await self.verify_tenant_installation_access(session, tenant_id, installation_id)
         remote_repos = await self.list_installation_repositories(session, tenant_id, installation_id)
 
@@ -211,26 +222,36 @@ class GitHubService:
             existing = (await session.execute(stmt)).scalar_one_or_none()
 
             if existing:
+                existing.github_repo_id = r["github_repo_id"]
                 existing.repo_name = r["repo_name"]
+                existing.owner = r["owner"]
+                existing.visibility = r["visibility"]
                 existing.is_private = r["is_private"]
                 existing.default_branch = r["default_branch"]
+                existing.primary_language = r["primary_language"] or existing.primary_language
                 existing.archived = r["archived"]
                 existing.permissions = r["permissions"]
                 existing.topics = r["topics"]
                 existing.installation_id = installation.id
+                existing.last_synced_at = now
                 synced_records.append(existing)
             else:
                 new_repo = GitHubRepository(
                     tenant_id=tenant_id,
                     installation_id=installation.id,
                     github_repo_id=r["github_repo_id"],
+                    owner=r["owner"],
                     repo_name=r["repo_name"],
                     full_name=r["full_name"],
+                    visibility=r["visibility"],
                     is_private=r["is_private"],
                     default_branch=r["default_branch"],
+                    primary_language=r["primary_language"],
                     archived=r["archived"],
                     permissions=r["permissions"],
-                    topics=r["topics"]
+                    topics=r["topics"],
+                    last_synced_at=now,
+                    is_active=True
                 )
                 session.add(new_repo)
                 synced_records.append(new_repo)

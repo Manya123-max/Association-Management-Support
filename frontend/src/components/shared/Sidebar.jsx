@@ -55,7 +55,8 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
       badgeAlert: hasAlerts
     },
     { to: "/history", label: "Audit History", icon: History },
-    { to: "/governance", label: "Governance", icon: ShieldCheck }
+    { to: "/governance", label: "Governance", icon: ShieldCheck },
+    { to: "/integrations", label: "GitHub Integrations", icon: Plug }
   ];
 
   return (

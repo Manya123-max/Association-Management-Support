@@ -1,7 +1,8 @@
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.db_models import (
@@ -25,6 +26,14 @@ class CrossTenantAccessError(PermissionError):
 
 class TenantNotFoundError(ValueError):
     """Raised when a referenced tenant does not exist."""
+    pass
+
+class MultiProjectMappingNotPermittedError(ValueError):
+    """Raised when attempting to map a repository to multiple Jira projects without explicit permission."""
+    pass
+
+class ArbitraryRepositorySelectionError(PermissionError):
+    """Raised when a ticket attempts to select an arbitrary repository not authorized for its Jira project."""
     pass
 
 class TenantRepositoryService:
@@ -158,12 +167,18 @@ class TenantRepositoryService:
         full_name: str,
         is_private: bool = True,
         default_branch: str = "main",
+        owner: Optional[str] = None,
+        visibility: Optional[str] = None,
+        primary_language: Optional[str] = None,
+        last_synced_at: Optional[Any] = None,
+        is_active: bool = True,
         permissions: Optional[Dict[str, Any]] = None,
         topics: Optional[List[str]] = None
     ) -> GitHubRepository:
         """
-        Registers a repository belonging to a tenant's GitHub installation.
+        Registers or updates a repository belonging to a tenant's GitHub installation.
         Asserts that the parent installation belongs to the given tenant.
+        Stores comprehensive repository metadata (owner, visibility, language, sync time, active status).
         """
         # Validate installation ownership
         stmt = select(GitHubInstallation).where(
@@ -176,6 +191,10 @@ class TenantRepositoryService:
                 f"Installation '{installation_id}' does not belong to tenant '{tenant_id}'."
             )
 
+        resolved_owner = owner or (full_name.split("/")[0] if "/" in full_name else "")
+        resolved_visibility = visibility or ("private" if is_private else "public")
+        now = last_synced_at or datetime.now(timezone.utc)
+
         # Check existing repo for this tenant
         stmt_repo = select(GitHubRepository).where(
             GitHubRepository.tenant_id == tenant_id,
@@ -184,8 +203,14 @@ class TenantRepositoryService:
         existing = (await session.execute(stmt_repo)).scalar_one_or_none()
         if existing:
             existing.repo_name = repo_name
-            existing.default_branch = default_branch
+            existing.github_repo_id = github_repo_id
+            existing.owner = resolved_owner
+            existing.visibility = resolved_visibility
             existing.is_private = is_private
+            existing.default_branch = default_branch
+            existing.primary_language = primary_language or existing.primary_language
+            existing.last_synced_at = now
+            existing.is_active = is_active
             existing.permissions = permissions or existing.permissions
             existing.topics = topics or existing.topics
             await session.commit()
@@ -198,17 +223,22 @@ class TenantRepositoryService:
             tenant_id=tenant_id,
             installation_id=installation_id,
             github_repo_id=github_repo_id,
+            owner=resolved_owner,
             repo_name=repo_name,
             full_name=full_name,
+            visibility=resolved_visibility,
             is_private=is_private,
             default_branch=default_branch,
+            primary_language=primary_language,
+            last_synced_at=now,
+            is_active=is_active,
             permissions=permissions or {},
             topics=topics or []
         )
         session.add(repo)
         await session.commit()
         await session.refresh(repo)
-        logger.info(f"[TenantService] Registered repository '{full_name}' for tenant {tenant_id}")
+        logger.info(f"[TenantService] Registered repository '{full_name}' (id={github_repo_id}) for tenant {tenant_id}")
         return repo
 
     async def get_repository(self, session: AsyncSession, tenant_id: str, repository_id: str) -> Optional[GitHubRepository]:
@@ -219,12 +249,61 @@ class TenantRepositoryService:
         )
         return (await session.execute(stmt)).scalar_one_or_none()
 
-    async def list_repositories(self, session: AsyncSession, tenant_id: str) -> List[GitHubRepository]:
-        """Lists all repositories owned by the tenant."""
+    async def get_repository_by_github_id(self, session: AsyncSession, tenant_id: str, github_repo_id: int) -> Optional[GitHubRepository]:
+        """Retrieves a repository using GitHub's stable repository ID for the tenant."""
         stmt = select(GitHubRepository).where(
-            GitHubRepository.tenant_id == tenant_id,
-            GitHubRepository.archived == False
-        ).order_by(GitHubRepository.full_name.asc())
+            GitHubRepository.github_repo_id == github_repo_id,
+            GitHubRepository.tenant_id == tenant_id
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def set_repository_active_status(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        repository_id: str,
+        is_active: bool
+    ) -> GitHubRepository:
+        """Toggles active/inactive status of a repository owned by the tenant."""
+        repo = await self.get_repository(session, tenant_id, repository_id)
+        if not repo:
+            raise ValueError(f"Repository '{repository_id}' not found for tenant '{tenant_id}'.")
+        repo.is_active = is_active
+        await session.commit()
+        await session.refresh(repo)
+        logger.info(f"[TenantService] Set repository '{repo.full_name}' active status to {is_active}")
+        return repo
+
+    async def list_repositories(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        search: Optional[str] = None,
+        installation_id: Optional[str] = None,
+        is_active: Optional[bool] = None,
+        archived: Optional[bool] = False
+    ) -> List[GitHubRepository]:
+        """Lists all repositories owned by the tenant with optional search and filters."""
+        stmt = select(GitHubRepository).where(GitHubRepository.tenant_id == tenant_id)
+
+        if archived is not None:
+            stmt = stmt.where(GitHubRepository.archived == archived)
+        if is_active is not None:
+            stmt = stmt.where(GitHubRepository.is_active == is_active)
+        if installation_id:
+            stmt = stmt.where(GitHubRepository.installation_id == installation_id)
+        if search:
+            clean_search = f"%{search.strip().lower()}%"
+            stmt = stmt.where(
+                or_(
+                    GitHubRepository.repo_name.ilike(clean_search),
+                    GitHubRepository.full_name.ilike(clean_search),
+                    GitHubRepository.owner.ilike(clean_search),
+                    GitHubRepository.primary_language.ilike(clean_search)
+                )
+            )
+
+        stmt = stmt.order_by(GitHubRepository.is_active.desc(), GitHubRepository.full_name.asc())
         return list((await session.execute(stmt)).scalars().all())
 
     async def map_project_to_repository(
@@ -234,16 +313,21 @@ class TenantRepositoryService:
         jira_project_key: str,
         repository_id: str,
         is_primary: bool = False,
+        priority: int = 1,
         branch_mapping_rule: str = "feature/{ticket_id}",
-        auto_pr_enabled: bool = True
+        auto_pr_enabled: bool = True,
+        allow_multi_project_mapping: bool = False
     ) -> ProjectRepositoryMapping:
         """
         Maps a Jira Project to a GitHub Repository.
-        STRICT MULTI-TENANT BARRIER:
-        Asserts that:
-        1. The Jira Project belongs to the tenant.
-        2. The GitHub Repository belongs to the tenant.
-        If either belongs to another tenant, a CrossTenantAccessError is raised.
+        STRICT MULTI-TENANT & REPOSITORY MAPPING RULES:
+        1. Tenant barrier: Jira Project and GitHub Repository MUST belong to the authenticated tenant.
+        2. A Jira project can map to multiple repositories.
+        3. A repository can map to multiple Jira projects ONLY where explicitly permitted:
+           If the repo is already mapped to another project, both existing and new mapping
+           must have allow_multi_project_mapping=True; otherwise MultiProjectMappingNotPermittedError is raised.
+        4. When is_primary=True, other repositories for this Jira project are demoted to non-primary.
+        5. Configurable priority rank (integer).
         """
         # 1. Validate project tenant ownership
         stmt_proj = select(Project).where(
@@ -252,7 +336,6 @@ class TenantRepositoryService:
         )
         proj = (await session.execute(stmt_proj)).scalar_one_or_none()
         if not proj:
-            # Check if project exists under another tenant
             stmt_other = select(Project).where(Project.jira_project_key == jira_project_key)
             if (await session.execute(stmt_other)).scalar_one_or_none():
                 raise CrossTenantAccessError(
@@ -267,7 +350,6 @@ class TenantRepositoryService:
         )
         repo = (await session.execute(stmt_repo)).scalar_one_or_none()
         if not repo:
-            # Check if repo exists under another tenant
             stmt_other_repo = select(GitHubRepository).where(GitHubRepository.id == repository_id)
             if (await session.execute(stmt_other_repo)).scalar_one_or_none():
                 raise CrossTenantAccessError(
@@ -275,7 +357,23 @@ class TenantRepositoryService:
                 )
             raise ValueError(f"Repository '{repository_id}' not found.")
 
-        # 3. If setting is_primary=True, demote any existing primary mapping for this project
+        # 3. Multi-Project Mapping Rule Enforcement
+        stmt_other_mappings = select(ProjectRepositoryMapping).where(
+            ProjectRepositoryMapping.repository_id == repository_id,
+            ProjectRepositoryMapping.jira_project_key != jira_project_key
+        )
+        other_mappings = list((await session.execute(stmt_other_mappings)).scalars().all())
+        if other_mappings:
+            has_unpermitted = any(not m.allow_multi_project_mapping for m in other_mappings)
+            if has_unpermitted or not allow_multi_project_mapping:
+                mapped_keys = [m.jira_project_key for m in other_mappings]
+                raise MultiProjectMappingNotPermittedError(
+                    f"Repository '{repo.full_name}' is already mapped to project(s) {mapped_keys}. "
+                    f"Mapping to multiple Jira projects requires explicit multi-project permission "
+                    f"(allow_multi_project_mapping=True)."
+                )
+
+        # 4. If setting is_primary=True, demote any existing primary mapping for this project
         if is_primary:
             stmt_demote = update(ProjectRepositoryMapping).where(
                 ProjectRepositoryMapping.jira_project_key == jira_project_key,
@@ -284,7 +382,7 @@ class TenantRepositoryService:
             ).values(is_primary=False)
             await session.execute(stmt_demote)
 
-        # 4. Check if mapping already exists
+        # 5. Check if mapping already exists for this (project, repo) pair
         stmt_mapping = select(ProjectRepositoryMapping).where(
             ProjectRepositoryMapping.jira_project_key == jira_project_key,
             ProjectRepositoryMapping.repository_id == repository_id
@@ -292,8 +390,10 @@ class TenantRepositoryService:
         existing_mapping = (await session.execute(stmt_mapping)).scalar_one_or_none()
         if existing_mapping:
             existing_mapping.is_primary = is_primary
+            existing_mapping.priority = priority
             existing_mapping.branch_mapping_rule = branch_mapping_rule
             existing_mapping.auto_pr_enabled = auto_pr_enabled
+            existing_mapping.allow_multi_project_mapping = allow_multi_project_mapping
             await session.commit()
             await session.refresh(existing_mapping)
             return existing_mapping
@@ -305,16 +405,66 @@ class TenantRepositoryService:
             jira_project_key=jira_project_key,
             repository_id=repository_id,
             is_primary=is_primary,
+            priority=priority,
             branch_mapping_rule=branch_mapping_rule,
-            auto_pr_enabled=auto_pr_enabled
+            auto_pr_enabled=auto_pr_enabled,
+            allow_multi_project_mapping=allow_multi_project_mapping
         )
         session.add(mapping)
         await session.commit()
         await session.refresh(mapping)
         logger.info(
             f"[TenantService] Mapped project {jira_project_key} to repo {repo.full_name} "
-            f"under tenant {tenant_id} (primary={is_primary})"
+            f"under tenant {tenant_id} (primary={is_primary}, priority={priority})"
         )
+        return mapping
+
+    async def update_project_repository_mapping(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        jira_project_key: str,
+        repository_id: str,
+        is_primary: Optional[bool] = None,
+        priority: Optional[int] = None,
+        branch_mapping_rule: Optional[str] = None,
+        auto_pr_enabled: Optional[bool] = None,
+        allow_multi_project_mapping: Optional[bool] = None
+    ) -> ProjectRepositoryMapping:
+        """Updates settings on an existing project-repository mapping."""
+        stmt = select(ProjectRepositoryMapping).where(
+            ProjectRepositoryMapping.tenant_id == tenant_id,
+            ProjectRepositoryMapping.jira_project_key == jira_project_key,
+            ProjectRepositoryMapping.repository_id == repository_id
+        )
+        mapping = (await session.execute(stmt)).scalar_one_or_none()
+        if not mapping:
+            raise ValueError(f"Mapping between project '{jira_project_key}' and repository '{repository_id}' not found.")
+
+        if is_primary is True:
+            # Demote any other primary mapping for this project
+            stmt_demote = update(ProjectRepositoryMapping).where(
+                ProjectRepositoryMapping.jira_project_key == jira_project_key,
+                ProjectRepositoryMapping.tenant_id == tenant_id,
+                ProjectRepositoryMapping.id != mapping.id,
+                ProjectRepositoryMapping.is_primary == True
+            ).values(is_primary=False)
+            await session.execute(stmt_demote)
+            mapping.is_primary = True
+        elif is_primary is False:
+            mapping.is_primary = False
+
+        if priority is not None:
+            mapping.priority = priority
+        if branch_mapping_rule is not None:
+            mapping.branch_mapping_rule = branch_mapping_rule
+        if auto_pr_enabled is not None:
+            mapping.auto_pr_enabled = auto_pr_enabled
+        if allow_multi_project_mapping is not None:
+            mapping.allow_multi_project_mapping = allow_multi_project_mapping
+
+        await session.commit()
+        await session.refresh(mapping)
         return mapping
 
     async def unmap_project_repository(
@@ -344,8 +494,50 @@ class TenantRepositoryService:
         stmt = select(ProjectRepositoryMapping).where(
             ProjectRepositoryMapping.tenant_id == tenant_id,
             ProjectRepositoryMapping.jira_project_key == jira_project_key
-        ).order_by(ProjectRepositoryMapping.is_primary.desc())
+        ).order_by(
+            ProjectRepositoryMapping.is_primary.desc(),
+            ProjectRepositoryMapping.priority.desc(),
+            ProjectRepositoryMapping.created_at.asc()
+        )
         return list((await session.execute(stmt)).scalars().all())
+
+    async def resolve_repository_for_ticket(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        jira_project_key: str,
+        preferred_repo_id: Optional[str] = None
+    ) -> GitHubRepository:
+        """
+        Resolves the authorized repository for a Jira ticket.
+        STRICT GOVERNANCE:
+        1. A ticket must NEVER be allowed to select an arbitrary repository.
+        2. If a preferred_repo_id is provided, it MUST be registered in the project's authorized mappings.
+        3. If no preferred_repo_id is provided, returns the primary codebase mapping, or the highest priority.
+        """
+        clean_key = jira_project_key.upper().strip()
+        mappings = await self.list_project_mappings(session, tenant_id, clean_key)
+        if not mappings:
+            raise ValueError(f"No authorized repository mappings configured for Jira project '{clean_key}'.")
+
+        authorized_repo_ids = {m.repository_id: m for m in mappings}
+
+        if preferred_repo_id:
+            if preferred_repo_id not in authorized_repo_ids:
+                raise ArbitraryRepositorySelectionError(
+                    f"Security violation: Ticket attempted to select unauthorized/arbitrary repository '{preferred_repo_id}'. "
+                    f"Only authorized mappings for project '{clean_key}' may be targeted."
+                )
+            target_repo_id = preferred_repo_id
+        else:
+            # Default to primary, or first sorted by is_primary.desc(), priority.desc()
+            target_repo_id = mappings[0].repository_id
+
+        repo = await self.get_repository(session, tenant_id, target_repo_id)
+        if not repo or not repo.is_active:
+            raise ValueError(f"Resolved repository '{target_repo_id}' is not found or inactive for tenant '{tenant_id}'.")
+
+        return repo
 
 tenant_repository_service = TenantRepositoryService()
 
