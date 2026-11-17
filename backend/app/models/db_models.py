@@ -1,4 +1,5 @@
 import uuid
+from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from sqlalchemy import (
     Column, String, Text, Boolean, Integer, BigInteger, DateTime, ForeignKey, Index, JSON, UniqueConstraint
@@ -292,4 +293,16 @@ class CodeExecutionTask(Base):
 
     tenant = relationship("Tenant", lazy="selectin")
     repository = relationship("GitHubRepository", lazy="selectin")
+
+    def record_audit_event(self, event_name: str, payload: Optional[Dict[str, Any]] = None):
+        """Appends an event to the audit_events list."""
+        if self.audit_events is None:
+            self.audit_events = []
+        events = list(self.audit_events)
+        events.append({
+            "event": event_name,
+            "timestamp": utc_now().isoformat() if callable(utc_now) else str(utc_now),
+            "payload": payload or {}
+        })
+        self.audit_events = events
 

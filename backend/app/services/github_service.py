@@ -765,6 +765,16 @@ class GitHubService:
                 existing_pr["is_duplicate"] = True
                 return existing_pr
             raise GitHubInstallationError(f"GitHub PR validation error: {err_data.get('message', 'Unprocessable Entity')}")
+        elif resp.status_code == 403:
+            err_data = resp.json() if resp.content else {}
+            msg = err_data.get("message", "Forbidden")
+            logger.error(f"[GitHubService] PR creation 403 on {full_name}: {err_data}")
+            raise GitHubInstallationError(
+                f"GitHub App lacks write permission on {full_name} (HTTP 403: {msg}). "
+                f"Please update the GitHub App ('ams-code-engineering') repository permissions: "
+                f"Set 'Pull requests' to 'Read and write' and 'Contents' to 'Read and write', "
+                f"then accept the updated permissions at https://github.com/settings/installations/{installation.installation_id}."
+            )
         else:
             raise GitHubInstallationError(f"Failed to create pull request on {full_name}: HTTP {resp.status_code}")
 
@@ -850,6 +860,139 @@ class GitHubService:
                 }
 
         return None
+
+    async def create_branch_ref(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner: str,
+        repo: str,
+        branch: str,
+        base: str = "main"
+    ) -> str:
+        """Creates branch ref from base branch head SHA if it doesn't already exist."""
+        full_name = f"{owner}/{repo}"
+        stmt = select(GitHubRepository, GitHubInstallation).join(
+            GitHubInstallation, GitHubRepository.installation_id == GitHubInstallation.id
+        ).where(
+            GitHubRepository.tenant_id == tenant_id,
+            GitHubRepository.full_name.ilike(full_name),
+            GitHubInstallation.is_active == True
+        )
+        row = (await session.execute(stmt)).first()
+        if not row:
+            raise CrossTenantAccessError(f"Repository {full_name} not found.")
+
+        db_repo, installation = row
+        token = await self.auth_service.get_installation_access_token(
+            installation_id=installation.installation_id,
+            tenant_id=tenant_id,
+            repositories=[repo]
+        )
+        headers = self._installation_headers(token)
+
+        clean_branch = branch.replace("refs/heads/", "")
+        check_resp = await self._get(f"{GITHUB_API_BASE}/repos/{owner}/{repo}/git/ref/heads/{clean_branch}", headers=headers)
+        if check_resp.status_code == 200:
+            return check_resp.json().get("object", {}).get("sha", "")
+
+        base_resp = await self._get(f"{GITHUB_API_BASE}/repos/{owner}/{repo}/git/ref/heads/{base}", headers=headers)
+        if base_resp.status_code != 200:
+            raise GitHubInstallationError(f"Could not find base branch '{base}' on {full_name}: HTTP {base_resp.status_code}")
+        base_sha = base_resp.json().get("object", {}).get("sha")
+
+        create_resp = await self._post(
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/git/refs",
+            headers=headers,
+            json={"ref": f"refs/heads/{clean_branch}", "sha": base_sha}
+        )
+        if create_resp.status_code in [201, 200]:
+            return base_sha
+        elif create_resp.status_code == 422:
+            return base_sha
+        elif create_resp.status_code == 403:
+            raise GitHubInstallationError(
+                f"GitHub App lacks write permission on {full_name} (HTTP 403). "
+                f"Please update the GitHub App ('ams-code-engineering') repository permissions: "
+                f"Set 'Contents' and 'Pull requests' to 'Read and write', then accept the permission update."
+            )
+        else:
+            raise GitHubInstallationError(f"Failed to create branch '{clean_branch}' on {full_name}: HTTP {create_resp.status_code}")
+
+    async def commit_file_to_branch(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner: str,
+        repo: str,
+        branch: str,
+        path: str,
+        content: str,
+        commit_message: str
+    ) -> Dict[str, Any]:
+        """Pushes or updates a file directly on a branch via GitHub Contents API."""
+        import base64
+        full_name = f"{owner}/{repo}"
+        stmt = select(GitHubRepository, GitHubInstallation).join(
+            GitHubInstallation, GitHubRepository.installation_id == GitHubInstallation.id
+        ).where(
+            GitHubRepository.tenant_id == tenant_id,
+            GitHubRepository.full_name.ilike(full_name),
+            GitHubInstallation.is_active == True
+        )
+        row = (await session.execute(stmt)).first()
+        if not row:
+            raise CrossTenantAccessError(f"Repository {full_name} not found.")
+
+        db_repo, installation = row
+        token = await self.auth_service.get_installation_access_token(
+            installation_id=installation.installation_id,
+            tenant_id=tenant_id,
+            repositories=[repo]
+        )
+        headers = self._installation_headers(token)
+
+        clean_path = path.lstrip("/")
+        clean_branch = branch.replace("refs/heads/", "")
+
+        file_sha = None
+        get_res = await self._get(
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{clean_path}",
+            headers=headers,
+            params={"ref": clean_branch}
+        )
+        if get_res.status_code == 200:
+            file_sha = get_res.json().get("sha")
+
+        encoded_content = base64.b64encode(content.encode("utf-8")).decode("utf-8")
+        payload = {
+            "message": commit_message,
+            "content": encoded_content,
+            "branch": clean_branch
+        }
+        if file_sha:
+            payload["sha"] = file_sha
+
+        import httpx
+        put_url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{clean_path}"
+        async with httpx.AsyncClient() as client:
+            resp = await client.put(put_url, headers=headers, json=payload, timeout=30.0)
+
+        if resp.status_code in [200, 201]:
+            data = resp.json()
+            return {
+                "commit_sha": data.get("commit", {}).get("sha"),
+                "file_path": clean_path,
+                "branch": clean_branch
+            }
+        elif resp.status_code == 403:
+            raise GitHubInstallationError(
+                f"GitHub App lacks write permission on {full_name} (HTTP 403). "
+                f"Please update the GitHub App ('ams-code-engineering') repository permissions: "
+                f"Set 'Contents' to 'Read and write', then accept the permission update."
+            )
+        else:
+            raise GitHubInstallationError(f"Failed to commit file '{clean_path}' on {full_name}: HTTP {resp.status_code}")
 
     async def get_pull_request_status(
         self,

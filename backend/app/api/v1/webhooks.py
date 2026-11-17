@@ -388,6 +388,7 @@ async def handle_github_webhook(
 
         if pr_number and repo_full:
             from app.models.db_models import CodeExecutionTask
+            from app.services.jira_milestone_service import jira_milestone_service
             from datetime import datetime, timezone
             async with AsyncSessionLocal() as session:
                 stmt = select(CodeExecutionTask).where(CodeExecutionTask.pr_number == pr_number)
@@ -403,6 +404,22 @@ async def handle_github_webhook(
                     }]
                     await session.commit()
                     logger.info(f"[GitHub Webhook] Updated Task {task.id} with PR #{pr_number} state '{final_state}' ({action})")
+
+                    if action == "closed":
+                        try:
+                            await jira_milestone_service.sync_milestone(
+                                task.ticket_id,
+                                "MERGED_OR_REJECTED",
+                                {"state": final_state, "pr_number": pr_number}
+                            )
+                            if merged:
+                                await jira_milestone_service.sync_milestone(
+                                    task.ticket_id,
+                                    "FINAL_RESOLUTION",
+                                    {}
+                                )
+                        except Exception as m_err:
+                            logger.warning(f"[GitHub Webhook] Note syncing closed PR milestone: {m_err}")
 
         return {
             "status": "success",

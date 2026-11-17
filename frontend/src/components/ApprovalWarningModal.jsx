@@ -36,8 +36,17 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
     setIsExecuting(true);
     setErrorMessage(null);
     try {
-      // Call backend POST /tickets/{issue_key}/approve with mandatory plan_hash
-      const response = await apiService.approvePlan(issueKey, { plan_hash: planData?.plan_hash });
+      let response;
+      if (planData?.is_code_task || planData?.task_id) {
+        response = await apiService.approveCodeExecutionPlan({
+          issue_key: issueKey,
+          plan_hash: planData?.plan_hash,
+          reviewer_id: 'user',
+          reviewer_email: 'reviewer@ams.internal'
+        });
+      } else {
+        response = await apiService.approvePlan(issueKey, { plan_hash: planData?.plan_hash });
+      }
       if (onApproved) onApproved(response);
       onClose();
     } catch (err) {
@@ -116,6 +125,21 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
             </div>
           </div>
 
+
+          {/* Explicit Code Execution Warning Banner (Phase 7) */}
+          {(planData?.is_code_task || planData?.task_id || planData?.repo_name || planData?.task_subtype) && (
+            <div className="p-3.5 rounded-xl bg-amber-500/10 border-2 border-amber-500/40 text-amber-950 text-xs flex items-start gap-3">
+              <span className="material-symbols-outlined text-lg text-amber-700 shrink-0 mt-0.5">shield</span>
+              <div className="space-y-1">
+                <p className="font-extrabold uppercase tracking-wide text-amber-900 text-[11px]">
+                  Approval Boundary Disclaimer
+                </p>
+                <p className="font-medium text-amber-950 leading-relaxed">
+                  Approving this implementation plan authorizes isolated sandbox source-code modification and automated testing. It <strong>does NOT approve merging to the main branch</strong> or <strong>deploying code to production</strong>.
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Proposed Agent Steps Table */}
           <div>

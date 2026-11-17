@@ -46,7 +46,8 @@ export function GitHubIntegrationPage() {
   const [activeFilter, setActiveFilter] = useState('all'); // 'all', 'active', 'inactive'
 
   // Jira Project Mapping state
-  const [selectedProjectKey, setSelectedProjectKey] = useState('JIRA');
+  const [selectedProjectKey, setSelectedProjectKey] = useState('KAN');
+  const [availableProjects, setAvailableProjects] = useState([]);
   const [projectMappings, setProjectMappings] = useState([]);
   const [mappingsLoading, setMappingsLoading] = useState(false);
 
@@ -70,8 +71,8 @@ export function GitHubIntegrationPage() {
   // Mapping Form State
   const [newMappingRepoId, setNewMappingRepoId] = useState('');
   const [newMappingPriority, setNewMappingPriority] = useState(1);
-  const [newMappingIsPrimary, setNewMappingIsPrimary] = useState(false);
-  const [newMappingBranchRule, setNewMappingBranchRule] = useState('feature/{ticket_id}');
+  const [newMappingIsPrimary, setNewMappingIsPrimary] = useState(true);
+  const [newMappingBranchRule, setNewMappingBranchRule] = useState('agentic/{ticket_id}_{plan_hash}');
   const [newMappingAutoPR, setNewMappingAutoPR] = useState(true);
   const [newMappingAllowMulti, setNewMappingAllowMulti] = useState(false);
 
@@ -83,15 +84,19 @@ export function GitHubIntegrationPage() {
   const loadAllData = useCallback(async () => {
     setLoading(true);
     try {
-      const [statusRes, instRes, repoRes] = await Promise.all([
+      const [statusRes, instRes, repoRes, projRes] = await Promise.all([
         apiService.getGitHubIntegrationStatus().catch(() => null),
         apiService.getGitHubInstallations().catch(() => ({ installations: [] })),
-        apiService.getTenantRepositories().catch(() => ({ repositories: [] }))
+        apiService.getTenantRepositories().catch(() => ({ repositories: [] })),
+        apiService.getProjects().catch(() => [])
       ]);
 
       setStatusInfo(statusRes);
       setInstallations(instRes?.installations || []);
       setRepositories(repoRes?.repositories || []);
+      if (projRes && Array.isArray(projRes) && projRes.length > 0) {
+        setAvailableProjects(projRes);
+      }
 
       if (instRes?.installations?.length > 0) {
         setSelectedInstallation(instRes.installations[0]);
@@ -856,14 +861,30 @@ export function GitHubIntegrationPage() {
 
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-slate-600">Project:</span>
-              <input
-                type="text"
+              <span className="text-xs font-semibold text-slate-600">Jira Project:</span>
+              <select
                 value={selectedProjectKey}
                 onChange={(e) => setSelectedProjectKey(e.target.value.toUpperCase())}
-                placeholder="e.g. JIRA"
-                className="px-2.5 py-1 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500 w-24 text-center"
-              />
+                className="px-2.5 py-1 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500 text-slate-800"
+              >
+                {availableProjects && availableProjects.length > 0 ? (
+                  availableProjects.map((p) => {
+                    const key = p.key || p.jira_project_key || p.id;
+                    const name = p.name || key;
+                    return (
+                      <option key={key} value={key}>
+                        {key} ({name})
+                      </option>
+                    );
+                  })
+                ) : (
+                  <>
+                    <option value="KAN">KAN (Salesforce Helpdesk)</option>
+                    <option value="CRAFT">CRAFT (ForceLabs)</option>
+                    <option value="DEEP">DEEP (Pharma Sphere)</option>
+                  </>
+                )}
+              </select>
             </div>
 
             <button
@@ -953,6 +974,33 @@ export function GitHubIntegrationPage() {
             </div>
 
             <form onSubmit={handleCreateMapping} className="space-y-3.5 text-xs">
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Target Jira Project *</label>
+                <select
+                  value={selectedProjectKey}
+                  onChange={(e) => setSelectedProjectKey(e.target.value.toUpperCase())}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500 font-mono font-bold text-slate-800"
+                >
+                  {availableProjects && availableProjects.length > 0 ? (
+                    availableProjects.map((p) => {
+                      const key = p.key || p.jira_project_key || p.id;
+                      const name = p.name || key;
+                      return (
+                        <option key={key} value={key}>
+                          {key} ({name})
+                        </option>
+                      );
+                    })
+                  ) : (
+                    <>
+                      <option value="KAN">KAN (Salesforce Helpdesk)</option>
+                      <option value="CRAFT">CRAFT (ForceLabs)</option>
+                      <option value="DEEP">DEEP (Pharma Sphere)</option>
+                    </>
+                  )}
+                </select>
+              </div>
+
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">Select Repository *</label>
                 <select

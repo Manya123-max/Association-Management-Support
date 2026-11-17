@@ -521,7 +521,20 @@ class TenantRepositoryService:
         clean_key = jira_project_key.upper().strip()
         mappings = await self.list_project_mappings(session, tenant_id, clean_key)
         if not mappings:
-            raise ValueError(f"No authorized repository mappings configured for Jira project '{clean_key}'.")
+            # Resilient fallback: Check if a primary mapping exists for this tenant
+            stmt_primary = (
+                select(ProjectRepositoryMapping)
+                .where(
+                    ProjectRepositoryMapping.tenant_id == tenant_id,
+                    ProjectRepositoryMapping.is_primary == True
+                )
+                .order_by(ProjectRepositoryMapping.priority.asc())
+            )
+            fallback_primary = list((await session.execute(stmt_primary)).scalars().all())
+            if fallback_primary:
+                mappings = fallback_primary
+            else:
+                raise ValueError(f"No authorized repository mappings configured for Jira project '{clean_key}'.")
 
         authorized_repo_ids = {m.repository_id: m for m in mappings}
 

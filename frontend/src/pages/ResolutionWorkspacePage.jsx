@@ -5,6 +5,7 @@ import { apiService, formatSalesforceUrl } from '../services/apiService';
 import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
 import { PasswordResetModal } from '../components/PasswordResetModal';
+import { CodeEngineeringSection } from '../components/CodeEngineeringSection';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -30,13 +31,22 @@ export function ResolutionWorkspacePage() {
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [passwordResetError, setPasswordResetError] = useState(null);
 
+  // Phase 7: Code Engineering & Repository Execution State
+  const [codeTask, setCodeTask] = useState(null);
+  const [prStatus, setPrStatus] = useState(null);
+  const [isInvestigatingCode, setIsInvestigatingCode] = useState(false);
+  const [isApprovingCode, setIsApprovingCode] = useState(false);
+  const [isExecutingCode, setIsExecutingCode] = useState(false);
+  const [isPublishingPr, setIsPublishingPr] = useState(false);
+
   const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
     try {
-      const [liveTicket, plan, run] = await Promise.all([
+      const [liveTicket, plan, run, codeTaskRes] = await Promise.all([
         apiService.getTicketById(targetId, force).catch(() => null),
         apiService.getTicketPlan(targetId).catch(() => null),
-        apiService.getAgentRunForTicket(targetId).catch(() => null)
+        apiService.getAgentRunForTicket(targetId).catch(() => null),
+        apiService.getCodeTaskForTicket(targetId).catch(() => null)
       ]);
 
       if (liveTicket) {
@@ -51,6 +61,18 @@ export function ResolutionWorkspacePage() {
 
       if (run && run.found) setLiveRun(run);
       else setLiveRun(null);
+
+      if (codeTaskRes && codeTaskRes.has_task) {
+        setCodeTask(codeTaskRes);
+        if (codeTaskRes.task_id && codeTaskRes.pr_number) {
+          apiService.getCodeTaskPrStatus(codeTaskRes.task_id)
+            .then(res => setPrStatus(res))
+            .catch(() => null);
+        }
+      } else {
+        setCodeTask(null);
+        setPrStatus(null);
+      }
     } catch (e) {
       console.error("Error refreshing workspace data:", e);
     }
@@ -160,8 +182,25 @@ export function ResolutionWorkspacePage() {
   const ticketFullText = `${ticket?.title || ''} ${ticket?.summary || ''} ${ticket?.id || ''} ${ticket?.description || ''}`.toLowerCase();
   const isPasswordResetTicket = ticketFullText.includes('password') && (ticketFullText.includes('reset') || ticketFullText.includes('unlock') || ticketFullText.includes('change') || ticketFullText.includes('pwd'));
 
+  // Phase 7: Cluster 6 Code Engineering Task Detection
+  const isCodeEngineeringTicket = Boolean(
+    codeTask?.has_task ||
+    ticket?.cluster === 6 ||
+    ['repo_software_bug_fix', 'repo_feature_development'].includes(ticket?.subtype) ||
+    combinedText.includes('repository') ||
+    combinedText.includes('git repo') ||
+    combinedText.includes('pull request') ||
+    (ticketFullText.includes('code') && (ticketFullText.includes('fix') || ticketFullText.includes('repo')))
+  );
+
   let specialistName = ticket?.specialistAgent || planData?.specialist_agent || liveRun?.specialist_agent || planData?.agent_assigned || liveRun?.agent_assigned;
-  if (!specialistName || typeof specialistName !== 'string') {
+  if (isCodeEngineeringTicket) {
+    if (ticket?.subtype === 'salesforce_app_diagnostics') {
+      specialistName = "AppFeatureAgent (Cluster 6)";
+    } else {
+      specialistName = "CodeEngineeringAgent (Cluster 6)";
+    }
+  } else if (!specialistName || typeof specialistName !== 'string') {
     const rawSteps = planData?.proposed_plan || planData?.operations || planData?.proposed_steps || [];
     const stepsArr = Array.isArray(rawSteps) ? rawSteps : [];
     const stepStr = JSON.stringify(stepsArr).toLowerCase();
@@ -366,6 +405,91 @@ export function ResolutionWorkspacePage() {
     }
   };
 
+  // Phase 7: Code Engineering Action Handlers
+  const handleInvestigateCode = async () => {
+    setIsInvestigatingCode(true);
+    setExecutionError(null);
+    try {
+      const projectKey = targetId.includes('-') ? targetId.split('-')[0] : 'KAN';
+      await apiService.stageCodeExecutionPlan({
+        ticket_id: targetId,
+        jira_project_key: projectKey,
+        ticket_summary: ticket?.summary || ticket?.title || '',
+        ticket_description: ticket?.description || ''
+      });
+      await refreshWorkspaceData(true);
+      if (refreshTickets) refreshTickets();
+    } catch (err) {
+      console.error("Failed to start code investigation:", err);
+      setExecutionError(err.message || "Failed to start code engineering investigation");
+    } finally {
+      setIsInvestigatingCode(false);
+    }
+  };
+
+  const handleApproveCodePlan = async () => {
+    if (!codeTask?.plan_hash) return;
+    setIsApprovingCode(true);
+    setExecutionError(null);
+    try {
+      await apiService.approveCodeExecutionPlan({
+        issue_key: targetId,
+        plan_hash: codeTask.plan_hash,
+        reviewer_id: 'user',
+        reviewer_email: 'reviewer@ams.internal'
+      });
+      await refreshWorkspaceData(true);
+      if (refreshTickets) refreshTickets();
+    } catch (err) {
+      console.error("Failed to approve code plan:", err);
+      setExecutionError(err.message || "Failed to approve code plan");
+    } finally {
+      setIsApprovingCode(false);
+    }
+  };
+
+  const handleRejectCodePlan = async (reason) => {
+    try {
+      await apiService.rejectPlan(targetId, reason || 'Rejected by human reviewer');
+      await refreshWorkspaceData(true);
+      if (refreshTickets) refreshTickets();
+    } catch (err) {
+      console.error("Failed to reject code plan:", err);
+    }
+  };
+
+  const handleExecuteCodeSandbox = async () => {
+    if (!codeTask?.task_id) return;
+    setIsExecutingCode(true);
+    setExecutionError(null);
+    try {
+      await apiService.executeCodeTask(codeTask.task_id);
+      await refreshWorkspaceData(true);
+      if (refreshTickets) refreshTickets();
+    } catch (err) {
+      console.error("Failed to execute code in sandbox:", err);
+      setExecutionError(err.message || "Sandbox code execution failed");
+    } finally {
+      setIsExecutingCode(false);
+    }
+  };
+
+  const handlePublishPullRequest = async () => {
+    if (!codeTask?.task_id) return;
+    setIsPublishingPr(true);
+    setExecutionError(null);
+    try {
+      await apiService.publishCodePullRequest({ task_id: codeTask.task_id });
+      await refreshWorkspaceData(true);
+      if (refreshTickets) refreshTickets();
+    } catch (err) {
+      console.error("Failed to publish pull request:", err);
+      setExecutionError(err.message || "Failed to create pull request");
+    } finally {
+      setIsPublishingPr(false);
+    }
+  };
+
   const handleExecuteAgent = async () => {
     if (isPasswordResetTicket) {
       setIsPasswordModalOpen(true);
@@ -452,7 +576,58 @@ export function ResolutionWorkspacePage() {
     return 'pending';
   };
 
-  const workflowSteps = [
+  const getCodeStepStatus = (stepNumber) => {
+    if (!codeTask || !codeTask.has_task) {
+      if (stepNumber === 1) return 'completed';
+      if (stepNumber === 2) return isInvestigatingCode ? 'active' : 'pending';
+      return 'pending';
+    }
+    const st = (codeTask.status || '').toUpperCase();
+    if (st === 'PR_CREATED') return 'completed';
+    if (stepNumber === 1) return 'completed';
+    if (stepNumber === 2) {
+      if (st === 'PENDING_APPROVAL' || isApprovingCode) return 'active';
+      return 'completed';
+    }
+    if (stepNumber === 3) {
+      if (st === 'APPROVED' || st === 'RUNNING' || isExecutingCode) return 'active';
+      if (st === 'COMPLETED' || st === 'PR_CREATED') return 'completed';
+      return 'pending';
+    }
+    if (stepNumber === 4) {
+      if (st === 'COMPLETED' || isPublishingPr) return 'active';
+      if (st === 'PR_CREATED') return 'completed';
+      return 'pending';
+    }
+    return 'pending';
+  };
+
+  const workflowSteps = isCodeEngineeringTicket ? [
+    {
+      num: 1,
+      title: 'TICKET INTAKE',
+      desc: 'Authorizes ticket & resolves repository mapping',
+      status: getCodeStepStatus(1)
+    },
+    {
+      num: 2,
+      title: 'CODE REASONER',
+      desc: 'AST code analysis, root cause & staged plan',
+      status: getCodeStepStatus(2)
+    },
+    {
+      num: 3,
+      title: 'SANDBOX WORKER',
+      desc: 'Isolated sandbox code execution & test suite',
+      status: getCodeStepStatus(3)
+    },
+    {
+      num: 4,
+      title: 'GITHUB & JIRA SYNC',
+      desc: 'Pull request generated & milestones synchronized',
+      status: getCodeStepStatus(4)
+    }
+  ] : [
     {
       num: 1,
       title: 'INGESTION AGENT',
@@ -558,7 +733,62 @@ export function ResolutionWorkspacePage() {
             <span>{isGuidanceOpen ? 'Hide Solution Guide' : 'Solution Guide'}</span>
           </button>
 
-          {isResolved ? (
+          {isCodeEngineeringTicket ? (
+            <div className="flex items-center gap-2">
+              {(!codeTask || !codeTask.has_task) && (
+                <button
+                  onClick={handleInvestigateCode}
+                  disabled={isInvestigatingCode}
+                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm">{isInvestigatingCode ? 'sync' : 'search_check'}</span>
+                  <span>{isInvestigatingCode ? "Investigating..." : "Investigate Code"}</span>
+                </button>
+              )}
+              {codeTask?.status === 'PENDING_APPROVAL' && (
+                <button
+                  onClick={handleApproveCodePlan}
+                  disabled={isApprovingCode}
+                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm">verified</span>
+                  <span>{isApprovingCode ? "Approving..." : "Approve Sandbox Execution"}</span>
+                </button>
+              )}
+              {codeTask?.status === 'APPROVED' && (
+                <button
+                  onClick={handleExecuteCodeSandbox}
+                  disabled={isExecutingCode}
+                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm">terminal</span>
+                  <span>{isExecutingCode ? "Executing in Sandbox..." : "Run Sandbox Execution"}</span>
+                </button>
+              )}
+              {codeTask?.status === 'COMPLETED' && !codeTask?.pr_number && (
+                <button
+                  onClick={handlePublishPullRequest}
+                  disabled={isPublishingPr}
+                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm">publish</span>
+                  <span>{isPublishingPr ? "Creating PR..." : "Publish Pull Request"}</span>
+                </button>
+              )}
+              {codeTask?.pr_number && (
+                <a
+                  href={codeTask.pr_url || `https://github.com/${codeTask.repository_name}/pull/${codeTask.pr_number}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-9 px-3.5 flex items-center gap-1.5 rounded-lg bg-purple-100 border border-purple-300 text-purple-900 text-xs font-bold hover:bg-purple-200 transition-colors cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-sm">merge_type</span>
+                  <span>PR #{codeTask.pr_number} ({codeTask.pr_status || 'open'})</span>
+                  <span className="material-symbols-outlined text-xs">open_in_new</span>
+                </a>
+              )}
+            </div>
+          ) : isResolved ? (
             <button 
               onClick={handleExecuteAgent} 
               disabled={isExecuting} 
@@ -728,7 +958,25 @@ export function ResolutionWorkspacePage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-6">
-          {/* On-Demand Solution Guide Section */}
+          {isCodeEngineeringTicket ? (
+            <CodeEngineeringSection
+              ticket={ticket}
+              codeTask={codeTask}
+              prStatus={prStatus}
+              onInvestigate={handleInvestigateCode}
+              onApprove={handleApproveCodePlan}
+              onReject={handleRejectCodePlan}
+              onExecuteSandbox={handleExecuteCodeSandbox}
+              onPublishPr={handlePublishPullRequest}
+              isInvestigating={isInvestigatingCode}
+              isApproving={isApprovingCode}
+              isExecuting={isExecutingCode}
+              isPublishing={isPublishingPr}
+              error={executionError}
+            />
+          ) : (
+            <>
+              {/* On-Demand Solution Guide Section */}
           {isGuidanceOpen ? (
             <ResolutionGuidanceCard 
               guidance={guidanceData} 
@@ -1086,66 +1334,136 @@ export function ResolutionWorkspacePage() {
               )}
             </div>
           </div>
+            </>
+          )}
         </div>
 
-        {/* RIGHT COLUMN: Salesforce Integration, Jira Incident Info & Requirement Payload (4 cols) */}
+        {/* RIGHT COLUMN: Salesforce / GitHub Integration, Jira Incident Info & Requirement Payload (4 cols) */}
         <div className="lg:col-span-4 flex flex-col gap-6">
-          {/* Salesforce Integration Status */}
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-              <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-secondary text-lg">cloud_done</span>
-                <span className="text-base font-bold text-on-surface">Salesforce Integration</span>
-              </div>
-            </div>
-
-            <div className="space-y-2.5 text-xs font-semibold">
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">
-                  {String(liveRun?.salesforce_id || '').startsWith('001') ? 'Account Record ID' : 
-                   String(liveRun?.salesforce_id || '').startsWith('00Q') ? 'Lead Record ID' : 
-                   (String(liveRun?.salesforce_id || '').startsWith('01I') || String(liveRun?.salesforce_id || '').startsWith('a0')) ? 'Custom Object ID' : 'Salesforce Record ID'}
-                </span>
-                <code className="font-mono font-extrabold text-xs text-secondary">
-                  {isResolved ? String(liveRun?.salesforce_id || ticket.sfdcCaseId || 'Synced') : 'Pending Execution'}
-                </code>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
-                <span className="px-2 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-[11px]">
-                  {isResolved ? 'Synced to Salesforce' : 'Pending Execution'}
+          {isCodeEngineeringTicket ? (
+            <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
+              <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-purple-700 text-lg">source</span>
+                  <span className="text-base font-bold text-on-surface">GitHub Integration</span>
+                </div>
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                  Cluster 6
                 </span>
               </div>
-            </div>
 
-            {(() => {
-              const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || '';
-              const rawSfUrl = liveRun?.salesforce_url || ticket.sfdcUrl || '';
-              const finalSfUrl = formatSalesforceUrl(recordId, rawSfUrl, liveRun?.salesforce_instance_url);
-              const hasVerifiedLink = isResolved && finalSfUrl && !finalSfUrl.includes('/lightning/o/Case/home');
+              <div className="space-y-2.5 text-xs font-semibold">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Repository</span>
+                  <code className="font-mono font-bold text-xs text-purple-800 truncate max-w-[170px]" title={codeTask?.repository_name || ticket?.repositoryName || 'Mapped Repository'}>
+                    {codeTask?.repository_name || ticket?.repositoryName || 'Mapped Repository'}
+                  </code>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Branch</span>
+                  <code className="font-mono text-xs text-slate-700 truncate max-w-[170px]">
+                    {codeTask?.branch || 'feature/AMS-code-fix'}
+                  </code>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">PR Status</span>
+                  <span className={`px-2 py-0.5 rounded font-extrabold text-[11px] ${
+                    codeTask?.pr_number ? 'bg-purple-100 text-purple-800 border border-purple-200' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {codeTask?.pr_number ? `#${codeTask.pr_number} (${codeTask.pr_status || 'open'})` : 'Pending Sandbox'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">CI Checks</span>
+                  <span className={`px-2 py-0.5 rounded font-extrabold text-[11px] ${
+                    (typeof codeTask?.ci_status === 'string' && codeTask.ci_status === 'success') ? 'bg-emerald-100 text-emerald-800' :
+                    (typeof codeTask?.ci_status === 'string' && codeTask.ci_status === 'failure') ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {typeof codeTask?.ci_status === 'string' ? codeTask.ci_status : (codeTask?.ci_status?.status || 'Pending')}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Commit SHA</span>
+                  <code className="font-mono text-xs text-slate-700">
+                    {codeTask?.commit_sha ? codeTask.commit_sha.slice(0, 7) : 'Pending'}
+                  </code>
+                </div>
+              </div>
 
-              if (!hasVerifiedLink) {
-                return (
-                  <div className="w-full py-2 px-3 rounded-lg bg-surface-container text-on-surface-variant text-xs font-medium flex items-center justify-center gap-1.5 border border-outline-variant/30 text-center">
-                    <span className="material-symbols-outlined text-sm">link_off</span>
-                    <span>No verified Salesforce link</span>
-                  </div>
-                );
-              }
-
-              return (
-                <a 
-                  href={finalSfUrl} 
-                  target="_blank" 
+              {codeTask?.pr_url ? (
+                <a
+                  href={codeTask.pr_url}
+                  target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full py-2.5 px-4 rounded-lg bg-primary text-on-primary text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-primary/90 cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-lg bg-purple-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-purple-800 cursor-pointer"
                 >
-                  <span>Open in Salesforce</span>
+                  <span>Open PR on GitHub</span>
                   <span className="material-symbols-outlined text-sm">open_in_new</span>
                 </a>
-              );
-            })()}
-          </div>
+              ) : (
+                <div className="w-full py-2 px-3 rounded-lg bg-surface-container text-on-surface-variant text-xs font-medium flex items-center justify-center gap-1.5 border border-outline-variant/30 text-center">
+                  <span className="material-symbols-outlined text-sm">schedule</span>
+                  <span>PR created after sandbox pass</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
+              <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-secondary text-lg">cloud_done</span>
+                  <span className="text-base font-bold text-on-surface">Salesforce Integration</span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 text-xs font-semibold">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">
+                    {String(liveRun?.salesforce_id || '').startsWith('001') ? 'Account Record ID' : 
+                     String(liveRun?.salesforce_id || '').startsWith('00Q') ? 'Lead Record ID' : 
+                     (String(liveRun?.salesforce_id || '').startsWith('01I') || String(liveRun?.salesforce_id || '').startsWith('a0')) ? 'Custom Object ID' : 'Salesforce Record ID'}
+                  </span>
+                  <code className="font-mono font-extrabold text-xs text-secondary">
+                    {isResolved ? String(liveRun?.salesforce_id || ticket.sfdcCaseId || 'Synced') : 'Pending Execution'}
+                  </code>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
+                  <span className="px-2 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-[11px]">
+                    {isResolved ? 'Synced to Salesforce' : 'Pending Execution'}
+                  </span>
+                </div>
+              </div>
+
+              {(() => {
+                const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || '';
+                const rawSfUrl = liveRun?.salesforce_url || ticket.sfdcUrl || '';
+                const finalSfUrl = formatSalesforceUrl(recordId, rawSfUrl, liveRun?.salesforce_instance_url);
+                const hasVerifiedLink = isResolved && finalSfUrl && !finalSfUrl.includes('/lightning/o/Case/home');
+
+                if (!hasVerifiedLink) {
+                  return (
+                    <div className="w-full py-2 px-3 rounded-lg bg-surface-container text-on-surface-variant text-xs font-medium flex items-center justify-center gap-1.5 border border-outline-variant/30 text-center">
+                      <span className="material-symbols-outlined text-sm">link_off</span>
+                      <span>No verified Salesforce link</span>
+                    </div>
+                  );
+                }
+
+                return (
+                  <a 
+                    href={finalSfUrl} 
+                    target="_blank" 
+                    rel="noopener noreferrer"
+                    className="w-full py-2.5 px-4 rounded-lg bg-primary text-on-primary text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-primary/90 cursor-pointer"
+                  >
+                    <span>Open in Salesforce</span>
+                    <span className="material-symbols-outlined text-sm">open_in_new</span>
+                  </a>
+                );
+              })()}
+            </div>
+          )}
 
           {/* Jira Incident Info (Moved Down to Sidebar) */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">

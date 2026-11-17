@@ -699,6 +699,47 @@ export const apiService = {
       method: 'POST',
       body: JSON.stringify({ preferred_repo_id: preferredRepoId })
     });
+  },
+
+  // Code Execution & GitHub Engineering (Phase 5, 6, 7)
+  async stageCodeExecutionPlan(payload) {
+    return await api('/code-execution/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async approveCodeExecutionPlan(payload) {
+    return await api('/code-execution/approve', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async executeCodeTask(payload) {
+    return await api('/code-execution/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async publishCodePullRequest(payload) {
+    return await api('/code-execution/publish-pr', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getCodeTask(taskId) {
+    return await api(`/code-execution/tasks/${taskId}`);
+  },
+
+  async getCodeTaskForTicket(ticketId) {
+    return await api(`/code-execution/ticket/${ticketId}`);
+  },
+
+  async getCodeTaskPrStatus(taskId) {
+    return await api(`/code-execution/tasks/${taskId}/pr-status`);
   }
 };
 
