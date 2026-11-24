@@ -163,23 +163,26 @@ export function TicketsQueuePage() {
             <span>Multi-Project Tenant Sync</span>
           </div>
 
-          <button
-            onClick={handleForceSyncJira}
-            disabled={isSyncing}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container text-on-surface font-label-sm text-label-sm font-semibold transition-all disabled:opacity-50"
-            title={syncStatus.last_synced_at ? `Last Synced: ${syncStatus.last_synced_at}` : ''}
-          >
-            <span className={`material-symbols-outlined text-sm ${isSyncing ? 'animate-spin' : ''}`}>sync</span>
-            <span>{isSyncing ? 'Syncing Jira...' : 'Sync Jira Now'}</span>
-          </button>
+
         </div>
       </div>
 
       {/* Operational Header & Counter Chips */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs">
         <div className="flex flex-col space-y-1 min-w-0">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight">Real-Time Ticket Queue</h1>
+            <button
+              onClick={handleForceSyncJira}
+              disabled={isSyncing || loading}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary hover:bg-primary/90 text-xs font-bold transition-all active:scale-95 disabled:opacity-50 cursor-pointer shadow-xs"
+              title="Force refresh live tickets directly from Atlassian Jira Cloud"
+            >
+              <span className={`material-symbols-outlined text-sm ${isSyncing || loading ? 'animate-spin' : ''}`}>
+                sync
+              </span>
+              <span>{isSyncing || loading ? 'Fetching Jira...' : 'Sync & Refresh Jira'}</span>
+            </button>
           </div>
           <p className="text-sm font-normal text-on-surface-variant">
             Multi-Tenant Project Partitioning Engine: Incident queue ingested and isolated by project context.
@@ -188,25 +191,13 @@ export function TicketsQueuePage() {
 
         {/* Quick Metrics */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            onClick={handleForceSyncJira}
-            disabled={isSyncing || loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary hover:bg-primary/90 text-xs font-bold transition-all active:scale-95 disabled:opacity-50 cursor-pointer shadow-xs"
-            title="Force refresh live tickets directly from Atlassian Jira Cloud"
-          >
-            <span className={`material-symbols-outlined text-sm ${isSyncing || loading ? 'animate-spin' : ''}`}>
-              sync
-            </span>
-            <span>{isSyncing || loading ? 'Fetching Jira...' : 'Sync & Refresh Jira'}</span>
-          </button>
-
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant/20 text-on-surface">
             <span className="text-xs font-semibold text-on-surface-variant">Total Issues</span>
             <span className="font-mono text-xs font-bold">{tickets ? tickets.length : 0}</span>
           </div>
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-secondary-fixed text-on-secondary-fixed">
             <span className="material-symbols-outlined text-sm text-secondary">check_circle</span>
-            <span className="text-xs font-bold">Resolved in Salesforce</span>
+            <span className="text-xs font-bold">Resolved Tickets</span>
             <span className="font-mono text-xs font-extrabold">
               {tickets ? tickets.filter(t => t.isResolvedByClaude || t.status === 'Resolved').length : 0}
             </span>
@@ -266,7 +257,7 @@ export function TicketsQueuePage() {
                 <th className="py-3.5 px-4 font-bold">Reporter / Assignee</th>
                 <th className="py-3.5 px-4 font-bold min-w-[280px]">Ticket Title & Requirement</th>
                 <th className="py-3.5 px-4 font-bold">Priority</th>
-                <th className="py-3.5 px-4 font-bold">Salesforce Status</th>
+                <th className="py-3.5 px-4 font-bold">Ticket Status</th>
                 <th className="py-3.5 px-4 text-right font-bold">AI Actions</th>
               </tr>
             </thead>
@@ -368,8 +359,9 @@ export function TicketsQueuePage() {
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed text-on-secondary-fixed text-xs font-extrabold hover:underline cursor-pointer"
                           >
-                            <span className="material-symbols-outlined text-sm">cloud_done</span>
-                            <span>{t.sfdcCaseId?.startsWith('01I') || t.sfdcCaseId?.startsWith('a0') ? 'Custom Object' : t.sfdcCaseId?.startsWith('00Q') ? `Lead ${t.sfdcCaseId}` : t.sfdcCaseId?.startsWith('001') ? `Account ${t.sfdcCaseId}` : `Case ${t.sfdcCaseId}`}</span>
+                            <span className="material-symbols-outlined text-sm">check_circle</span>
+                            <span>Resolved</span>
+                            {t.sfdcUrl && <span className="material-symbols-outlined text-xs opacity-70">open_in_new</span>}
                           </a>
                         ) : (t.requiresApproval || t.status === 'Awaiting Approval' || t.status === 'Pending Approval') ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container text-xs font-extrabold border border-error/30">

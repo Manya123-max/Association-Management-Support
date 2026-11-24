@@ -97,6 +97,8 @@ class UnifiedRAGIngestor:
     def __init__(self, jsonl_path: str = DEFAULT_JSONL_PATH):
         self.jsonl_path = jsonl_path
         self.client = None
+        self.seen_ticket_ids = set()
+        self.seen_runbook_keys = set()
         if HAS_QDRANT:
             try:
                 self.client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=5)
@@ -215,6 +217,7 @@ class UnifiedRAGIngestor:
             json.dump(data, f, indent=2)
         size_mb = os.path.getsize(output_path) / (1024 * 1024)
         logger.info(f"Successfully serialized {data['total_count']} GKB records to {output_path} ({size_mb:.2f} MB)")
+
 
 def run_ingestion():
     ingestor = UnifiedRAGIngestor()

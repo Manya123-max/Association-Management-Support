@@ -2,12 +2,23 @@ import logging
 from typing import Dict, Any, List, Optional
 from app.models.access_request import AccessRequest
 from app.services.access_resolver_service import AccessResolutionResult
+from app.services.policy import policy_engine, PolicyDecision
 
 logger = logging.getLogger("access_plan_builder_service")
 logger.setLevel(logging.INFO)
 
 RESTRICTED_KEYWORDS = ["clm", "docusign"]
 FORBIDDEN_PROFILES = ["system administrator", "systemadmin", "sysadmin"]
+
+OP_TO_TOOL_MAP = {
+    "provision_user": "ops_provision_user",
+    "deactivate_user": "ops_deactivate_user",
+    "reactivate_user": "ops_reactivate_user",
+    "assign_permission_set": "ops_assign_permission_set",
+    "remove_permission_set": "ops_remove_permission_set",
+    "assign_permission_set_license": "ops_assign_permission_set_license",
+    "remove_permission_set_license": "ops_remove_permission_set_license"
+}
 
 class AccessPlanBuilderService:
     """
@@ -58,6 +69,16 @@ class AccessPlanBuilderService:
                 "role": req.role,
                 "permission_sets": []
             }
+
+        elif req.family in ["reactivate_user", "activate_user"]:
+            u_name = res.user_data.get("Username") if res.user_data else (req.user_email or req.username)
+            operations.append({
+                "op": "reactivate_user",
+                "username_or_email": u_name,
+                "request_key": f"{issue_key}:reactivate_user:{u_name}"
+            })
+            expected_after = dict(before_state)
+            expected_after["is_active"] = True
 
         elif req.family == "deactivate_user":
             u_name = res.user_data.get("Username") if res.user_data else (req.user_email or req.username)
@@ -150,11 +171,13 @@ class AccessPlanBuilderService:
         tier = 1
         requires_approval = False
         approval_reasons = []
+        policy_code = None
 
         # Rule A: Admin Profile Requested
         if req.profile and req.profile.strip().lower() in FORBIDDEN_PROFILES:
             tier = 2
             requires_approval = True
+            policy_code = "FORBIDDEN_PROFILES"
             approval_reasons.append("Policy DENY: Assigning System Administrator profile is strictly forbidden.")
 
         # Rule B: Restricted Permission Sets (CLM / DocuSign)
@@ -164,6 +187,7 @@ class AccessPlanBuilderService:
             if any(kw in p_name_lower or kw in p_label_lower for kw in RESTRICTED_KEYWORDS):
                 tier = 2
                 requires_approval = True
+                policy_code = policy_code or "SFDC-SEC-POL-202"
                 approval_reasons.append(f"Policy SFDC-SEC-POL-202: Permission set '{ps.get('Label')}' contains restricted CLM/DocuSign entitlement requiring Tier 2 human approval.")
 
         # Rule C: Production Environment Approval Rule
@@ -171,6 +195,7 @@ class AccessPlanBuilderService:
             if not req.approver_email:
                 tier = 2
                 requires_approval = True
+                policy_code = policy_code or "PRODUCTION_WRITE_REQUIRES_APPROVAL"
                 approval_reasons.append(f"Governance Policy: User modifications in Production environment ({env}) require an explicit authenticated approver.")
 
         # Rule D: Errors or Ambiguities in Resolution
@@ -183,6 +208,29 @@ class AccessPlanBuilderService:
                 approval_reasons.append(f"Missing Record: {mis}")
             if not approval_reasons:
                 approval_reasons.append("Resolution Ambiguity: Missing or ambiguous records require human intervention.")
+
+        # Rule E: Policy Engine Guardrail Evaluation on Planned Operations
+        for op in operations:
+            op_name = op.get("op")
+            tool_name = OP_TO_TOOL_MAP.get(op_name)
+            if tool_name:
+                args = dict(op)
+                args.pop("op", None)
+                p_eval = policy_engine.evaluate(tool_name, args, {
+                    "actor": "agent",
+                    "env": env,
+                    "approver": req.approver_email
+                })
+                if p_eval.get("decision") == PolicyDecision.REQUIRE_APPROVAL:
+                    requires_approval = True
+                    op_tier = p_eval.get("tier", 2)
+                    tier = max(tier, op_tier)
+                    p_code = p_eval.get("code")
+                    p_reason = p_eval.get("reason")
+                    if p_code and not policy_code:
+                        policy_code = p_code
+                    if p_reason and p_reason not in approval_reasons:
+                        approval_reasons.append(p_reason)
 
         summary_reason = " • ".join(approval_reasons) if approval_reasons else f"Automated {req.family} operations"
 
@@ -198,6 +246,7 @@ class AccessPlanBuilderService:
             "tier": tier,
             "requires_approval": requires_approval,
             "approval_reasons": approval_reasons,
+            "policy_code": policy_code or ("SFDC-DEL-POL-301" if any(op.get("op") == "deactivate_user" for op in operations) else None),
             "plan_summary": summary_reason,
             "classification": {
                 "complexity_reason": summary_reason,

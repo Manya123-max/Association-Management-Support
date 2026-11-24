@@ -1,3 +1,4 @@
+import re
 import base64
 import time
 import logging
@@ -469,6 +470,258 @@ class JiraService:
 
         return result
 
+    @staticmethod
+    def parse_inline_markdown(text: str) -> List[Dict[str, Any]]:
+        """Parse inline markdown (bold, italic, code, links) into clean ADF text nodes."""
+        if not text:
+            return []
+
+        pattern = re.compile(
+            r'(\[[^\]]+\]\([^)]+\)|https?://[^\s)\]]+|\*\*[^*]+\*\*|`[^`]+`|(?:\s|^)\*[^*]+\*(?=\s|$|[.,!?;:])|(?:\s|^)_[^_]+_(?=\s|$|[.,!?;:]))'
+        )
+
+        parts = pattern.split(text)
+        nodes = []
+
+        for part in parts:
+            if not part:
+                continue
+
+            stripped = part.strip()
+
+            # 1. Markdown link [label](url)
+            m_link = re.match(r'^\[([^\]]+)\]\(([^)]+)\)$', stripped)
+            if m_link:
+                label, url = m_link.group(1), m_link.group(2)
+                nodes.append({
+                    "type": "text",
+                    "text": label,
+                    "marks": [{"type": "link", "attrs": {"href": url}}]
+                })
+                continue
+
+            # 2. Bare URL
+            if re.match(r'^https?://[^\s)\]]+$', stripped):
+                nodes.append({
+                    "type": "text",
+                    "text": stripped,
+                    "marks": [{"type": "link", "attrs": {"href": stripped}}]
+                })
+                continue
+
+            # 3. Bold: **text**
+            if stripped.startswith("**") and stripped.endswith("**") and len(stripped) >= 4:
+                clean = stripped[2:-2]
+                if clean:
+                    prefix = part[:len(part) - len(part.lstrip())]
+                    if prefix:
+                        nodes.append({"type": "text", "text": prefix})
+                    nodes.append({
+                        "type": "text",
+                        "text": clean,
+                        "marks": [{"type": "strong"}]
+                    })
+                    suffix = part[len(part.rstrip()):]
+                    if suffix:
+                        nodes.append({"type": "text", "text": suffix})
+                continue
+
+            # 4. Inline Code: `code`
+            if stripped.startswith("`") and stripped.endswith("`") and len(stripped) >= 2:
+                clean = stripped[1:-1]
+                if clean:
+                    prefix = part[:len(part) - len(part.lstrip())]
+                    if prefix:
+                        nodes.append({"type": "text", "text": prefix})
+                    nodes.append({
+                        "type": "text",
+                        "text": clean,
+                        "marks": [{"type": "code"}]
+                    })
+                    suffix = part[len(part.rstrip()):]
+                    if suffix:
+                        nodes.append({"type": "text", "text": suffix})
+                continue
+
+            # 5. Italic: *text* or _text_
+            if ((stripped.startswith("*") and stripped.endswith("*")) or (stripped.startswith("_") and stripped.endswith("_"))) and len(stripped) >= 2:
+                clean = stripped[1:-1]
+                if clean:
+                    prefix = part[:len(part) - len(part.lstrip())]
+                    if prefix:
+                        nodes.append({"type": "text", "text": prefix})
+                    nodes.append({
+                        "type": "text",
+                        "text": clean,
+                        "marks": [{"type": "em"}]
+                    })
+                    suffix = part[len(part.rstrip()):]
+                    if suffix:
+                        nodes.append({"type": "text", "text": suffix})
+                continue
+
+            # 6. Plain text
+            nodes.append({
+                "type": "text",
+                "text": part
+            })
+
+        return nodes
+
+    @staticmethod
+    def markdown_to_adf(text: str) -> Dict[str, Any]:
+        """Convert full markdown text into compliant Atlassian Document Format (ADF)."""
+        if not text or not text.strip():
+            return {
+                "type": "doc",
+                "version": 1,
+                "content": [{"type": "paragraph", "content": []}]
+            }
+
+        lines = text.split("\n")
+        content_blocks = []
+        i = 0
+        n = len(lines)
+
+        while i < n:
+            raw_line = lines[i]
+            line = raw_line.strip()
+
+            if not line:
+                i += 1
+                continue
+
+            # 1. Alert Banner detection (at start of text)
+            is_banner = (
+                any(w in line for w in ["TIER 2", "PERMISSION REQUIRED", "Security Warning", "Needs Info"]) or
+                any(w in line for w in ["Tier 1", "Autonomous Resolution Complete", "Execution & Verification Complete"]) or
+                any(w in line for w in ["Execution Error", "Needs Human", "Policy DENY"])
+            )
+
+            if is_banner and i < 3:
+                if any(w in line for w in ["TIER 2", "PERMISSION REQUIRED", "Security Warning", "Needs Info", "⚠️"]):
+                    panel_type = "warning"
+                elif any(w in line for w in ["Tier 1", "Complete", "Verified", "✅", "Success"]):
+                    panel_type = "success"
+                elif any(w in line for w in ["Error", "Failed", "🚨", "DENY"]):
+                    panel_type = "error"
+                else:
+                    panel_type = "info"
+
+                clean_banner = re.sub(r'\[(.*?)\]', r'\1', line)
+                content_blocks.append({
+                    "type": "panel",
+                    "attrs": {"panelType": panel_type},
+                    "content": [{
+                        "type": "paragraph",
+                        "content": JiraService.parse_inline_markdown(clean_banner)
+                    }]
+                })
+                i += 1
+                continue
+
+            # 2. Headings (#, ##, ###)
+            m_head = re.match(r'^(#{1,6})\s+(.*)$', line)
+            if m_head:
+                level = len(m_head.group(1))
+                h_text = m_head.group(2).strip()
+                content_blocks.append({
+                    "type": "heading",
+                    "attrs": {"level": min(level, 6)},
+                    "content": JiraService.parse_inline_markdown(h_text)
+                })
+                i += 1
+                continue
+
+            # 3. Markdown Table (| Col 1 | Col 2 |)
+            if line.startswith("|") and line.endswith("|"):
+                table_rows = []
+                is_header_row = True
+
+                while i < n and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
+                    row_line = lines[i].strip()
+                    if re.match(r'^\|[\s\-:|]+\|$', row_line):
+                        i += 1
+                        is_header_row = False
+                        continue
+
+                    cells = [c.strip() for c in row_line.strip("|").split("|")]
+                    cell_nodes = []
+                    for cell in cells:
+                        cell_type = "tableHeader" if is_header_row else "tableCell"
+                        cell_nodes.append({
+                            "type": cell_type,
+                            "content": [{
+                                "type": "paragraph",
+                                "content": JiraService.parse_inline_markdown(cell)
+                            }]
+                        })
+                    table_rows.append({
+                        "type": "tableRow",
+                        "content": cell_nodes
+                    })
+                    i += 1
+                    is_header_row = False
+
+                if table_rows:
+                    content_blocks.append({
+                        "type": "table",
+                        "attrs": {"isNumberColumnEnabled": False, "layout": "default"},
+                        "content": table_rows
+                    })
+                continue
+
+            # 4. Bullet List (- or • or * at start of line followed by space)
+            if re.match(r'^(\*|-|•)\s+', line):
+                list_items = []
+                while i < n and re.match(r'^(\*|-|•)\s+', lines[i].strip()):
+                    item_text = re.sub(r'^(\*|-|•)\s+', '', lines[i].strip())
+                    list_items.append({
+                        "type": "listItem",
+                        "content": [{
+                            "type": "paragraph",
+                            "content": JiraService.parse_inline_markdown(item_text)
+                        }]
+                    })
+                    i += 1
+                content_blocks.append({
+                    "type": "bulletList",
+                    "content": list_items
+                })
+                continue
+
+            # 5. Ordered List (1. )
+            if re.match(r'^\d+\.\s+', line):
+                list_items = []
+                while i < n and re.match(r'^\d+\.\s+', lines[i].strip()):
+                    item_text = re.sub(r'^\d+\.\s+', '', lines[i].strip())
+                    list_items.append({
+                        "type": "listItem",
+                        "content": [{
+                            "type": "paragraph",
+                            "content": JiraService.parse_inline_markdown(item_text)
+                        }]
+                    })
+                    i += 1
+                content_blocks.append({
+                    "type": "orderedList",
+                    "content": list_items
+                })
+                continue
+
+            # 6. Default Paragraph
+            content_blocks.append({
+                "type": "paragraph",
+                "content": JiraService.parse_inline_markdown(line)
+            })
+            i += 1
+
+        return {
+            "type": "doc",
+            "version": 1,
+            "content": content_blocks
+        }
+
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""
         self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})
@@ -480,26 +733,34 @@ class JiraService:
             return {"id": "comment-101", "body": comment_text, "status": "Added (Mock Mode)"}
 
         url = f"{self.base_url}/rest/api/3/issue/{issue_key}/comment"
-        payload = {
-            "body": {
-                "type": "doc",
-                "version": 1,
-                "content": [
-                    {
-                        "type": "paragraph",
-                        "content": [{"type": "text", "text": comment_text}]
-                    }
-                ]
-            }
-        }
+        adf_body = self.markdown_to_adf(comment_text)
+        payload = {"body": adf_body}
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 response = await client.post(url, headers=self._get_headers(), json=payload)
                 response.raise_for_status()
                 return response.json()
             except Exception as e:
-                logger.warning(f"Could not add comment to Jira issue {issue_key}: {e}")
-                return {"id": "comment-logged", "body": comment_text, "status": "Logged"}
+                logger.warning(f"Could not add ADF comment to Jira issue {issue_key}: {e}. Retrying with plain text fallback...")
+                fallback_payload = {
+                    "body": {
+                        "type": "doc",
+                        "version": 1,
+                        "content": [
+                            {
+                                "type": "paragraph",
+                                "content": [{"type": "text", "text": comment_text}]
+                            }
+                        ]
+                    }
+                }
+                try:
+                    fb_res = await client.post(url, headers=self._get_headers(), json=fallback_payload)
+                    fb_res.raise_for_status()
+                    return fb_res.json()
+                except Exception as fb_err:
+                    logger.error(f"Fallback comment also failed for {issue_key}: {fb_err}")
+                    return {"id": "comment-logged", "body": comment_text, "status": "Logged"}
 
     def _guard(self, tool: str, args: Dict[str, Any]):
         """Internal service-level policy guard enforcing centralized governance on Jira transitions."""

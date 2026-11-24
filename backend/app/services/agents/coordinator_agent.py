@@ -83,10 +83,38 @@ class CoordinatorAgent:
             await agent_run_store.save_pending_plan(plan_id, plan)
             from app.services.approval_store import approval_store
             approval_store.stage_pending_plan(issue_key, plan)
-            agent_run_store.approval_run(run_id, effort="Medium", risk="Tier 2 Approval Gated")
+            tier_num = plan.get("tier", 2)
+            tier_str = f"Tier {tier_num}"
+            agent_run_store.approval_run(run_id, effort="Medium" if tier_num <= 2 else "High", risk=f"{tier_str} Approval Gated")
             set_execution_context(actor="coordinator")
             await jira_service.transition_issue(issue_key, "Pending Approval")
-            return {"success": True, "status": "requires_approval", "plan": plan, "requires_approval": True}
+
+            raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
+            t_summary = raw_fields.get("summary") or ticket.get("summary") or f"Ticket {issue_key}"
+            t_priority = (raw_fields.get("priority", {}).get("name") if isinstance(raw_fields.get("priority"), dict) else ticket.get("priority")) or "P1"
+
+            try:
+                notification_service.add_notification(
+                    ticket_id=issue_key,
+                    notif_type="approval-required",
+                    title=f"Please approve: {t_summary}",
+                    message=plan.get("plan_summary") or f"{issue_key} was paused before anything changed. Approval is required before the agent can proceed.",
+                    severity="warning",
+                    operational_priority=t_priority,
+                    effort_level="Medium" if tier_num <= 2 else "High",
+                    security_risk=f"{tier_str} Approval Gated",
+                    summary=t_summary
+                )
+            except Exception as notif_err:
+                logger.warning(f"Could not emit notification for {issue_key}: {notif_err}")
+
+            return {
+                "success": True,
+                "status": "requires_approval",
+                "plan": plan,
+                "requires_approval": True,
+                "error": plan.get("plan_summary")
+            }
 
         # 8. Execute Plan via MCP Gateway
         agent_run_store.update_step(run_id, 5, "running", "Executing mutations via Ops MCP Gateway...")
@@ -95,6 +123,49 @@ class CoordinatorAgent:
         
         if not exec_res.get("success"):
             error_msg = exec_res.get("error", "Execution failed")
+            is_policy_blocked = exec_res.get("status") == "policy_blocked" or "require_approval" in str(error_msg).lower() or "sfdc-" in str(error_msg).lower()
+            if is_policy_blocked:
+                logger.info(f"[Coordinator] Execution hit policy approval requirement for {issue_key}: {error_msg}")
+                plan["status"] = "PENDING_APPROVAL"
+                plan["issue_key"] = issue_key
+                plan["requires_approval"] = True
+                plan["policy_reason"] = error_msg
+                plan_id = f"plan_{issue_key}"
+                await agent_run_store.save_pending_plan(issue_key, plan)
+                await agent_run_store.save_pending_plan(plan_id, plan)
+                from app.services.approval_store import approval_store
+                approval_store.stage_pending_plan(issue_key, plan)
+                agent_run_store.approval_run(run_id, effort="High", risk="Tier 3 Approval Gated")
+                set_execution_context(actor="coordinator")
+                await jira_service.transition_issue(issue_key, "Pending Approval")
+
+                raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
+                t_summary = raw_fields.get("summary") or ticket.get("summary") or f"Ticket {issue_key}"
+                t_priority = (raw_fields.get("priority", {}).get("name") if isinstance(raw_fields.get("priority"), dict) else ticket.get("priority")) or "P1"
+
+                try:
+                    notification_service.add_notification(
+                        ticket_id=issue_key,
+                        notif_type="approval-required",
+                        title=f"Please approve: {t_summary}",
+                        message=error_msg,
+                        severity="warning",
+                        operational_priority=t_priority,
+                        effort_level="High",
+                        security_risk="Tier 3 Approval Gated",
+                        summary=t_summary
+                    )
+                except Exception as notif_err:
+                    logger.warning(f"Could not emit policy block notification for {issue_key}: {notif_err}")
+
+                return {
+                    "success": True,
+                    "status": "requires_approval",
+                    "plan": plan,
+                    "requires_approval": True,
+                    "error": error_msg
+                }
+
             agent_run_store.fail_run(run_id, error_msg)
             comment = f"🚨 **NexusOps AI Agent — Execution Error**\n\nFailed to execute operation: `{error_msg}`.\n\nTicket transition: **Needs Human**."
             await jira_service.add_comment(issue_key, comment)
@@ -349,7 +420,7 @@ class CoordinatorAgent:
             await jira_service.add_comment(
 
                 issue_key,
-                f"✅ **[Tier 1 L1 Autonomous Resolution Complete & Verified]**\n\n"
+                f"✅ **Tier 1 (L1) Autonomous Resolution Complete & Verified**\n\n"
                 f"• **Project Context:** `{project_id}`\n"
                 f"• **Target Object:** `{exec_res.get('target_object', 'Salesforce')}`\n"
                 f"• **Salesforce Verified Record:** `{sf_id}`\n"
@@ -390,7 +461,7 @@ class CoordinatorAgent:
             await jira_service.update_status(issue_key, "In Progress")
             await jira_service.add_comment(
                 issue_key,
-                f"⚠️ **[Tier 1 L1 Execution Unverified / Diagnostic Warning]**\n\n"
+                f"⚠️ **Tier 1 (L1) Execution Unverified / Diagnostic Warning**\n\n"
                 f"• **Project Context:** `{project_id}`\n"
                 f"• **Error Detail:** `{err_msg}`\n"
                 f"• **Status:** Ticket remains In Progress until Salesforce changes are verified."
@@ -492,7 +563,7 @@ class CoordinatorAgent:
         await jira_service.update_status(issue_key, "Pending Approval")
         await jira_service.add_comment(
             issue_key,
-            f"⚠️ **[TIER 2 (L2) HUMAN PERMISSION REQUIRED]**\n\n"
+            f"⚠️ **TIER 2 (L2) HUMAN PERMISSION REQUIRED**\n\n"
             f"**Project Context:** `{project_id}`\n"
             f"**Security Risk Score:** `{classification.security_eval.security_risk_score}/10` (Medium/High)\n"
             f"**Agent Effort Score:** `{classification.agent_effort_eval.agent_effort_score}/10` ({len(proposed_steps_dict)} Steps)\n\n"

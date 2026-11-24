@@ -1,36 +1,15 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Search, Bell, PanelLeft, X } from 'lucide-react';
+import React from 'react';
+import { Search, PanelLeft, X } from 'lucide-react';
 import { useSearch } from '../../context/SearchContext';
-import { apiService } from '../../services/apiService';
+import { NotificationBell } from './NotificationBell';
 
 export function Header({ onSimulateInflux, isSidebarOpen, toggleSidebar }) {
-  const navigate = useNavigate();
   const { searchTerm, setSearchTerm } = useSearch();
-  const [unreadCount, setUnreadCount] = useState(0);
-
-  useEffect(() => {
-    let isMounted = true;
-    const updateCount = async () => {
-      try {
-        const count = await apiService.getUnreadNotificationCount();
-        if (isMounted) setUnreadCount(count);
-      } catch (err) {}
-    };
-
-    updateCount();
-    const interval = setInterval(updateCount, 3000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, []);
 
   return (
-    <header className={`fixed top-0 right-0 h-16 bg-white/95 backdrop-blur-md z-40 border-b border-slate-200/80 shadow-[0_1px_3px_rgba(0,0,0,0.02)] flex items-center justify-between px-6 gap-4 transition-all duration-300 ease-in-out font-sans ${
-      isSidebarOpen ? 'left-64' : 'left-0'
-    }`}>
-      {/* Search Input & Sidebar Toggle */}
+    <header className={`fixed top-0 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl z-40 shadow-[0_1px_8px_rgba(0,0,0,0.04)] flex items-center justify-between px-6 gap-space-lg border-b border-outline-variant/20 transition-all duration-300 ease-in-out ${isSidebarOpen ? 'left-64' : 'left-0'
+      }`}>
+      {/* Left side: Show Sidebar Toggle (when collapsed) & Search Input */}
       <div className="flex items-center gap-3 flex-1 max-w-xl">
         {!isSidebarOpen && (
           <button
@@ -55,7 +34,7 @@ export function Header({ onSimulateInflux, isSidebarOpen, toggleSidebar }) {
           {searchTerm && (
             <button
               onClick={() => setSearchTerm('')}
-              className="absolute right-2.5 text-xs text-slate-400 hover:text-slate-600 p-0.5"
+              className="absolute right-3 text-xs text-on-surface-variant hover:text-on-surface font-bold cursor-pointer"
               title="Clear search"
               type="button"
             >
@@ -76,24 +55,8 @@ export function Header({ onSimulateInflux, isSidebarOpen, toggleSidebar }) {
           <span>Live Workspace</span>
         </div>
 
-        {/* Notifications Icon Button */}
-        <button
-          onClick={() => navigate('/notifications')}
-          className={`relative h-9 w-9 flex items-center justify-center rounded-xl border transition-all cursor-pointer ${
-            unreadCount > 0 
-              ? 'text-rose-600 bg-rose-50 border-rose-200 hover:bg-rose-100' 
-              : 'text-slate-500 bg-white border-slate-200 hover:bg-slate-50 hover:text-slate-800'
-          }`}
-          title={unreadCount > 0 ? `${unreadCount} unread notifications` : "Notification Center"}
-          type="button"
-        >
-          <Bell className="w-4 h-4" />
-          {unreadCount > 0 && (
-            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-rose-600 text-white font-mono text-[9px] font-extrabold shadow-sm animate-pulse">
-              {unreadCount > 9 ? '9+' : unreadCount}
-            </span>
-          )}
-        </button>
+        {/* Redesigned Notification Bell with Dropdown */}
+        <NotificationBell />
       </div>
     </header>
   );

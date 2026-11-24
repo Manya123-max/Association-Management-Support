@@ -27,6 +27,8 @@ export function ResolutionWorkspacePage() {
   const [isRejecting, setIsRejecting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [executionError, setExecutionError] = useState(null);
+  const [showTechDetails, setShowTechDetails] = useState(false);
+  const [isDismissedBanner, setIsDismissedBanner] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [guidanceData, setGuidanceData] = useState(null);
   const [guidanceLoading, setGuidanceLoading] = useState(false);
@@ -62,6 +64,7 @@ export function ResolutionWorkspacePage() {
 
       if (plan && plan.plan_exists !== false && plan.status !== 'NO_PLAN') setPlanData(plan);
       else setPlanData(null);
+
 
       if (run && run.found) setLiveRun(run);
       else setLiveRun(null);
@@ -176,6 +179,9 @@ export function ResolutionWorkspacePage() {
   const isPlanVerified = planData?.status === 'EXECUTED_VERIFIED' || planData?.status === 'RESOLVED' || liveRun?.status === 'completed';
   const isResolved = isJiraResolved || isPlanVerified || activeAgentStep >= 5;
   const isPendingApproval = !isResolved && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
+
+  const hasBlocker = Boolean(executionError || (isPendingApproval && !isDismissedBanner));
+  const bannerInfo = hasBlocker ? formatBlockerBanner(executionError || planData?.policy_reason || planData?.plan_summary, ticket, planData) : null;
 
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
   const titleLower = String(ticket?.title || "").toLowerCase();
@@ -347,6 +353,7 @@ export function ResolutionWorkspacePage() {
   const handleResetTicket = async () => {
     setIsResetting(true);
     setExecutionError(null);
+    setIsDismissedBanner(false);
     try {
       await apiService.resetTicket(targetId);
       setActiveAgentStep(0);
@@ -502,6 +509,7 @@ export function ResolutionWorkspacePage() {
 
     setIsExecuting(true);
     setExecutionError(null);
+    setIsDismissedBanner(false);
     setActiveAgentStep(1);
 
     const pollInterval = setInterval(() => {
@@ -530,7 +538,8 @@ export function ResolutionWorkspacePage() {
       } else if (res.status === 'pending_approval' || res.status === 'requires_approval') {
         setFetchedTicket(prev => prev ? { ...prev, status: 'Pending Approval' } : null);
         setActiveAgentStep(3);
-        setExecutionError(null);
+        setExecutionError(res.error || res.message || res.plan?.plan_summary || 'Plan requires human approval before execution.');
+        setIsDismissedBanner(false);
       } else {
         setActiveAgentStep(3);
         const errMsg = res.error || res.message || (res.status === 'execution_failed' ? 'Execution failed during automated step.' : `Agent stopped with status: ${res.status}`);
@@ -710,6 +719,7 @@ export function ResolutionWorkspacePage() {
             <span className="material-symbols-outlined text-sm">open_in_new</span>
           </a>
 
+
           <button
             onClick={handleResetTicket}
             disabled={isResetting || isExecuting}
@@ -834,20 +844,22 @@ export function ResolutionWorkspacePage() {
         </div>
       </div>
 
-      {/* Execution Blocker / Error Reason Alert Banner */}
-      {executionError && (
-        <div className="bg-rose-50 border-2 border-rose-300 text-rose-950 p-5 rounded-xl shadow-xs flex items-start justify-between gap-4 animate-in fade-in duration-200">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-rose-200 text-rose-700 flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-2xl">report</span>
+      {/* Dynamic Execution Blocker / Approval Pause Alert Banner */}
+      {bannerInfo && !isDismissedBanner && (
+        <div className="bg-[#fef2f2] border border-[#fecaca] text-[#450a0a] p-4 rounded-xl shadow-xs flex items-start justify-between gap-4 animate-in fade-in duration-200">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-lg bg-[#fee2e2] flex items-center justify-center shrink-0 text-[#dc2626]">
+              <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
+                <path fillRule="evenodd" d="M9.401 3.003c1.155-2 4.043-2 5.197 0l7.355 12.748c1.154 2-.29 4.5-2.599 4.5H4.645c-2.309 0-3.752-2.5-2.598-4.5L9.4 3.003zM12 8.25a.75.75 0 01.75.75v3.75a.75.75 0 01-1.5 0V9a.75.75 0 01.75-.75zm0 8.25a.75.75 0 100-1.5.75.75 0 000 1.5z" clipRule="evenodd" />
+              </svg>
             </div>
-            <div className="space-y-1.5 min-w-0">
+            <div className="space-y-1.5 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-black uppercase tracking-wider text-rose-900">
-                  AI Execution Blocker &amp; Reason Summary
-                </span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-200 text-rose-800 uppercase">
-                  Action Blocked
+                <h4 className="text-sm font-bold text-gray-900">
+                  {bannerInfo.headline}
+                </h4>
+                <span className="text-xs font-semibold text-[#b91c1c]">
+                  {bannerInfo.badge}
                 </span>
               </div>
               <p className="text-xs font-bold leading-relaxed text-rose-950 font-mono break-all whitespace-pre-wrap bg-white/80 p-3 rounded-lg border border-rose-200">
@@ -856,14 +868,35 @@ export function ResolutionWorkspacePage() {
               <p className="text-xs text-rose-800 font-medium">
                 The agent stopped execution to protect tenant state. Review the error details above or check Jira comments for manual remediation guidance.
               </p>
+              {bannerInfo.rawMessage && (
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowTechDetails(prev => !prev)}
+                    className="text-xs font-medium text-[#b91c1c] hover:text-[#991b1b] flex items-center gap-1 transition-colors cursor-pointer select-none"
+                  >
+                    <span className="text-[10px] leading-none">{showTechDetails ? '▾' : '▸'}</span>
+                    <span>For engineers: the original message</span>
+                  </button>
+                  {showTechDetails && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-white/80 border border-[#fecaca] font-mono text-[11px] text-[#450a0a] whitespace-pre-wrap break-all leading-relaxed select-all">
+                      {bannerInfo.rawMessage}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           <button
-            onClick={() => setExecutionError(null)}
-            className="text-rose-500 hover:text-rose-800 p-1.5 rounded-lg hover:bg-rose-200/50 transition-colors cursor-pointer shrink-0"
-            title="Dismiss error notice"
+            type="button"
+            onClick={() => {
+              setExecutionError(null);
+              setIsDismissedBanner(true);
+            }}
+            className="text-rose-400 hover:text-rose-700 p-1 rounded-md hover:bg-rose-100 transition-colors cursor-pointer shrink-0"
+            title="Dismiss notification"
           >
-            <span className="material-symbols-outlined text-lg">close</span>
+            <span className="material-symbols-outlined text-base">close</span>
           </button>
         </div>
       )}
@@ -1504,7 +1537,7 @@ export function ResolutionWorkspacePage() {
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
                 <span className="px-2.5 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-xs">
-                  {isResolved ? 'Resolved' : 'In Progress'}
+                  {isResolved ? 'Resolved' : isPendingApproval ? 'Pending Approval' : (ticket.status || 'In Progress')}
                 </span>
               </div>
             </div>
