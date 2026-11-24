@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Query, Body, Depends
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from app.core.auth import get_current_user, require_role
+from app.core.auth import get_current_user, require_role, get_current_tenant_id
 from app.services.salesforce_service import salesforce_service
 from app.services.policy import set_execution_context, PolicyViolationError, PolicyApprovalRequiredError
 
@@ -26,6 +26,26 @@ async def test_salesforce_connection(current_user: Dict[str, Any] = Depends(requ
         "success": connected,
         "health": health
     }
+
+@router.get("/debug-logs")
+async def list_salesforce_debug_logs(
+    project_key: str = Query(default="KAN", description="Associated Jira Project Key"),
+    operation: Optional[str] = Query(default=None, description="Optional filter by Apex class or trigger name"),
+    user_name: Optional[str] = Query(default=None, description="Optional filter by executing user name"),
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"]))
+):
+    """
+    Read-only listing of available Salesforce Apex debug logs for an authorized tenant/project.
+    """
+    from app.services.code_engineering import salesforce_debug_log_service
+    logs = await salesforce_debug_log_service.list_debug_logs(
+        tenant_id=tenant_id,
+        jira_project_key=project_key,
+        operation_keyword=operation,
+        user_name=user_name
+    )
+    return [log.model_dump() for log in logs]
 
 class HealthcareDemoVisitRequest(BaseModel):
     doctor_name: str = Field(..., description="Doctor / HCP Name e.g. Dr. Priya Raman")

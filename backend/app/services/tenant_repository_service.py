@@ -344,7 +344,10 @@ class TenantRepositoryService:
                 raise CrossTenantAccessError(
                     f"Access Denied: Jira project '{jira_project_key}' belongs to a different tenant."
                 )
-            raise ValueError(f"Jira project '{jira_project_key}' not found.")
+            stmt_known = select(Project.jira_project_key).where(Project.tenant_id == tenant_id)
+            known_keys = list((await session.execute(stmt_known)).scalars().all())
+            hint = f" Available projects: {', '.join(known_keys)}." if known_keys else " (e.g. 'KAN')."
+            raise ValueError(f"Jira project '{jira_project_key}' not found.{hint}")
 
         # 2. Validate repository tenant ownership
         stmt_repo = select(GitHubRepository).where(
@@ -491,13 +494,16 @@ class TenantRepositoryService:
         self,
         session: AsyncSession,
         tenant_id: str,
-        jira_project_key: str
+        jira_project_key: Optional[str] = None
     ) -> List[ProjectRepositoryMapping]:
         """Lists repository mappings for a Jira project, asserting tenant ownership."""
         stmt = select(ProjectRepositoryMapping).where(
-            ProjectRepositoryMapping.tenant_id == tenant_id,
-            ProjectRepositoryMapping.jira_project_key == jira_project_key
-        ).order_by(
+            ProjectRepositoryMapping.tenant_id == tenant_id
+        )
+        if jira_project_key:
+            stmt = stmt.where(ProjectRepositoryMapping.jira_project_key == jira_project_key)
+
+        stmt = stmt.order_by(
             ProjectRepositoryMapping.is_primary.desc(),
             ProjectRepositoryMapping.priority.desc(),
             ProjectRepositoryMapping.created_at.asc()
@@ -522,15 +528,8 @@ class TenantRepositoryService:
         mappings = await self.list_project_mappings(session, tenant_id, clean_key)
         if not mappings:
             # Resilient fallback: Check if a primary mapping exists for this tenant
-            stmt_primary = (
-                select(ProjectRepositoryMapping)
-                .where(
-                    ProjectRepositoryMapping.tenant_id == tenant_id,
-                    ProjectRepositoryMapping.is_primary == True
-                )
-                .order_by(ProjectRepositoryMapping.priority.asc())
-            )
-            fallback_primary = list((await session.execute(stmt_primary)).scalars().all())
+            all_tenant_mappings = await self.list_project_mappings(session, tenant_id, None)
+            fallback_primary = [m for m in all_tenant_mappings if getattr(m, "is_primary", False)]
             if fallback_primary:
                 mappings = fallback_primary
             else:

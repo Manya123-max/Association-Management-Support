@@ -520,7 +520,13 @@ export function CodeEngineeringSection({
                       (typeof codeTask?.ci_status === 'string' && codeTask.ci_status === 'failure') ? 'bg-rose-500' : 'bg-amber-500 animate-pulse'
                     }`}></span>
                     <span className="uppercase text-xs">
-                      {typeof codeTask?.ci_status === 'string' ? codeTask.ci_status : (codeTask?.ci_status?.status || (typeof prStatus?.ci_status === 'string' ? prStatus.ci_status : prStatus?.ci_status?.status) || 'In Progress')}
+                      {typeof codeTask?.ci_status === 'string' 
+                        ? codeTask.ci_status 
+                        : (typeof codeTask?.ci_status?.status === 'string' 
+                            ? codeTask.ci_status.status 
+                            : (typeof prStatus?.ci_status === 'string' 
+                                ? prStatus.ci_status 
+                                : (typeof prStatus?.ci_status?.status === 'string' ? prStatus.ci_status.status : 'In Progress')))}
                     </span>
                   </div>
                 </div>
@@ -528,7 +534,9 @@ export function CodeEngineeringSection({
                 <div className="p-3 rounded-lg bg-surface-container-low border border-outline-variant/15 flex flex-col gap-1">
                   <span className="text-[10px] font-extrabold uppercase text-on-surface-variant">Review Status</span>
                   <span className="font-bold uppercase text-xs text-slate-800">
-                    {codeTask?.pr_status || prStatus?.review_status || 'Pending Review'}
+                    {typeof codeTask?.pr_status === 'string' 
+                      ? codeTask.pr_status 
+                      : (typeof prStatus?.review_status === 'string' ? prStatus.review_status : 'Pending Review')}
                   </span>
                 </div>
               </div>

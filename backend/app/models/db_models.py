@@ -2,7 +2,7 @@ import uuid
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Text, Boolean, Integer, BigInteger, DateTime, ForeignKey, Index, JSON, UniqueConstraint
+    Column, String, Text, Boolean, Integer, BigInteger, Float, DateTime, ForeignKey, Index, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from app.db.session import Base
@@ -305,4 +305,107 @@ class CodeExecutionTask(Base):
             "payload": payload or {}
         })
         self.audit_events = events
+
+
+class EngineeringPlanRecord(Base):
+    """
+    Persisted AI Engineering Plan record (Phase 4B).
+    Tracks versioned, reviewable implementation plans and their approval/validation history.
+    """
+    __tablename__ = "engineering_plans"
+
+    id = Column(String(64), primary_key=True)  # e.g. eng_plan_abc123
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    jira_project_key = Column(String(32), nullable=False, index=True)
+    repository_id = Column(String(64), ForeignKey("github_repositories.id", ondelete="SET NULL"), nullable=True)
+    workspace_id = Column(String(64), nullable=True)
+    version = Column(Integer, default=1, nullable=False)
+    status = Column(String(32), default="DRAFT", nullable=False, index=True)
+    plan_hash = Column(String(64), nullable=False)
+    plan_data = Column(JSON, nullable=False)
+    validation_report = Column(JSON, nullable=True)
+    quality_score = Column(Float, default=0.0)
+    created_by = Column(String(128), default="system")
+    reviewer_id = Column(String(128), nullable=True)
+    reviewer_email = Column(String(255), nullable=True)
+    review_decision = Column(String(32), nullable=True)
+    review_comments = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    audit_events = Column(JSON, default=list)
+
+    __table_args__ = (
+        UniqueConstraint("ticket_id", "version", name="uq_ticket_plan_version"),
+        Index("ix_engineering_plans_ticket_status", "ticket_id", "status"),
+    )
+
+    tenant = relationship("Tenant", lazy="selectin")
+    repository = relationship("GitHubRepository", lazy="selectin")
+
+    def record_audit_event(self, event_name: str, actor: str = "system", payload: Optional[Dict[str, Any]] = None):
+        """Records an immutable audit event for plan lifecycle tracking."""
+        if self.audit_events is None:
+            self.audit_events = []
+        events = list(self.audit_events)
+        events.append({
+            "event": event_name,
+            "actor": actor,
+            "timestamp": utc_now().isoformat() if callable(utc_now) else str(utc_now),
+            "payload": payload or {}
+        })
+        self.audit_events = events
+
+
+class ImplementationSessionRecord(Base):
+    """
+    Persisted Controlled Code Implementation Session record (Phase 4C).
+    Tracks the execution of approved engineering plans inside isolated workspaces.
+    """
+    __tablename__ = "implementation_sessions"
+
+    id = Column(String(64), primary_key=True)  # e.g. impl_sess_abc123
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    plan_id = Column(String(64), ForeignKey("engineering_plans.id", ondelete="SET NULL"), nullable=True, index=True)
+    plan_version = Column(Integer, nullable=False, default=1)
+    plan_hash = Column(String(64), nullable=False)
+    status = Column(String(32), default="REQUESTED", nullable=False, index=True)
+    workspace_id = Column(String(64), nullable=True)
+    authorized_by = Column(String(128), nullable=True)
+    authorized_at = Column(DateTime(timezone=True), nullable=True)
+    authorization_data = Column(JSON, nullable=True)
+    manifest = Column(JSON, default=list)
+    diff_content = Column(Text, default="")
+    step_results = Column(JSON, default=list)
+    validation_results = Column(JSON, default=list)
+    metrics = Column(JSON, default=dict)
+    failure_reason = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    audit_events = Column(JSON, default=list)
+
+    __table_args__ = (
+        Index("ix_impl_sessions_ticket_status", "ticket_id", "status"),
+        Index("ix_impl_sessions_tenant_ticket", "tenant_id", "ticket_id"),
+    )
+
+    tenant = relationship("Tenant", lazy="selectin")
+    plan = relationship("EngineeringPlanRecord", lazy="selectin")
+
+    def record_audit_event(self, event_name: str, actor: str = "system", payload: Optional[Dict[str, Any]] = None):
+        """Records an immutable audit event for implementation lifecycle tracking."""
+        if self.audit_events is None:
+            self.audit_events = []
+        events = list(self.audit_events)
+        events.append({
+            "event": event_name,
+            "actor": actor,
+            "timestamp": utc_now().isoformat() if callable(utc_now) else str(utc_now),
+            "payload": payload or {}
+        })
+        self.audit_events = events
+
+
 

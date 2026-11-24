@@ -30,6 +30,7 @@ class JobQueueService:
     def __init__(self):
         self._redis_client = None
         self._redis_available: Optional[bool] = None
+        self._last_redis_check: float = 0.0
         self._in_memory_queue: asyncio.Queue = asyncio.Queue()
         self._in_memory_locks: Dict[str, asyncio.Lock] = {}
         self._active_tasks: Dict[str, Dict[str, Any]] = {}
@@ -41,6 +42,12 @@ class JobQueueService:
         if self._redis_client is not None:
             return self._redis_client
 
+        # Throttle reconnect attempts to once every 30 seconds to prevent log spam
+        now = time.time()
+        if self._redis_available is False and (now - self._last_redis_check) < 30.0:
+            return None
+
+        self._last_redis_check = now
         try:
             import redis.asyncio as aioredis
             redis_host = os.environ.get("REDIS_HOST", getattr(settings, "redis_host", "redis"))
@@ -61,9 +68,10 @@ class JobQueueService:
             logger.info(f"[JobQueue] Connected to Redis queue at {redis_host}:{redis_port}")
             return self._redis_client
         except Exception as e:
+            if self._redis_available is not False:
+                logger.info(f"[JobQueue] Redis not available ({e}); utilizing resilient in-memory queue fallback.")
             self._redis_available = False
             self._redis_client = None
-            logger.info(f"[JobQueue] Redis not available ({e}); utilizing resilient in-memory queue fallback.")
             return None
 
     async def acquire_ticket_lock(self, ticket_key: str, ttl_seconds: int = 180) -> bool:

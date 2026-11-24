@@ -2,7 +2,16 @@ const BACKEND_API_URL = '/api/v1';
 
 export class ApiError extends Error {
   constructor(status, message) {
-    super(message);
+    let formatted = 'An unexpected error occurred.';
+    if (typeof message === 'string') {
+      formatted = message;
+    } else if (message && typeof message === 'object') {
+      formatted = message.detail || message.message || message.error || JSON.stringify(message);
+    }
+    if (formatted === '[object Object]') {
+      formatted = 'Operation execution failed. Please check system logs.';
+    }
+    super(formatted);
     this.status = status;
     this.name = 'ApiError';
   }
@@ -34,11 +43,23 @@ async function api(path, opts = {}) {
     let msg = res.statusText;
     try {
       const json = await res.json();
-      msg = json.detail || json.error || json.message || JSON.stringify(json);
+      if (typeof json.detail === 'string') {
+        msg = json.detail;
+      } else if (Array.isArray(json.detail)) {
+        msg = json.detail.map(d => d.msg || d.message || JSON.stringify(d)).join('; ');
+      } else if (json.detail && typeof json.detail === 'object') {
+        msg = json.detail.message || json.detail.error || JSON.stringify(json.detail);
+      } else if (json.error) {
+        msg = typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error));
+      } else if (json.message) {
+        msg = typeof json.message === 'string' ? json.message : JSON.stringify(json.message);
+      } else {
+        msg = JSON.stringify(json);
+      }
     } catch {
       msg = (await res.text().catch(() => '')) || res.statusText;
     }
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, typeof msg === 'string' ? msg : JSON.stringify(msg));
   }
   return res.json();
 }
@@ -459,6 +480,23 @@ export const apiService = {
     });
   },
 
+  async getTicketApexContext(issueKey) {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/apex-context`);
+  },
+
+  async getTicketApexDiagnosis(issueKey, includeRuntime = true) {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/apex-diagnosis?include_runtime=${Boolean(includeRuntime)}`);
+  },
+
+  async getTicketSalesforceRuntimeAnalysis(issueKey, logId = null) {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    const query = logId ? `?log_id=${encodeURIComponent(logId)}` : '';
+    return await api(`/tickets/${cleanKey}/salesforce-runtime-analysis${query}`);
+  },
+
+
   async resetTicket(issueKey) {
     const cleanId = String(issueKey).toUpperCase().trim();
     liveTicketsCache = liveTicketsCache.filter(t => t.id.toUpperCase() !== cleanId);
@@ -717,16 +755,18 @@ export const apiService = {
   },
 
   async executeCodeTask(payload) {
+    const body = typeof payload === 'string' ? { task_id: payload } : (payload || {});
     return await api('/code-execution/execute', {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify(body)
     });
   },
 
   async publishCodePullRequest(payload) {
+    const body = typeof payload === 'string' ? { task_id: payload } : (payload || {});
     return await api('/code-execution/publish-pr', {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify(body)
     });
   },
 
@@ -740,6 +780,108 @@ export const apiService = {
 
   async getCodeTaskPrStatus(taskId) {
     return await api(`/code-execution/tasks/${taskId}/pr-status`);
+  },
+
+  // --- Phase 4B: AI Engineering Planner ---
+  async getTicketEngineeringPlan(ticketId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan`);
+  },
+
+  async generateTicketEngineeringPlan(ticketId, payload = {}) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getTicketEngineeringPlanVersions(ticketId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/versions`);
+  },
+
+  async getEngineeringPlanById(ticketId, planId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}`);
+  },
+
+  async requestEngineeringPlanRevision(ticketId, planId, comments) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/request-revision`, {
+      method: 'POST',
+      body: JSON.stringify({ comments })
+    });
+  },
+
+  async approveEngineeringPlan(ticketId, planId, comments = 'Approved engineering approach.') {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ comments })
+    });
+  },
+
+  async rejectEngineeringPlan(ticketId, planId, comments = 'Rejected by reviewer.') {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ comments })
+    });
+  },
+
+  async validateEngineeringPlan(ticketId, planId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/validate`, {
+      method: 'POST'
+    });
+  },
+
+  // Controlled Code Implementation (Phase 4C)
+  async authorizeCodeImplementation(ticketId, planId, comments = 'Authorized implementation in isolated workspace.') {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/authorize`, {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, comments })
+    });
+  },
+
+  async startCodeImplementation(ticketId, sessionId = null) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/start`, {
+      method: 'POST',
+      body: JSON.stringify(sessionId ? { session_id: sessionId } : {})
+    });
+  },
+
+  async getLatestImplementationSession(ticketId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/latest`);
+  },
+
+  async getImplementationSession(ticketId, sessionId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}`);
+  },
+
+  async getImplementationDiffs(ticketId, sessionId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}/diffs`);
+  },
+
+  async requestImplementationCorrection(ticketId, sessionId, feedback) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}/request-correction`, {
+      method: 'POST',
+      body: JSON.stringify({ feedback })
+    });
+  },
+
+  async cancelImplementationSession(ticketId, sessionId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}/cancel`, {
+      method: 'POST'
+    });
   }
 };
 

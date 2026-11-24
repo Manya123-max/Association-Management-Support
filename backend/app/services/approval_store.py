@@ -282,7 +282,15 @@ class ApprovalStore:
                     return rec_copy
         return None
 
-    def mark_execution_result(self, issue_key: str, verified: bool, exec_result: Dict[str, Any]):
+    def mark_execution_result(
+        self,
+        issue_key: str,
+        verified: Optional[bool] = None,
+        exec_result: Optional[Dict[str, Any]] = None,
+        plan_hash: Optional[str] = None,
+        result: Optional[Dict[str, Any]] = None,
+        **kwargs
+    ):
         """
         Updates plan lifecycle status based on execution & readback verification:
         - If verified True: status becomes EXECUTED_VERIFIED, plan_hash is burned in _used_hashes, pending plan cleared.
@@ -293,7 +301,12 @@ class ApprovalStore:
         if not plan:
             return
 
-        stored_hash = plan.get("plan_hash")
+        final_result = exec_result or result or {}
+        if verified is None:
+            status_val = str(final_result.get("status", "")).upper()
+            verified = status_val in ["COMPLETED", "PR_CREATED", "EXECUTED_VERIFIED", "SUCCESS"]
+
+        stored_hash = plan_hash or plan.get("plan_hash")
         scoped_key = (clean_key, stored_hash)
 
         if verified:
@@ -309,7 +322,7 @@ class ApprovalStore:
             self._save_to_disk()
         else:
             plan["status"] = "EXECUTED_FAILED"
-            plan["last_execution_error"] = exec_result.get("error") or "Execution or readback verification failed"
+            plan["last_execution_error"] = final_result.get("error") or final_result.get("error_details") or "Execution or readback verification failed"
             self._save_to_disk()
             logger.warning(f"[ApprovalStore] Plan for {clean_key} EXECUTED_FAILED. Hash preserved for retry/new plan.")
 

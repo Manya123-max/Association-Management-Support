@@ -569,6 +569,20 @@ class CoordinatorAgent:
                 )
                 code_eng_result = analysis.model_dump() if hasattr(analysis, "model_dump") else analysis.dict()
 
+                # Phase 4B: If AI Engineering Planner is enabled, generate comprehensive engineering plan
+                if getattr(settings, "ai_engineering_planner_enabled", False):
+                    try:
+                        from app.services.code_engineering.engineering_planner_service import engineering_planner_service
+                        eng_plan = await engineering_planner_service.generate_plan(
+                            ticket_id=issue_key,
+                            tenant_id=DEFAULT_TENANT_ID,
+                            ticket_context=ticket_context
+                        )
+                        code_eng_result["engineering_plan_id"] = eng_plan.metadata.plan_id
+                        code_eng_result["engineering_plan_version"] = eng_plan.metadata.plan_version
+                    except Exception as ep_err:
+                        logger.warning(f"[Coordinator] Engineering planner auto-generation note: {ep_err}")
+
                 # Stage implementation plan awaiting human review
                 plan_id = f"code_plan_{issue_key}"
                 staged_plan = {

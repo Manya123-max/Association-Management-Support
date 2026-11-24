@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { apiService } from '../services/apiService';
+import { formatErrorMessage } from '../utils/notificationUtils';
 
 export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onApproved, onRejected }) {
   const [isExecuting, setIsExecuting] = useState(false);
@@ -51,7 +52,7 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
       onClose();
     } catch (err) {
       console.error("Permission execution failed:", err);
-      setErrorMessage(err.message || "Failed to execute approved plan.");
+      setErrorMessage(formatErrorMessage(err, "Failed to execute approved plan."));
     } finally {
       setIsExecuting(false);
     }
@@ -182,7 +183,7 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
 
           {errorMessage && (
             <div className="p-3 bg-error/10 border border-error/30 rounded-xl text-error text-xs">
-              {errorMessage}
+              {formatErrorMessage(errorMessage)}
             </div>
           )}
         </div>

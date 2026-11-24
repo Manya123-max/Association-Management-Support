@@ -378,7 +378,7 @@ export function TicketsQueuePage() {
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded bg-surface-container text-xs text-on-surface font-medium">
-                            {t.status}
+                            {typeof t.status === 'string' ? t.status : (t.status ? JSON.stringify(t.status) : 'Open')}
                           </span>
                         )}
                       </td>

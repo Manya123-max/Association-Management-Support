@@ -6,6 +6,9 @@ import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
 import { PasswordResetModal } from '../components/PasswordResetModal';
 import { CodeEngineeringSection } from '../components/CodeEngineeringSection';
+import { EngineeringPlanCard } from '../components/workspace/EngineeringPlanCard';
+import { ImplementationReviewCard } from '../components/workspace/ImplementationReviewCard';
+import { formatErrorMessage } from '../utils/notificationUtils';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -38,6 +41,7 @@ export function ResolutionWorkspacePage() {
   const [isApprovingCode, setIsApprovingCode] = useState(false);
   const [isExecutingCode, setIsExecutingCode] = useState(false);
   const [isPublishingPr, setIsPublishingPr] = useState(false);
+  const [currentEngineeringPlan, setCurrentEngineeringPlan] = useState(null);
 
   const refreshWorkspaceData = useCallback(async (force = true) => {
     if (!targetId) return;
@@ -297,7 +301,7 @@ export function ResolutionWorkspacePage() {
         setActiveAgentStep(4);
         setIsExecuting(false);
         if (refreshTickets) refreshTickets();
-        setExecutionError(res.error || "Execution unverified; escalated to Needs Human.");
+        setExecutionError(formatErrorMessage(res.error, "Execution unverified; escalated to Needs Human."));
         return;
       }
 
@@ -321,7 +325,7 @@ export function ResolutionWorkspacePage() {
     } catch (e) {
       clearInterval(pollInterval);
       console.error("Failed to approve plan:", e);
-      setExecutionError(e.message || "Failed to approve plan on backend");
+      setExecutionError(formatErrorMessage(e, "Failed to approve plan on backend"));
       setIsExecuting(false);
     }
   };
@@ -361,7 +365,7 @@ export function ResolutionWorkspacePage() {
       if (refreshTickets) refreshTickets(true);
     } catch (e) {
       console.error("Failed to reset ticket:", e);
-      setExecutionError(e.message || "Failed to reset ticket");
+      setExecutionError(formatErrorMessage(e, "Failed to reset ticket"));
     } finally {
       setIsResetting(false);
     }
@@ -421,7 +425,7 @@ export function ResolutionWorkspacePage() {
       if (refreshTickets) refreshTickets();
     } catch (err) {
       console.error("Failed to start code investigation:", err);
-      setExecutionError(err.message || "Failed to start code engineering investigation");
+      setExecutionError(formatErrorMessage(err, "Failed to start code engineering investigation"));
     } finally {
       setIsInvestigatingCode(false);
     }
@@ -442,7 +446,7 @@ export function ResolutionWorkspacePage() {
       if (refreshTickets) refreshTickets();
     } catch (err) {
       console.error("Failed to approve code plan:", err);
-      setExecutionError(err.message || "Failed to approve code plan");
+      setExecutionError(formatErrorMessage(err, "Failed to approve code plan"));
     } finally {
       setIsApprovingCode(false);
     }
@@ -463,12 +467,12 @@ export function ResolutionWorkspacePage() {
     setIsExecutingCode(true);
     setExecutionError(null);
     try {
-      await apiService.executeCodeTask(codeTask.task_id);
+      await apiService.executeCodeTask({ task_id: codeTask.task_id });
       await refreshWorkspaceData(true);
       if (refreshTickets) refreshTickets();
     } catch (err) {
       console.error("Failed to execute code in sandbox:", err);
-      setExecutionError(err.message || "Sandbox code execution failed");
+      setExecutionError(formatErrorMessage(err, "Sandbox code execution failed"));
     } finally {
       setIsExecutingCode(false);
     }
@@ -484,7 +488,7 @@ export function ResolutionWorkspacePage() {
       if (refreshTickets) refreshTickets();
     } catch (err) {
       console.error("Failed to publish pull request:", err);
-      setExecutionError(err.message || "Failed to create pull request");
+      setExecutionError(formatErrorMessage(err, "Failed to create pull request"));
     } finally {
       setIsPublishingPr(false);
     }
@@ -530,7 +534,7 @@ export function ResolutionWorkspacePage() {
       } else {
         setActiveAgentStep(3);
         const errMsg = res.error || res.message || (res.status === 'execution_failed' ? 'Execution failed during automated step.' : `Agent stopped with status: ${res.status}`);
-        setExecutionError(errMsg);
+        setExecutionError(formatErrorMessage(errMsg));
         if (res.status === 'needs_human' || res.status === 'execution_failed') {
           setFetchedTicket(prev => prev ? { ...prev, status: 'Needs Human' } : null);
         }
@@ -548,7 +552,7 @@ export function ResolutionWorkspacePage() {
     } catch (err) {
       clearInterval(pollInterval);
       console.error("Agent execution failed:", err);
-      setExecutionError(err.message || "Failed to execute agent resolution");
+      setExecutionError(formatErrorMessage(err, "Failed to execute agent resolution"));
       setIsExecuting(false);
     }
   };
@@ -847,7 +851,7 @@ export function ResolutionWorkspacePage() {
                 </span>
               </div>
               <p className="text-xs font-bold leading-relaxed text-rose-950 font-mono break-all whitespace-pre-wrap bg-white/80 p-3 rounded-lg border border-rose-200">
-                {executionError}
+                {formatErrorMessage(executionError)}
               </p>
               <p className="text-xs text-rose-800 font-medium">
                 The agent stopped execution to protect tenant state. Review the error details above or check Jira comments for manual remediation guidance.
@@ -959,23 +963,29 @@ export function ResolutionWorkspacePage() {
         {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-6">
           {isCodeEngineeringTicket ? (
-            <CodeEngineeringSection
-              ticket={ticket}
-              codeTask={codeTask}
-              prStatus={prStatus}
-              onInvestigate={handleInvestigateCode}
-              onApprove={handleApproveCodePlan}
-              onReject={handleRejectCodePlan}
-              onExecuteSandbox={handleExecuteCodeSandbox}
-              onPublishPr={handlePublishPullRequest}
-              isInvestigating={isInvestigatingCode}
-              isApproving={isApprovingCode}
-              isExecuting={isExecutingCode}
-              isPublishing={isPublishingPr}
-              error={executionError}
-            />
+            <>
+              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
+              <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
+              <CodeEngineeringSection
+                ticket={ticket}
+                codeTask={codeTask}
+                prStatus={prStatus}
+                onInvestigate={handleInvestigateCode}
+                onApprove={handleApproveCodePlan}
+                onReject={handleRejectCodePlan}
+                onExecuteSandbox={handleExecuteCodeSandbox}
+                onPublishPr={handlePublishPullRequest}
+                isInvestigating={isInvestigatingCode}
+                isApproving={isApprovingCode}
+                isExecuting={isExecutingCode}
+                isPublishing={isPublishingPr}
+                error={executionError}
+              />
+            </>
           ) : (
             <>
+              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
+              <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
               {/* On-Demand Solution Guide Section */}
           {isGuidanceOpen ? (
             <ResolutionGuidanceCard 
@@ -1285,7 +1295,7 @@ export function ResolutionWorkspacePage() {
                     Execution Blocker Detail:
                   </span>
                   <div className="p-2.5 rounded bg-rose-100/90 border border-rose-300 font-mono text-xs whitespace-pre-wrap break-all text-rose-950 font-semibold">
-                    {typeof (executionError || liveRun?.error) === 'object' ? JSON.stringify(executionError || liveRun?.error) : String(executionError || liveRun?.error || 'Operation execution encountered a blocker.')}
+                    {formatErrorMessage(executionError || liveRun?.error, 'Operation execution encountered a blocker.')}
                   </div>
                 </div>
               ) : ticket.agentReasoningText ? (
@@ -1370,7 +1380,7 @@ export function ResolutionWorkspacePage() {
                   <span className={`px-2 py-0.5 rounded font-extrabold text-[11px] ${
                     codeTask?.pr_number ? 'bg-purple-100 text-purple-800 border border-purple-200' : 'bg-slate-100 text-slate-600'
                   }`}>
-                    {codeTask?.pr_number ? `#${codeTask.pr_number} (${codeTask.pr_status || 'open'})` : 'Pending Sandbox'}
+                    {codeTask?.pr_number ? `#${codeTask.pr_number} (${typeof codeTask?.pr_status === 'string' ? codeTask.pr_status : 'open'})` : 'Pending Sandbox'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -1379,7 +1389,7 @@ export function ResolutionWorkspacePage() {
                     (typeof codeTask?.ci_status === 'string' && codeTask.ci_status === 'success') ? 'bg-emerald-100 text-emerald-800' :
                     (typeof codeTask?.ci_status === 'string' && codeTask.ci_status === 'failure') ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-600'
                   }`}>
-                    {typeof codeTask?.ci_status === 'string' ? codeTask.ci_status : (codeTask?.ci_status?.status || 'Pending')}
+                    {typeof codeTask?.ci_status === 'string' ? codeTask.ci_status : (typeof codeTask?.ci_status?.status === 'string' ? codeTask.ci_status.status : (typeof codeTask?.ci_status?.state === 'string' ? codeTask.ci_status.state : 'Pending'))}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">

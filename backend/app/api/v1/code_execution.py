@@ -10,7 +10,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
@@ -60,6 +60,13 @@ class ExecutePlanRequest(BaseModel):
     test_command: Optional[List[str]] = Field(None, description="Allowlisted test command, e.g. ['pytest', '-v']")
     initial_files: Optional[Dict[str, str]] = Field(None, description="Optional initial repository files for local sandbox mock")
 
+    @model_validator(mode="before")
+    @classmethod
+    def parse_raw_string(cls, data):
+        if isinstance(data, str):
+            return {"task_id": data}
+        return data
+
 
 class PublishPullRequestRequest(BaseModel):
     task_id: str = Field(..., description="Completed code execution task ID")
@@ -67,6 +74,13 @@ class PublishPullRequestRequest(BaseModel):
     pr_title: Optional[str] = Field(None, description="Custom PR title (defaults to standardized ticket format)")
     pr_body: Optional[str] = Field(None, description="Custom PR description (defaults to standardized 8-section format)")
     draft: bool = Field(False, description="Whether to open PR as a draft")
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_raw_string(cls, data):
+        if isinstance(data, str):
+            return {"task_id": data}
+        return data
 
 
 def format_pull_request_body(

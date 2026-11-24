@@ -11,7 +11,7 @@ from fastapi import FastAPI, Response, Request, status, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 
@@ -33,43 +33,47 @@ async def lifespan(app: FastAPI):
 
     # Auto-initialize database tables and column additions if not existing
     try:
-        async with async_engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-            from sqlalchemy import text
-            alter_statements = [
-                "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 1;",
-                "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS allow_multi_project_mapping BOOLEAN NOT NULL DEFAULT FALSE;",
-                "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS owner VARCHAR(255);",
-                "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS visibility VARCHAR(32) NOT NULL DEFAULT 'private';",
-                "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS primary_language VARCHAR(64);",
-                "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMP WITH TIME ZONE;",
-                "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;",
-                "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS commit_sha VARCHAR(64);",
-                "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_number INTEGER;",
-                "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_url VARCHAR(512);",
-                "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_status VARCHAR(32);",
-                "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS ci_status JSON DEFAULT '{}'::json;"
-            ]
-            for stmt in alter_statements:
-                try:
-                    await conn.execute(text(stmt))
-                except Exception as ex:
-                    logger.debug(f"[Database] Schema auto-patch notice: {ex}")
-        logger.info("[Database] Auto-verified PostgreSQL schema tables and columns.")
+        import sys
+        if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+            async with async_engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                from sqlalchemy import text
+                alter_statements = [
+                    "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 1;",
+                    "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS allow_multi_project_mapping BOOLEAN NOT NULL DEFAULT FALSE;",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS owner VARCHAR(255);",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS visibility VARCHAR(32) NOT NULL DEFAULT 'private';",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS primary_language VARCHAR(64);",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMP WITH TIME ZONE;",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS commit_sha VARCHAR(64);",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_number INTEGER;",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_url VARCHAR(512);",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_status VARCHAR(32);",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS ci_status JSON DEFAULT '{}'::json;"
+                ]
+                for stmt in alter_statements:
+                    try:
+                        await conn.execute(text(stmt))
+                    except Exception as ex:
+                        logger.debug(f"[Database] Schema auto-patch notice: {ex}")
+            logger.info("[Database] Auto-verified PostgreSQL schema tables and columns.")
 
-        # Ensure canonical default tenant exists
-        from app.db.session import AsyncSessionLocal
-        from app.services.tenant_repository_service import tenant_repository_service
-        async with AsyncSessionLocal() as session:
-            await tenant_repository_service.ensure_default_tenant(session)
+            # Ensure canonical default tenant exists
+            from app.db.session import AsyncSessionLocal
+            from app.services.tenant_repository_service import tenant_repository_service
+            async with AsyncSessionLocal() as session:
+                await tenant_repository_service.ensure_default_tenant(session)
     except Exception as e:
         logger.warning(f"[Database] Notice: Table auto-creation or default tenant seed check skipped: {e}")
 
-    job_queue_service.start_worker()
-    autonomous_scheduler.start()
+    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+        job_queue_service.start_worker()
+        autonomous_scheduler.start()
     yield
-    autonomous_scheduler.stop()
-    job_queue_service.stop_worker()
+    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+        autonomous_scheduler.stop()
+        job_queue_service.stop_worker()
 
 app = FastAPI(
     title="NexusOps Managed Services Platform",
@@ -119,6 +123,8 @@ app.include_router(analytics.router, prefix="/api/v1")
 app.include_router(tenant_repositories.router, prefix="/api/v1")
 app.include_router(github_integration.router, prefix="/api/v1")
 app.include_router(code_execution.router, prefix="/api/v1")
+app.include_router(engineering_plans.router, prefix="/api/v1")
+app.include_router(code_implementation.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():

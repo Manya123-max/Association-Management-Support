@@ -1,11 +1,11 @@
 import logging
 import re
 import time
-from fastapi import APIRouter, HTTPException, Body, Depends, status
+from fastapi import APIRouter, HTTPException, Body, Depends, status, Query
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 from app.config import settings
-from app.core.auth import get_current_user, require_role
+from app.core.auth import get_current_user, require_role, get_current_tenant_id
 from app.services.jira_service import jira_service
 from app.services.agent_run_store import agent_run_store
 from app.services.approval_store import approval_store
@@ -184,6 +184,30 @@ async def toggle_project_enabled(
             return res
         except ValueError as e:
             raise HTTPException(status_code=404, detail="Project not found.")
+
+@router.get("/playbooks", response_model=Dict[str, Any])
+async def list_operational_playbooks(
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Lists all active verified operational playbooks."""
+    from app.services.playbook_service import playbook_service
+    pbs = playbook_service.list_playbooks()
+    return {"status": "success", "total": len(pbs), "playbooks": pbs}
+
+@router.get("/playbooks/{playbook_id}", response_model=Dict[str, Any])
+async def get_operational_playbook(
+    playbook_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Retrieves a single verified operational playbook definition."""
+    from app.services.playbook_service import playbook_service
+    pb = playbook_service.get_playbook(playbook_id)
+    if not pb:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Playbook {playbook_id} not found."
+        )
+    return {"status": "success", "playbook": pb.model_dump()}
 
 @router.get("/{issue_key}", response_model=Dict[str, Any])
 async def get_ticket(
@@ -622,32 +646,6 @@ async def reset_ticket_status(
     return {"status": "success", "issue_key": clean_key, "message": f"Ticket {clean_key} reset to In Progress"}
 
 
-@router.get("/playbooks", response_model=Dict[str, Any])
-async def list_operational_playbooks(
-    current_user: Dict[str, Any] = Depends(get_current_user)
-):
-    """Lists all active verified operational playbooks."""
-    from app.services.playbook_service import playbook_service
-    pbs = playbook_service.list_playbooks()
-    return {"status": "success", "total": len(pbs), "playbooks": pbs}
-
-
-@router.get("/playbooks/{playbook_id}", response_model=Dict[str, Any])
-async def get_operational_playbook(
-    playbook_id: str,
-    current_user: Dict[str, Any] = Depends(get_current_user)
-):
-    """Retrieves a single verified operational playbook definition."""
-    from app.services.playbook_service import playbook_service
-    pb = playbook_service.get_playbook(playbook_id)
-    if not pb:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Playbook {playbook_id} not found."
-        )
-    return {"status": "success", "playbook": pb.model_dump()}
-
-
 @router.get("/{issue_key}/guidance", response_model=Dict[str, Any])
 async def get_ticket_resolution_guidance(
     issue_key: str,
@@ -706,6 +704,194 @@ async def get_ticket_manual_guide(
 
     manual_guide = await plain_guidance_service.get_manual_guide(clean_key, ticket_data)
     return manual_guide
+
+
+@router.get("/{issue_key}/apex-context", response_model=Dict[str, Any])
+async def get_ticket_apex_code_context(
+    issue_key: str,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Read-only Salesforce Apex Code Intelligence context for an authorized ticket.
+    Performs static source analysis on authorized repository without executing or modifying code.
+    """
+    clean_key = issue_key.upper().strip()
+    from app.services.code_engineering import apex_code_context_service
+
+    ticket_data = {}
+    async with AsyncSessionLocal() as session:
+        stmt = (
+            select(Ticket)
+            .join(Project, Project.jira_project_key == Ticket.jira_project_key)
+            .where(
+                Ticket.id == clean_key,
+                Project.tenant_id == tenant_id
+            )
+        )
+        res = await session.execute(stmt)
+        ticket_obj = res.scalars().first()
+        if ticket_obj:
+            ticket_data = {
+                "summary": ticket_obj.summary or "",
+                "description": ticket_obj.description or "",
+                "error_message": ticket_obj.issue_type or "",
+                "status": ticket_obj.status
+            }
+        else:
+            stmt_other = select(Ticket).where(Ticket.id == clean_key)
+            if (await session.execute(stmt_other)).scalars().first():
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ticket belongs to a different tenant.")
+
+            issue_data = await jira_service.get_issue(clean_key)
+            if issue_data and issue_data.get("fields"):
+                fields = issue_data["fields"]
+                ticket_data = {
+                    "summary": fields.get("summary", ""),
+                    "description": str(fields.get("description", "")),
+                    "status": fields.get("status", {}).get("name", "")
+                }
+
+    analysis_result = await apex_code_context_service.investigate_ticket(
+        ticket_id=clean_key,
+        ticket_context=ticket_data,
+        tenant_id=tenant_id
+    )
+    return analysis_result.model_dump()
+
+
+@router.get("/{issue_key}/apex-diagnosis", response_model=Dict[str, Any])
+async def get_ticket_apex_diagnosis(
+    issue_key: str,
+    include_runtime: bool = Query(default=True, description="Whether to include live Salesforce runtime debug log intelligence"),
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Read-only Salesforce Apex Diagnosis Engine for an authorized ticket.
+    Correlates Phase 1 code intelligence with symptoms, stack traces, static hazards,
+    and Phase 3 Salesforce runtime debug log intelligence to produce structured
+    root-cause hypotheses, diagnostic checklists, and manual remediation guidance.
+    """
+    clean_key = issue_key.upper().strip()
+    from app.services.code_engineering import apex_diagnosis_engine
+
+    ticket_data = {}
+    async with AsyncSessionLocal() as session:
+        stmt = (
+            select(Ticket)
+            .join(Project, Project.jira_project_key == Ticket.jira_project_key)
+            .where(
+                Ticket.id == clean_key,
+                Project.tenant_id == tenant_id
+            )
+        )
+        res = await session.execute(stmt)
+        ticket_obj = res.scalars().first()
+        if ticket_obj:
+            ticket_data = {
+                "summary": ticket_obj.summary or "",
+                "description": ticket_obj.description or "",
+                "error_message": ticket_obj.issue_type or "",
+                "status": ticket_obj.status
+            }
+        else:
+            stmt_other = select(Ticket).where(Ticket.id == clean_key)
+            if (await session.execute(stmt_other)).scalars().first():
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ticket belongs to a different tenant.")
+
+            issue_data = await jira_service.get_issue(clean_key)
+            if issue_data and issue_data.get("fields"):
+                fields = issue_data["fields"]
+                ticket_data = {
+                    "summary": fields.get("summary", ""),
+                    "description": str(fields.get("description", "")),
+                    "status": fields.get("status", {}).get("name", "")
+                }
+
+    diagnosis_result = await apex_diagnosis_engine.diagnose_ticket(
+        ticket_id=clean_key,
+        ticket_context=ticket_data,
+        tenant_id=tenant_id,
+        include_runtime=include_runtime
+    )
+    return diagnosis_result.model_dump()
+
+
+@router.get("/{issue_key}/salesforce-runtime-analysis", response_model=Dict[str, Any])
+async def get_ticket_salesforce_runtime_analysis(
+    issue_key: str,
+    log_id: Optional[str] = Query(default=None, description="Specific ApexLog ID to retrieve and parse"),
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """
+    Read-only retrieval and deterministic parsing of Salesforce Apex debug logs
+    for an authorized ticket and tenant.
+    Zero mutation: does not create trace flags or execute code.
+    """
+    clean_key = issue_key.upper().strip()
+    project_key = clean_key.split("-")[0] if "-" in clean_key else "GENERAL"
+
+    from app.services.code_engineering import (
+        salesforce_debug_log_service,
+        salesforce_runtime_log_parser
+    )
+
+    # 1. Enforce Tenant Scoping
+    async with AsyncSessionLocal() as session:
+        stmt = (
+            select(Ticket)
+            .join(Project, Project.jira_project_key == Ticket.jira_project_key)
+            .where(
+                Ticket.id == clean_key,
+                Project.tenant_id == tenant_id
+            )
+        )
+        res = await session.execute(stmt)
+        ticket_obj = res.scalars().first()
+        if not ticket_obj:
+            stmt_other = select(Ticket).where(Ticket.id == clean_key)
+            if (await session.execute(stmt_other)).scalars().first():
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ticket belongs to a different tenant.")
+
+    # 2. List or retrieve log
+    if not log_id:
+        logs = await salesforce_debug_log_service.list_debug_logs(
+            tenant_id=tenant_id,
+            jira_project_key=project_key
+        )
+        if not logs:
+            return {
+                "status": "logs_not_found",
+                "ticket_id": clean_key,
+                "project_key": project_key,
+                "message": "No available Salesforce debug logs found for this project."
+            }
+        chosen_log = logs[0]
+        log_id = chosen_log.id
+    else:
+        chosen_log = None
+
+    body = await salesforce_debug_log_service.get_debug_log_body(
+        tenant_id=tenant_id,
+        jira_project_key=project_key,
+        log_id=log_id
+    )
+    if not body:
+        return {
+            "status": "log_content_unavailable",
+            "log_id": log_id,
+            "message": f"Could not retrieve raw body for ApexLog '{log_id}'."
+        }
+
+    analysis = salesforce_runtime_log_parser.parse_log(
+        log_id=log_id,
+        log_content=body,
+        metadata=chosen_log
+    )
+    return analysis.model_dump()
+
 
 
 class ExecutePasswordResetPayload(BaseModel):
