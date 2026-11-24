@@ -1,7 +1,8 @@
 import uuid
+from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Text, Boolean, Integer, BigInteger, DateTime, ForeignKey, Index, JSON, UniqueConstraint
+    Column, String, Text, Boolean, Integer, BigInteger, Float, DateTime, ForeignKey, Index, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from app.db.session import Base
@@ -9,10 +10,27 @@ from app.db.session import Base
 def utc_now():
     return datetime.now(timezone.utc)
 
+class Tenant(Base):
+    __tablename__ = "tenants"
+
+    id = Column(String(64), primary_key=True)                      # e.g. "tenant_default", "tenant_acme"
+    name = Column(String(255), nullable=False)                     # e.g. "Default Organization", "Acme Corp"
+    slug = Column(String(64), unique=True, nullable=False, index=True) # e.g. "default", "acme"
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    # Relationships
+    projects = relationship("Project", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+    github_installations = relationship("GitHubInstallation", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+    github_repositories = relationship("GitHubRepository", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+    project_repository_mappings = relationship("ProjectRepositoryMapping", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+
 class Project(Base):
     __tablename__ = "projects"
 
     id = Column(String(64), primary_key=True)                      # e.g. "proj_KAN", "proj_DEEP"
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
     jira_project_key = Column(String(32), unique=True, nullable=False, index=True) # e.g. "KAN", "DEEP", "NRUC"
     jira_project_id = Column(String(64), nullable=False)            # e.g. "10001"
     name = Column(String(255), nullable=False)                      # e.g. "Salesforce Helpdesk"
@@ -23,9 +41,11 @@ class Project(Base):
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     # Relationships
+    tenant = relationship("Tenant", back_populates="projects", lazy="selectin")
     config = relationship("ProjectConfig", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
     tickets = relationship("Ticket", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
     sync_state = relationship("SyncState", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
+    repository_mappings = relationship("ProjectRepositoryMapping", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
 
 class ProjectConfig(Base):
     __tablename__ = "project_config"
@@ -167,3 +187,225 @@ class WebhookDelivery(Base):
     ticket_id = Column(String(64), nullable=True)
     payload = Column(JSON, nullable=False)
     processed_at = Column(DateTime(timezone=True), default=utc_now, index=True)
+
+class GitHubInstallation(Base):
+    __tablename__ = "github_installations"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"gh_inst_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    installation_id = Column(BigInteger, nullable=False, index=True)
+    account_login = Column(String(255), nullable=False)
+    account_type = Column(String(32), default="Organization", nullable=False)
+    app_slug = Column(String(128), nullable=True)
+    target_type = Column(String(32), default="Organization", nullable=False)
+    permissions = Column(JSON, default=dict)
+    events = Column(JSON, default=list)
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    installed_by = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "installation_id", name="uq_tenant_github_installation"),
+    )
+
+    tenant = relationship("Tenant", back_populates="github_installations", lazy="selectin")
+    repositories = relationship("GitHubRepository", back_populates="installation", cascade="all, delete-orphan", lazy="selectin")
+
+class GitHubRepository(Base):
+    __tablename__ = "github_repositories"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"gh_repo_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    installation_id = Column(String(64), ForeignKey("github_installations.id", ondelete="CASCADE"), nullable=False, index=True)
+    github_repo_id = Column(BigInteger, nullable=False, index=True)
+    owner = Column(String(255), nullable=True, index=True)
+    repo_name = Column(String(255), nullable=False)
+    full_name = Column(String(512), nullable=False)
+    visibility = Column(String(32), default="private", nullable=False)
+    is_private = Column(Boolean, default=True, nullable=False)
+    default_branch = Column(String(64), default="main", nullable=False)
+    primary_language = Column(String(64), nullable=True)
+    last_synced_at = Column(DateTime(timezone=True), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    archived = Column(Boolean, default=False, nullable=False)
+    permissions = Column(JSON, default=dict)
+    topics = Column(JSON, default=list)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "full_name", name="uq_tenant_repo_fullname"),
+    )
+
+    tenant = relationship("Tenant", back_populates="github_repositories", lazy="selectin")
+    installation = relationship("GitHubInstallation", back_populates="repositories", lazy="selectin")
+    project_mappings = relationship("ProjectRepositoryMapping", back_populates="repository", cascade="all, delete-orphan", lazy="selectin")
+
+class ProjectRepositoryMapping(Base):
+    __tablename__ = "project_repository_mappings"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"prm_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    jira_project_key = Column(String(32), ForeignKey("projects.jira_project_key", ondelete="CASCADE"), nullable=False, index=True)
+    repository_id = Column(String(64), ForeignKey("github_repositories.id", ondelete="CASCADE"), nullable=False, index=True)
+    is_primary = Column(Boolean, default=False, nullable=False)
+    priority = Column(Integer, default=1, nullable=False)
+    branch_mapping_rule = Column(String(128), default="feature/{ticket_id}", nullable=False)
+    auto_pr_enabled = Column(Boolean, default=True, nullable=False)
+    allow_multi_project_mapping = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("jira_project_key", "repository_id", name="uq_project_repo_mapping"),
+    )
+
+    tenant = relationship("Tenant", back_populates="project_repository_mappings", lazy="selectin")
+    project = relationship("Project", back_populates="repository_mappings", lazy="selectin")
+    repository = relationship("GitHubRepository", back_populates="project_mappings", lazy="selectin")
+
+
+class CodeExecutionTask(Base):
+    __tablename__ = "code_execution_tasks"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"code_task_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    repository_id = Column(String(64), ForeignKey("github_repositories.id", ondelete="CASCADE"), nullable=False, index=True)
+    approval_id = Column(String(64), nullable=True)
+    plan_hash = Column(String(64), nullable=False, index=True)
+    branch = Column(String(128), nullable=False)
+    status = Column(String(32), default="PENDING_APPROVAL", nullable=False, index=True)
+    modified_files = Column(JSON, default=list)
+    diff_content = Column(Text, nullable=True)
+    test_results = Column(JSON, default=dict)
+    commit_sha = Column(String(64), nullable=True)
+    pr_number = Column(Integer, nullable=True, index=True)
+    pr_url = Column(String(512), nullable=True)
+    pr_status = Column(String(32), nullable=True)
+    ci_status = Column(JSON, default=dict)
+    error_details = Column(Text, nullable=True)
+    audit_events = Column(JSON, default=list)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    tenant = relationship("Tenant", lazy="selectin")
+    repository = relationship("GitHubRepository", lazy="selectin")
+
+    def record_audit_event(self, event_name: str, payload: Optional[Dict[str, Any]] = None):
+        """Appends an event to the audit_events list."""
+        if self.audit_events is None:
+            self.audit_events = []
+        events = list(self.audit_events)
+        events.append({
+            "event": event_name,
+            "timestamp": utc_now().isoformat() if callable(utc_now) else str(utc_now),
+            "payload": payload or {}
+        })
+        self.audit_events = events
+
+
+class EngineeringPlanRecord(Base):
+    """
+    Persisted AI Engineering Plan record (Phase 4B).
+    Tracks versioned, reviewable implementation plans and their approval/validation history.
+    """
+    __tablename__ = "engineering_plans"
+
+    id = Column(String(64), primary_key=True)  # e.g. eng_plan_abc123
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    jira_project_key = Column(String(32), nullable=False, index=True)
+    repository_id = Column(String(64), ForeignKey("github_repositories.id", ondelete="SET NULL"), nullable=True)
+    workspace_id = Column(String(64), nullable=True)
+    version = Column(Integer, default=1, nullable=False)
+    status = Column(String(32), default="DRAFT", nullable=False, index=True)
+    plan_hash = Column(String(64), nullable=False)
+    plan_data = Column(JSON, nullable=False)
+    validation_report = Column(JSON, nullable=True)
+    quality_score = Column(Float, default=0.0)
+    created_by = Column(String(128), default="system")
+    reviewer_id = Column(String(128), nullable=True)
+    reviewer_email = Column(String(255), nullable=True)
+    review_decision = Column(String(32), nullable=True)
+    review_comments = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    audit_events = Column(JSON, default=list)
+
+    __table_args__ = (
+        UniqueConstraint("ticket_id", "version", name="uq_ticket_plan_version"),
+        Index("ix_engineering_plans_ticket_status", "ticket_id", "status"),
+    )
+
+    tenant = relationship("Tenant", lazy="selectin")
+    repository = relationship("GitHubRepository", lazy="selectin")
+
+    def record_audit_event(self, event_name: str, actor: str = "system", payload: Optional[Dict[str, Any]] = None):
+        """Records an immutable audit event for plan lifecycle tracking."""
+        if self.audit_events is None:
+            self.audit_events = []
+        events = list(self.audit_events)
+        events.append({
+            "event": event_name,
+            "actor": actor,
+            "timestamp": utc_now().isoformat() if callable(utc_now) else str(utc_now),
+            "payload": payload or {}
+        })
+        self.audit_events = events
+
+
+class ImplementationSessionRecord(Base):
+    """
+    Persisted Controlled Code Implementation Session record (Phase 4C).
+    Tracks the execution of approved engineering plans inside isolated workspaces.
+    """
+    __tablename__ = "implementation_sessions"
+
+    id = Column(String(64), primary_key=True)  # e.g. impl_sess_abc123
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    plan_id = Column(String(64), ForeignKey("engineering_plans.id", ondelete="SET NULL"), nullable=True, index=True)
+    plan_version = Column(Integer, nullable=False, default=1)
+    plan_hash = Column(String(64), nullable=False)
+    status = Column(String(32), default="REQUESTED", nullable=False, index=True)
+    workspace_id = Column(String(64), nullable=True)
+    authorized_by = Column(String(128), nullable=True)
+    authorized_at = Column(DateTime(timezone=True), nullable=True)
+    authorization_data = Column(JSON, nullable=True)
+    manifest = Column(JSON, default=list)
+    diff_content = Column(Text, default="")
+    step_results = Column(JSON, default=list)
+    validation_results = Column(JSON, default=list)
+    metrics = Column(JSON, default=dict)
+    failure_reason = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    audit_events = Column(JSON, default=list)
+
+    __table_args__ = (
+        Index("ix_impl_sessions_ticket_status", "ticket_id", "status"),
+        Index("ix_impl_sessions_tenant_ticket", "tenant_id", "ticket_id"),
+    )
+
+    tenant = relationship("Tenant", lazy="selectin")
+    plan = relationship("EngineeringPlanRecord", lazy="selectin")
+
+    def record_audit_event(self, event_name: str, actor: str = "system", payload: Optional[Dict[str, Any]] = None):
+        """Records an immutable audit event for implementation lifecycle tracking."""
+        if self.audit_events is None:
+            self.audit_events = []
+        events = list(self.audit_events)
+        events.append({
+            "event": event_name,
+            "actor": actor,
+            "timestamp": utc_now().isoformat() if callable(utc_now) else str(utc_now),
+            "payload": payload or {}
+        })
+        self.audit_events = events
+
+
+

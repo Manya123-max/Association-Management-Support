@@ -489,3 +489,64 @@ export function formatBlockerBanner(rawErrorOrReason, ticket, planData) {
     rawMessage: rawStr || null
   };
 }
+
+/**
+ * Safely extracts a readable string from any error object, string, or API response.
+ * Prevents "[object Object]" from ever rendering in the UI.
+ */
+export function formatErrorMessage(err, fallback = "Operation execution encountered a blocker.") {
+  if (!err) return fallback;
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (trimmed === '[object Object]' || trimmed === '{}') {
+      return fallback;
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        return formatErrorMessage(parsed, fallback);
+      }
+    } catch (_) {}
+    return trimmed;
+  }
+  if (typeof err === 'object') {
+    if (typeof err.message === 'string') {
+      const trimmedMsg = err.message.trim();
+      if (trimmedMsg && trimmedMsg !== '[object Object]' && trimmedMsg !== '{}') {
+        try {
+          const parsed = JSON.parse(trimmedMsg);
+          if (parsed && typeof parsed === 'object') {
+            return formatErrorMessage(parsed, fallback);
+          }
+        } catch (_) {}
+        return trimmedMsg;
+      }
+    }
+    if (err.response && err.response.data) {
+      return formatErrorMessage(err.response.data, fallback);
+    }
+    if (err.detail) {
+      if (typeof err.detail === 'string') return err.detail.trim();
+      if (Array.isArray(err.detail)) {
+        return err.detail.map(d => d.msg || d.message || (typeof d === 'string' ? d : JSON.stringify(d))).join('; ');
+      }
+      if (typeof err.detail === 'object') return formatErrorMessage(err.detail, fallback);
+    }
+    if (err.error) {
+      if (typeof err.error === 'string') return err.error.trim();
+      if (typeof err.error === 'object') return formatErrorMessage(err.error, fallback);
+    }
+    if (typeof err.reason === 'string') return err.reason.trim();
+    if (typeof err.msg === 'string') return err.msg.trim();
+    try {
+      const str = JSON.stringify(err);
+      if (str === '{}' || str.includes('[object Object]')) return fallback;
+      return str;
+    } catch (_) {
+      return fallback;
+    }
+  }
+  const strVal = String(err);
+  return (strVal === '[object Object]' || strVal === '{}') ? fallback : strVal;
+}
+

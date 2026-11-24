@@ -75,4 +75,7 @@ class ResolutionGuidanceResponse(BaseModel):
     timing_estimation: TimingEstimation = Field(default_factory=TimingEstimation)
     similar_tickets: List[SimilarTicketReference] = Field(default_factory=list)
     confidence_score: float = 0.85
+    apex_code_context: Optional[Dict[str, Any]] = None
+    apex_diagnosis: Optional[Dict[str, Any]] = None
+
 

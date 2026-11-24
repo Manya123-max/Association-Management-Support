@@ -13,6 +13,7 @@ from app.services.access_executor_service import access_executor_service
 from app.services.access_verifier_service import access_verifier_service
 from app.services.access_comment_service import access_comment_service
 from app.services.policy import set_execution_context
+from app.services.kb.federated_mcp_service import ephemeral_cache
 
 logger = logging.getLogger("coordinator_agent")
 logger.setLevel(logging.INFO)
@@ -290,59 +291,66 @@ class CoordinatorAgent:
 
         # 1. Fetch raw issue from Jira Service
         ticket = await jira_service.get_issue(issue_key)
+        session_id = f"sess_{issue_key}"
         
-        # Check if Access Control / User Management ticket first
         try:
-            req = access_extractor_service.extract(ticket)
-            if req and req.family and req.family != "other":
-                logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
-                if req.missing_fields:
-                    missing_str = ", ".join(req.missing_fields)
-                    err_msg = f"⚠️ **[NexusOps] Access Ticket Incomplete**\n\nMissing required fields: `{missing_str}`. Please update ticket with details."
-                    await jira_service.add_comment(issue_key, err_msg)
-                    try:
-                        await jira_service.transition_issue(issue_key, "Needs Info")
-                    except Exception:
-                        pass
-                    return {
-                        "status": "needs_info",
-                        "issue_key": issue_key,
-                        "family": req.family,
-                        "missing_fields": req.missing_fields,
-                        "message": f"Access ticket incomplete: missing {missing_str}"
-                    }
-                return await self.coordinate_access_ticket(issue_key)
-        except Exception as e:
-            logger.warning(f"[Coordinator] Access extraction check failed for {issue_key}: {e}")
+            # Check if Access Control / User Management ticket first
+            try:
+                req = access_extractor_service.extract(ticket)
+                if req and req.family and req.family != "other":
+                    logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
+                    if req.missing_fields:
+                        missing_str = ", ".join(req.missing_fields)
+                        err_msg = f"⚠️ **[NexusOps] Access Ticket Incomplete**\n\nMissing required fields: `{missing_str}`. Please update ticket with details."
+                        await jira_service.add_comment(issue_key, err_msg)
+                        try:
+                            await jira_service.transition_issue(issue_key, "Needs Info")
+                        except Exception:
+                            pass
+                        return {
+                            "status": "needs_info",
+                            "issue_key": issue_key,
+                            "family": req.family,
+                            "missing_fields": req.missing_fields,
+                            "message": f"Access ticket incomplete: missing {missing_str}"
+                        }
+                    return await self.coordinate_access_ticket(issue_key)
+            except Exception as e:
+                logger.warning(f"[Coordinator] Access extraction check failed for {issue_key}: {e}")
 
-        # 2. Resolve Project Context & Security Policies
-        project_id = project_context_service.resolve_project_id(issue_key)
-        project_config = project_context_service.get_project_config(project_id)
-        
-        # 3. Perform 3-Basis Classification
-        classification: TicketClassificationResult = await ticket_classifier.classify(ticket, project_id_hint=project_id)
-        
-        logger.info(
-            f"[Coordinator] Ticket {issue_key} classified as Tier: {classification.tier} | "
-            f"Mode: {classification.execution_mode} | Project: {project_id}"
-        )
+            # 2. Resolve Project Context & Security Policies
+            project_id = project_context_service.resolve_project_id(issue_key)
+            project_config = project_context_service.get_project_config(project_id)
+            
+            # 3. Perform 3-Basis Classification with Cluster & Twin Routing
+            classification: TicketClassificationResult = await ticket_classifier.classify(ticket, project_id_hint=project_id)
+            
+            logger.info(
+                f"[Coordinator] Ticket {issue_key} classified as Tier: {classification.tier} | "
+                f"Cluster {classification.cluster_id}: {classification.cluster_name} | "
+                f"Specialist Agent: {classification.specialist_agent} | "
+                f"Twin Ticket: {classification.twin_ticket_id or 'None'} | Project: {project_id}"
+            )
 
-        # -------------------------------------------------------------
-        # TIER 1 (L1): 100% Autonomous Execution (Zero Human Touch)
-        # -------------------------------------------------------------
-        if classification.tier == "L1":
-            return await self._handle_l1_autonomous(issue_key, ticket, classification, project_id)
+            # -------------------------------------------------------------
+            # TIER 1 (L1): 100% Autonomous Execution (Zero Human Touch)
+            # -------------------------------------------------------------
+            if classification.tier == "L1":
+                return await self._handle_l1_autonomous(issue_key, ticket, classification, project_id)
 
-        # -------------------------------------------------------------
-        # TIER 2 (L2): Warning & Permission Pop-Up Gate
-        # -------------------------------------------------------------
-        if classification.tier == "L2":
-            return await self._handle_l2_warning_popup(issue_key, ticket, classification, project_id)
+            # -------------------------------------------------------------
+            # TIER 2 (L2): Warning & Permission Pop-Up Gate
+            # -------------------------------------------------------------
+            if classification.tier == "L2":
+                return await self._handle_l2_warning_popup(issue_key, ticket, classification, project_id)
 
-        # -------------------------------------------------------------
-        # TIER 3 (L3): Human Escalation + AI Co-Pilot Assistance
-        # -------------------------------------------------------------
-        return await self._handle_l3_human_escalate(issue_key, ticket, classification, project_id)
+            # -------------------------------------------------------------
+            # TIER 3 (L3): Human Escalation + AI Co-Pilot Assistance
+            # -------------------------------------------------------------
+            return await self._handle_l3_human_escalate(issue_key, ticket, classification, project_id)
+        finally:
+            # Enforce Zero-Copy Guarantee: Purge all in-situ ephemeral documents from RAM for this session
+            ephemeral_cache.clear_session(session_id)
 
     async def _handle_l1_autonomous(
         self, issue_key: str, ticket: Dict[str, Any], classification: TicketClassificationResult, project_id: str
@@ -440,6 +448,10 @@ class CoordinatorAgent:
                 "tier": "L1",
                 "execution_mode": "AUTONOMOUS_L1",
                 "project_id": project_id,
+                "cluster_id": classification.cluster_id,
+                "cluster_name": classification.cluster_name,
+                "specialist_agent": classification.specialist_agent,
+                "twin_ticket_id": classification.twin_ticket_id,
                 "verified": True,
                 "execution_results": exec_res,
                 "classification": classification.model_dump() if hasattr(classification, "model_dump") else classification.dict()
@@ -583,30 +595,122 @@ class CoordinatorAgent:
             "plan_hash": plan_hash,
             "requires_approval": True,
             "project_id": project_id,
+            "cluster_id": classification.cluster_id,
+            "cluster_name": classification.cluster_name,
+            "specialist_agent": classification.specialist_agent,
+            "twin_ticket_id": classification.twin_ticket_id,
             "security_warning": classification.security_eval.security_warning_notes,
             "operations": proposed_steps_dict,
-            "proposed_plan": proposed_steps_dict
+            "proposed_plan": proposed_steps_dict,
+            "classification": classification_dict
         }
 
     async def _handle_l3_human_escalate(
         self, issue_key: str, ticket: Dict[str, Any], classification: TicketClassificationResult, project_id: str
     ) -> Dict[str, Any]:
-        """Escalates critical Tier 3 ticket to Human Engineer with AI Co-Pilot Summary."""
+        """Escalates critical Tier 3 ticket to Human Engineer with AI Co-Pilot Summary or CodeEngineeringAgent Plan."""
         logger.info(f"[Coordinator] Tier 3 (L3) Critical Escalation for {issue_key}.")
         
-        set_execution_context(actor="coordinator", env="sandbox")
-        await jira_service.update_status(issue_key, "Escalated")
-        await jira_service.add_comment(
-            issue_key,
-            f"🚨 **TIER 3 (L3) CRITICAL ESCALATION TO HUMAN ENGINEER**\n\n"
-            f"• **Project Context:** `{project_id}`\n"
-            f"• **Reason:** {classification.complexity_reason}\n"
-            f"• **Security Warning:** {classification.security_eval.security_warning_notes or 'Critical Security Policy Boundary'}\n\n"
-            f"🤖 *AI Co-Pilot Diagnostic Package attached for human engineering triage.*"
-        )
-
         raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = raw_fields.get("summary") or ticket.get("summary") or f"Incident {issue_key}"
+
+        code_eng_result = None
+        if classification.specialist_agent == "CodeEngineeringAgent":
+            try:
+                from app.services.agents.code_engineering_agent import code_engineering_agent
+                from app.services.tenant_repository_service import DEFAULT_TENANT_ID
+
+                desc_raw = raw_fields.get("description", "") or ticket.get("description", "")
+                desc_text = jira_service.parse_adf_text(desc_raw) if isinstance(desc_raw, (dict, list)) else str(desc_raw or "")
+
+                ticket_context = {
+                    "ticket_id": issue_key,
+                    "key": issue_key,
+                    "summary": summary,
+                    "description": desc_text,
+                    "project_key": project_id,
+                    "project_id": project_id,
+                    "task_subtype": classification.subtype,
+                    "cluster_id": classification.cluster_id,
+                    "fields": raw_fields
+                }
+                analysis = await code_engineering_agent.analyze_ticket(
+                    ticket_context=ticket_context,
+                    tenant_id=DEFAULT_TENANT_ID
+                )
+                code_eng_result = analysis.model_dump() if hasattr(analysis, "model_dump") else analysis.dict()
+
+                # Phase 4B: If AI Engineering Planner is enabled, generate comprehensive engineering plan
+                if getattr(settings, "ai_engineering_planner_enabled", False):
+                    try:
+                        from app.services.code_engineering.engineering_planner_service import engineering_planner_service
+                        eng_plan = await engineering_planner_service.generate_plan(
+                            ticket_id=issue_key,
+                            tenant_id=DEFAULT_TENANT_ID,
+                            ticket_context=ticket_context
+                        )
+                        code_eng_result["engineering_plan_id"] = eng_plan.metadata.plan_id
+                        code_eng_result["engineering_plan_version"] = eng_plan.metadata.plan_version
+                    except Exception as ep_err:
+                        logger.warning(f"[Coordinator] Engineering planner auto-generation note: {ep_err}")
+
+                # Stage implementation plan awaiting human review
+                plan_id = f"code_plan_{issue_key}"
+                staged_plan = {
+                    "ticket_id": issue_key,
+                    "plan_id": plan_id,
+                    "project_id": project_id,
+                    "cluster_id": 6,
+                    "specialist_agent": "CodeEngineeringAgent",
+                    "task_subtype": classification.subtype,
+                    "status": "PENDING_APPROVAL",
+                    "requires_approval": True,
+                    "requires_human_approval": True,
+                    "code_engineering_result": code_eng_result,
+                    "proposed_changes": code_eng_result.get("proposed_changes", []),
+                    "risks": code_eng_result.get("risks", []),
+                    "test_recommendations": code_eng_result.get("test_recommendations", [])
+                }
+                from app.services.approval_store import approval_store
+                approval_store.stage_pending_plan(issue_key, staged_plan)
+                await agent_run_store.save_pending_plan(issue_key, staged_plan)
+            except Exception as ce_err:
+                logger.warning(f"[Coordinator] CodeEngineeringAgent analysis note for {issue_key}: {ce_err}")
+
+        set_execution_context(actor="coordinator", env="sandbox")
+        await jira_service.update_status(issue_key, "Escalated")
+
+        if code_eng_result:
+            repo_name = code_eng_result.get("repository_name")
+            branch = code_eng_result.get("branch")
+            root_cause = code_eng_result.get("root_cause")
+            proposed_changes = code_eng_result.get("proposed_changes", [])
+            test_recs = code_eng_result.get("test_recommendations", [])
+            
+            changes_summary = "\n".join([f"- `{c.get('file_path')}` ({c.get('action')}): {c.get('description')}" for c in proposed_changes])
+            tests_summary = "\n".join([f"- {t}" for t in test_recs])
+
+            jira_comment = (
+                f"🛠️ **[CODE ENGINEERING AGENT — READ-ONLY ANALYSIS & IMPLEMENTATION PLAN]**\n\n"
+                f"• **Project Context:** `{project_id}`\n"
+                f"• **Repository:** `{repo_name}` (Branch: `{branch}`)\n"
+                f"• **Task Subtype:** `{classification.subtype}`\n"
+                f"• **Confidence:** `{code_eng_result.get('confidence', 0.9) * 100:.0f}%`\n\n"
+                f"### Root Cause / Architectural Analysis\n{root_cause}\n\n"
+                f"### Proposed Code Changes (Read-Only Preview)\n{changes_summary}\n\n"
+                f"### Recommended Test Plan\n{tests_summary}\n\n"
+                f"⚠️ *Phase 4 Read-Only Guardrail: No code mutations or pull requests have been created. Staged for human engineer approval.*"
+            )
+        else:
+            jira_comment = (
+                f"🚨 **[TIER 3 (L3) CRITICAL ESCALATION TO HUMAN ENGINEER]**\n\n"
+                f"• **Project Context:** `{project_id}`\n"
+                f"• **Reason:** {classification.complexity_reason}\n"
+                f"• **Security Warning:** {classification.security_eval.security_warning_notes or 'Critical Security Policy Boundary'}\n\n"
+                f"🤖 *AI Co-Pilot Diagnostic Package attached for human engineering triage.*"
+            )
+
+        await jira_service.add_comment(issue_key, jira_comment)
 
         notification_service.add_notification(
             ticket_id=issue_key,
@@ -620,13 +724,24 @@ class CoordinatorAgent:
             summary=summary
         )
 
-        return {
+        res_dict = {
             "status": "escalated",
             "tier": "L3",
             "execution_mode": "HUMAN_ESCALATE_L3",
             "project_id": project_id,
-            "reason": classification.complexity_reason
+            "cluster_id": classification.cluster_id,
+            "cluster_name": classification.cluster_name,
+            "specialist_agent": classification.specialist_agent,
+            "subtype": classification.subtype,
+            "twin_ticket_id": classification.twin_ticket_id,
+            "reason": classification.complexity_reason,
+            "classification": classification.model_dump() if hasattr(classification, "model_dump") else classification.dict()
         }
+        if code_eng_result:
+            res_dict["code_engineering_result"] = code_eng_result
+            res_dict["requires_human_approval"] = True
+
+        return res_dict
 
     async def verify_salesforce_execution(self, exec_res: Dict[str, Any]) -> Dict[str, Any]:
         """Performs explicit post-write readback verification against Salesforce CRM API."""

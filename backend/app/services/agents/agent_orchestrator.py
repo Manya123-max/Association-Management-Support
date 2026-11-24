@@ -147,12 +147,38 @@ class AgentOrchestrator:
         """
         issue_key = (plan.get("issue_key") or plan.get("ticket_key") or "").upper()
         from app.services.policy import get_execution_context, set_execution_context
+        from app.services.approval_store import approval_store
+
         ctx = get_execution_context() or {}
         approver = ctx.get("approver") or plan.get("approver_email") or plan.get("reviewer_email")
         if approver == "L2_Engineer":
             approver = ctx.get("approver")
         env = plan.get("env", "sandbox")
         set_execution_context(actor="coordinator", env=env, approver=approver)
+
+        # Re-check approval validity at execution time
+        clean_key = issue_key.upper().strip()
+        staged_plan = approval_store.get_pending_plan(clean_key, include_resolved=True)
+        if plan.get("requires_approval") or (staged_plan and staged_plan.get("requires_approval")):
+            if not staged_plan:
+                logger.error(f"[Orchestrator] Execution rejected: No staged approval record found for {clean_key}.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Ticket {clean_key} has no staged approval plan."}
+
+            staged_status = str(staged_plan.get("status", "")).upper()
+            if staged_status not in ["APPROVED_EXECUTING", "APPROVED"]:
+                logger.error(f"[Orchestrator] Execution rejected: Plan for {clean_key} is in unapproved state '{staged_status}'.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Plan for {clean_key} is not approved (Current state: {staged_status})."}
+
+            # Anti-tamper verification of execution plan against staged SHA-256 hash
+            staged_hash = staged_plan.get("plan_hash")
+            exec_plan_hash = plan.get("plan_hash") or approval_store.compute_plan_hash(clean_key, plan)
+            if staged_hash and exec_plan_hash != staged_hash:
+                logger.error(f"[Orchestrator] Execution rejected: Plan hash mismatch at execution time for {clean_key}.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Plan hash mismatch - execution plan does not match approved plan hash for {clean_key}."}
+
+            if not approver or approver in ["L2_Engineer", "AI_Agent"]:
+                logger.error(f"[Orchestrator] Execution rejected: Valid human approver identity required for {clean_key}.")
+                return {"success": False, "verified": False, "error": f"Execution rejected: Missing verified approver identity for {clean_key}."}
 
         ops = plan.get("operations") or []
         is_access_plan = bool(
@@ -541,107 +567,115 @@ class AgentOrchestrator:
         return [
             {
                 "id": "agent-00",
-                "name": "Coordinator & Classification Agent",
-                "role": "Master Ticket Router & Policy Gatekeeper",
+                "name": "Master Coordinator Agent",
+                "role": "Master Multi-Tier Router & Policy Gatekeeper",
+                "cluster": "Multi-Tenant Orchestration",
                 "status": "Active",
                 "activeTicket": active_t,
                 "uptime": "100%",
-                "totalTokens": "2.15M",
+                "totalTokens": "2.45M",
                 "avgLatency": "210ms",
                 "successRate": f"{success_pct}%",
                 "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Primary dispatcher evaluating ticket intent, complexity tiers (L1/L2/L3), policy security rules, and human approval gating."
+                "description": "Master dispatcher evaluating ticket intent, complexity tiers (L1/L2/L3), dynamic security policies, and human approval gating."
             },
             {
                 "id": "agent-01",
-                "name": "Nexus AI Engine v3.4",
-                "role": "Primary Autonomous Remediation & Reasoning",
+                "name": "IdentityAccessAgent",
+                "role": "Cluster 1: Identity, Access & User Lifecycle",
+                "cluster": "Cluster 1: Identity & Access",
                 "status": "Active",
-                "activeTicket": "KAN-4",
-                "uptime": "99.98%",
-                "totalTokens": "1.42M",
-                "avgLatency": "480ms",
-                "successRate": "97.8%",
+                "activeTicket": "KAN-5",
+                "uptime": "100%",
+                "totalTokens": "820K",
+                "avgLatency": "290ms",
+                "successRate": "99.8%",
                 "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Multi-step reasoning engine for automated diagnosis and patch orchestration."
+                "description": "User onboarding, offboarding, profile assignments, and permission set entitlement changes with readback verification."
             },
             {
                 "id": "agent-02",
-                "name": "SFDC Data Sync Agent",
-                "role": "Salesforce & Jira Cross-Platform Synchronization",
+                "name": "SchemaAdminAgent",
+                "role": "Cluster 2: Schema, Customization & CRM Configuration",
+                "cluster": "Cluster 2: Schema & Admin",
                 "status": "Active",
-                "activeTicket": "KAN-4",
-                "uptime": "100%",
-                "totalTokens": "0 (Deterministic)",
-                "avgLatency": "180ms",
-                "successRate": "99.4%",
-                "model": "Rule-Based Worker (No LLM)",
-                "description": "Bidirectional sync worker ensuring Salesforce Case metadata and Jira ticket states remain strictly aligned using deterministic REST calls."
+                "activeTicket": "KAN-10",
+                "uptime": "99.92%",
+                "totalTokens": "1.10M",
+                "avgLatency": "380ms",
+                "successRate": "98.9%",
+                "model": "Claude 4.5 Sonnet (Anthropic SDK)",
+                "description": "Executes custom object creation, custom field provisioning (__c naming convention), layout edits, and Tooling API DDL."
             },
             {
                 "id": "agent-03",
-                "name": "Log Sanitizer & Auto-Fixer",
-                "role": "Log Ingestion & Privacy Masking",
-                "status": "Active",
-                "activeTicket": "KAN-4",
-                "uptime": "99.95%",
-                "totalTokens": "0 (Deterministic)",
-                "avgLatency": "95ms",
-                "successRate": "99.9%",
-                "model": "Rule-Based Worker (No LLM)",
-                "description": "Real-time log scrubber masking PII, passwords, and sensitive tokens using regex rules prior to passing context into AI prompts."
-            },
-            {
-                "id": "agent-04",
-                "name": "CertManager & Infrastructure Agent",
-                "role": "Security & Certificate Automated Lifecycle",
-                "status": "Active",
-                "activeTicket": "KAN-4",
-                "uptime": "100%",
-                "totalTokens": "0 (Deterministic)",
-                "avgLatency": "320ms",
-                "successRate": "100%",
-                "model": "Rule-Based Worker (No LLM)",
-                "description": "Automates SSL/TLS certificate renewals, DNS ACME challenges, and Kubernetes secret rotations using cryptographic APIs."
-            },
-            {
-                "id": "agent-05",
-                "name": "Salesforce Data Loader Agent",
-                "role": "Spreadsheet-to-CRM Bulk Ingestion Engine",
+                "name": "DataLoaderAgent",
+                "role": "Cluster 3: Bulk Data Ingestion, Reconciliation & ETL",
+                "cluster": "Cluster 3: Bulk Data Ops",
                 "status": "Active",
                 "activeTicket": "KAN-9",
                 "uptime": "99.99%",
-                "totalTokens": "450K",
+                "totalTokens": "650K",
                 "avgLatency": "390ms",
-                "successRate": "99.2%",
+                "successRate": "99.4%",
                 "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Ingests .csv/.xlsx attachments from Jira tickets, dynamically maps headers using Claude AI, and executes bulk inserts/upserts into Salesforce objects."
+                "description": "Parses .csv/.xlsx attachments preserving column semantics, resolves relational parents, and stages bulk upsert DAGs."
+            },
+            {
+                "id": "agent-04",
+                "name": "InfraCertAgent",
+                "role": "Cluster 4: Environment, Release, SSO & Certificate Operations",
+                "cluster": "Cluster 4: DevOps & Certs",
+                "status": "Active",
+                "activeTicket": "CRMF-15355",
+                "uptime": "100%",
+                "totalTokens": "0 (Deterministic)",
+                "avgLatency": "180ms",
+                "successRate": "100%",
+                "model": "Rule-Based Worker (No LLM)",
+                "description": "Automates SSL/TLS certificate renewals, CA-signed SSO cert rotation, sandbox refresh verification, and release branching."
+            },
+            {
+                "id": "agent-05",
+                "name": "SfdcSyncAgent",
+                "role": "Cluster 5: Enterprise Integration, Middleware & Real-Time Sync",
+                "cluster": "Cluster 5: Integration & Sync",
+                "status": "Active",
+                "activeTicket": "CRMF-14241",
+                "uptime": "100%",
+                "totalTokens": "0 (Deterministic)",
+                "avgLatency": "150ms",
+                "successRate": "99.6%",
+                "model": "Rule-Based Worker (No LLM)",
+                "description": "Bidirectional sync worker ensuring Salesforce Case metadata and Jira ticket states remain strictly aligned using deterministic REST."
             },
             {
                 "id": "agent-06",
-                "name": "Identity & Access Governance Agent",
-                "role": "User Provisioning & Entitlement Manager",
+                "name": "AppFeatureAgent",
+                "role": "Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix",
+                "cluster": "Cluster 6: Production Break-Fix",
                 "status": "Active",
-                "activeTicket": "NRUC-1",
-                "uptime": "100%",
-                "totalTokens": "620K",
-                "avgLatency": "290ms",
-                "successRate": "99.6%",
+                "activeTicket": "CBBAU-1046",
+                "uptime": "99.95%",
+                "totalTokens": "1.45M",
+                "avgLatency": "450ms",
+                "successRate": "97.5%",
                 "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Handles user creation, profile assignments, and permission set entitlement changes with readback verification."
+                "description": "Deep diagnostic analysis of production exceptions, payment template defects, transaction rollback, and RCA generation."
             },
             {
                 "id": "agent-07",
-                "name": "App Feature & Schema DDL Agent",
-                "role": "Custom Object & Field Schema Mutation Engine",
+                "name": "ReportingAgent",
+                "role": "Cluster 7: Reporting, Dashboards & BI Analytics",
+                "cluster": "Cluster 7: Reporting & Analytics",
                 "status": "Active",
-                "activeTicket": "KAN-10",
-                "uptime": "99.90%",
-                "totalTokens": "980K",
-                "avgLatency": "410ms",
-                "successRate": "98.9%",
+                "activeTicket": "CBBAU-984",
+                "uptime": "100%",
+                "totalTokens": "320K",
+                "avgLatency": "220ms",
+                "successRate": "99.9%",
                 "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Executes custom object creation, custom field provisioning, and relational lookup schema modifications."
+                "description": "Modifies report filter criteria, inspects dashboard component wiring, manages folder permissions, and executes analytical queries."
             }
         ]
 

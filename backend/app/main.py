@@ -7,12 +7,13 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
-from fastapi import FastAPI, Response, Request, status
+from fastapi import FastAPI, Response, Request, status, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation
 from app.services.autonomous_scheduler import autonomous_scheduler
+from app.services.job_queue_service import job_queue_service
 
 logging.basicConfig(
     level=logging.INFO,
@@ -30,17 +31,50 @@ async def lifespan(app: FastAPI):
         logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
 
-    # Auto-initialize database tables if not existing
+    # Auto-initialize database tables and column additions if not existing
     try:
-        async with async_engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("[Database] Auto-verified PostgreSQL schema tables.")
-    except Exception as e:
-        logger.warning(f"[Database] Notice: Table auto-creation check skipped: {e}")
+        import sys
+        if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+            async with async_engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                from sqlalchemy import text
+                alter_statements = [
+                    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64) NOT NULL DEFAULT 'tenant_default';",
+                    "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 1;",
+                    "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS allow_multi_project_mapping BOOLEAN NOT NULL DEFAULT FALSE;",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS owner VARCHAR(255);",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS visibility VARCHAR(32) NOT NULL DEFAULT 'private';",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS primary_language VARCHAR(64);",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMP WITH TIME ZONE;",
+                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS commit_sha VARCHAR(64);",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_number INTEGER;",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_url VARCHAR(512);",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_status VARCHAR(32);",
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS ci_status JSON DEFAULT '{}'::json;"
+                ]
+                for stmt in alter_statements:
+                    try:
+                        await conn.execute(text(stmt))
+                    except Exception as ex:
+                        logger.debug(f"[Database] Schema auto-patch notice: {ex}")
+            logger.info("[Database] Auto-verified PostgreSQL schema tables and columns.")
 
-    autonomous_scheduler.start()
+            # Ensure canonical default tenant exists
+            from app.db.session import AsyncSessionLocal
+            from app.services.tenant_repository_service import tenant_repository_service
+            async with AsyncSessionLocal() as session:
+                await tenant_repository_service.ensure_default_tenant(session)
+    except Exception as e:
+        logger.warning(f"[Database] Notice: Table auto-creation or default tenant seed check skipped: {e}")
+
+    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+        job_queue_service.start_worker()
+        autonomous_scheduler.start()
     yield
-    autonomous_scheduler.stop()
+    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+        autonomous_scheduler.stop()
+        job_queue_service.stop_worker()
 
 app = FastAPI(
     title="NexusOps Managed Services Platform",
@@ -62,9 +96,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Generic Exception Handler (Does NOT echo raw exception text)
+# Generic Exception Handler (Preserves standard HTTPExceptions while masking raw unhandled errors)
 @app.exception_handler(Exception)
 async def generic_exception_handler(request: Request, exc: Exception):
+    if isinstance(exc, HTTPException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail},
+            headers=getattr(exc, "headers", None)
+        )
     logger.error(f"Unhandled server error on {request.url.path}: {exc}")
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -81,6 +121,11 @@ app.include_router(notifications.router, prefix="/api/v1")
 app.include_router(mcp.router, prefix="/api/v1")
 app.include_router(events.router, prefix="/api/v1")
 app.include_router(analytics.router, prefix="/api/v1")
+app.include_router(tenant_repositories.router, prefix="/api/v1")
+app.include_router(github_integration.router, prefix="/api/v1")
+app.include_router(code_execution.router, prefix="/api/v1")
+app.include_router(engineering_plans.router, prefix="/api/v1")
+app.include_router(code_implementation.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():

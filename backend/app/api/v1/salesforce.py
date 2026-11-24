@@ -1,8 +1,9 @@
 from fastapi import APIRouter, HTTPException, Query, Body, Depends
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from app.core.auth import get_current_user, require_role
+from app.core.auth import get_current_user, require_role, get_current_tenant_id
 from app.services.salesforce_service import salesforce_service
+from app.services.policy import set_execution_context, PolicyViolationError, PolicyApprovalRequiredError
 
 router = APIRouter(prefix="/salesforce", tags=["Salesforce Integration"], dependencies=[Depends(get_current_user)])
 
@@ -26,6 +27,26 @@ async def test_salesforce_connection(current_user: Dict[str, Any] = Depends(requ
         "health": health
     }
 
+@router.get("/debug-logs")
+async def list_salesforce_debug_logs(
+    project_key: str = Query(default="KAN", description="Associated Jira Project Key"),
+    operation: Optional[str] = Query(default=None, description="Optional filter by Apex class or trigger name"),
+    user_name: Optional[str] = Query(default=None, description="Optional filter by executing user name"),
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"]))
+):
+    """
+    Read-only listing of available Salesforce Apex debug logs for an authorized tenant/project.
+    """
+    from app.services.code_engineering import salesforce_debug_log_service
+    logs = await salesforce_debug_log_service.list_debug_logs(
+        tenant_id=tenant_id,
+        jira_project_key=project_key,
+        operation_keyword=operation,
+        user_name=user_name
+    )
+    return [log.model_dump() for log in logs]
+
 class HealthcareDemoVisitRequest(BaseModel):
     doctor_name: str = Field(..., description="Doctor / HCP Name e.g. Dr. Priya Raman")
     location: str = Field(..., description="Practice Location / Clinic")
@@ -45,9 +66,18 @@ async def create_salesforce_record(
 ):
     """
     Create a record directly in any targeted Salesforce standard or custom object.
+    Enforces mandatory policy engine check under caller execution context.
     """
-    result = salesforce_service.create_generic_record(request.object_name, request.record_data)
-    return result
+    actor = current_user.get("role") or "operator"
+    caller_email = current_user.get("email") or "operator@company.com"
+    set_execution_context(actor=actor, env="sandbox", approver=caller_email)
+    try:
+        result = salesforce_service.create_generic_record(request.object_name, request.record_data)
+        return result
+    except PolicyViolationError as pve:
+        raise HTTPException(status_code=403, detail=f"Policy Blocked: {pve.reason}")
+    except PolicyApprovalRequiredError as pare:
+        raise HTTPException(status_code=403, detail=f"Approval Required (Tier {pare.tier}): {pare.reason}")
 
 @router.post("/create-visit")
 async def create_healthcare_demo_visit(
@@ -56,13 +86,22 @@ async def create_healthcare_demo_visit(
 ):
     """
     Create a Healthcare Product Demo Visit record directly in targeted Salesforce objects.
+    Enforces mandatory policy engine check under caller execution context.
     """
-    result = salesforce_service.create_drug_demo_visit_record(
-        doctor_name=request.doctor_name,
-        location=request.location,
-        drug_product=request.drug_product,
-        number_of_visits=request.number_of_visits,
-        visit_date=request.visit_date,
-        notes=request.notes
-    )
-    return result
+    actor = current_user.get("role") or "operator"
+    caller_email = current_user.get("email") or "operator@company.com"
+    set_execution_context(actor=actor, env="sandbox", approver=caller_email)
+    try:
+        result = salesforce_service.create_drug_demo_visit_record(
+            doctor_name=request.doctor_name,
+            location=request.location,
+            drug_product=request.drug_product,
+            number_of_visits=request.number_of_visits,
+            visit_date=request.visit_date,
+            notes=request.notes
+        )
+        return result
+    except PolicyViolationError as pve:
+        raise HTTPException(status_code=403, detail=f"Policy Blocked: {pve.reason}")
+    except PolicyApprovalRequiredError as pare:
+        raise HTTPException(status_code=403, detail=f"Approval Required (Tier {pare.tier}): {pare.reason}")

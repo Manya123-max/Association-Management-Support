@@ -1,12 +1,17 @@
+import os
 import time
 import hashlib
 import json
 import logging
+import uuid
 from typing import Dict, Any, List, Optional, Set
 from fastapi import HTTPException
 
 logger = logging.getLogger("approval_store")
 logger.setLevel(logging.INFO)
+
+DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
+APPROVAL_STORE_FILE = os.path.join(DATA_DIR, "approval_store.json")
 
 class ApprovalStore:
     """
@@ -26,6 +31,50 @@ class ApprovalStore:
         self._resolved_plans: Dict[str, Dict[str, Any]] = {}
         self._approvals: Dict[str, Dict[str, Any]] = {}
         self._used_hashes: Set[tuple] = set()
+        self._load_from_disk()
+
+    def _save_to_disk(self):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            serializable_approvals = {
+                f"{k[0]}:{k[1]}" if isinstance(k, (tuple, list)) else str(k): v
+                for k, v in self._approvals.items()
+            }
+            serializable_hashes = [
+                list(h) if isinstance(h, (tuple, list)) else [str(h)]
+                for h in self._used_hashes
+            ]
+            payload = {
+                "pending_plans": self._pending_plans,
+                "resolved_plans": self._resolved_plans,
+                "approvals": serializable_approvals,
+                "used_hashes": serializable_hashes
+            }
+            with open(APPROVAL_STORE_FILE, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+        except Exception as e:
+            logger.warning(f"[ApprovalStore] Could not save to disk: {e}")
+
+    def _load_from_disk(self):
+        try:
+            if os.path.exists(APPROVAL_STORE_FILE):
+                with open(APPROVAL_STORE_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    self._pending_plans = data.get("pending_plans", {})
+                    self._resolved_plans = data.get("resolved_plans", {})
+                    raw_approvals = data.get("approvals", {})
+                    self._approvals = {}
+                    for k, v in raw_approvals.items():
+                        if ":" in k:
+                            parts = k.split(":", 1)
+                            self._approvals[(parts[0], parts[1])] = v
+                        else:
+                            self._approvals[k] = v
+                    raw_hashes = data.get("used_hashes", [])
+                    self._used_hashes = {tuple(h) if isinstance(h, list) else (str(h), "") for h in raw_hashes}
+                logger.info(f"[ApprovalStore] Loaded {len(self._pending_plans)} pending plans from disk")
+        except Exception as e:
+            logger.warning(f"[ApprovalStore] Could not load from disk: {e}")
 
     def compute_plan_hash(self, issue_key: str, plan_data: Dict[str, Any]) -> str:
         """
@@ -94,6 +143,7 @@ class ApprovalStore:
             "created_at": time.time()
         }
         self._pending_plans[clean_key] = staged_plan
+        self._save_to_disk()
         logger.info(f"[ApprovalStore] Staged plan for {clean_key} (Hash: {plan_hash[:12]}..., Status: PENDING_APPROVAL)")
         
         try:
@@ -110,6 +160,8 @@ class ApprovalStore:
 
     def get_pending_plan(self, issue_key: str, include_resolved: bool = False) -> Optional[Dict[str, Any]]:
         clean_key = issue_key.upper().strip()
+        if clean_key not in self._pending_plans:
+            self._load_from_disk()
         if clean_key in self._pending_plans:
             return self._pending_plans[clean_key]
         if include_resolved and clean_key in self._resolved_plans:
@@ -191,7 +243,11 @@ class ApprovalStore:
             )
 
         now = time.time()
+        approval_id = f"appr_{uuid.uuid4().hex[:12]}"
         approval_rec = {
+            "success": True,
+            "approval_id": approval_id,
+            "status": "APPROVED",
             "issue_key": clean_key,
             "plan_hash": stored_hash,
             "reviewer_id": reviewer_id,
@@ -205,11 +261,36 @@ class ApprovalStore:
         plan["status"] = "APPROVED_EXECUTING"
         plan["approver_email"] = reviewer_email
         plan["reviewer_id"] = reviewer_id
+        self._save_to_disk()
 
         logger.info(f"[ApprovalStore] Approved plan for {clean_key} by {reviewer_email} (Status: APPROVED_EXECUTING, Hash: {stored_hash[:12]})")
         return approval_rec
 
-    def mark_execution_result(self, issue_key: str, verified: bool, exec_result: Dict[str, Any]):
+    def get_approval(self, issue_key: str, plan_hash: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        clean_key = issue_key.upper().strip()
+        if not self._approvals:
+            self._load_from_disk()
+
+        for key, rec in self._approvals.items():
+            k_issue = key[0] if isinstance(key, (tuple, list)) else (key.split(":", 1)[0] if ":" in str(key) else rec.get("issue_key", ""))
+            k_hash = key[1] if isinstance(key, (tuple, list)) else (key.split(":", 1)[1] if ":" in str(key) else rec.get("plan_hash", ""))
+            if k_issue.upper().strip() == clean_key:
+                if plan_hash is None or plan_hash == k_hash or plan_hash == rec.get("plan_hash"):
+                    rec_copy = dict(rec)
+                    if "status" not in rec_copy:
+                        rec_copy["status"] = "APPROVED"
+                    return rec_copy
+        return None
+
+    def mark_execution_result(
+        self,
+        issue_key: str,
+        verified: Optional[bool] = None,
+        exec_result: Optional[Dict[str, Any]] = None,
+        plan_hash: Optional[str] = None,
+        result: Optional[Dict[str, Any]] = None,
+        **kwargs
+    ):
         """
         Updates plan lifecycle status based on execution & readback verification:
         - If verified True: status becomes EXECUTED_VERIFIED, plan_hash is burned in _used_hashes, pending plan cleared.
@@ -220,7 +301,12 @@ class ApprovalStore:
         if not plan:
             return
 
-        stored_hash = plan.get("plan_hash")
+        final_result = exec_result or result or {}
+        if verified is None:
+            status_val = str(final_result.get("status", "")).upper()
+            verified = status_val in ["COMPLETED", "PR_CREATED", "EXECUTED_VERIFIED", "SUCCESS"]
+
+        stored_hash = plan_hash or plan.get("plan_hash")
         scoped_key = (clean_key, stored_hash)
 
         if verified:
@@ -233,9 +319,11 @@ class ApprovalStore:
             self._resolved_plans[clean_key] = dict(plan)
             logger.info(f"[ApprovalStore] Plan for {clean_key} EXECUTED_VERIFIED. Hash burned.")
             del self._pending_plans[clean_key]
+            self._save_to_disk()
         else:
             plan["status"] = "EXECUTED_FAILED"
-            plan["last_execution_error"] = exec_result.get("error") or "Execution or readback verification failed"
+            plan["last_execution_error"] = final_result.get("error") or final_result.get("error_details") or "Execution or readback verification failed"
+            self._save_to_disk()
             logger.warning(f"[ApprovalStore] Plan for {clean_key} EXECUTED_FAILED. Hash preserved for retry/new plan.")
 
     def reject_plan(self, issue_key: str, reviewer_id: str, reason: str = "Rejected by human reviewer"):
@@ -247,6 +335,7 @@ class ApprovalStore:
             self._resolved_plans[clean_key] = dict(plan)
             logger.info(f"[ApprovalStore] Plan for {clean_key} REJECTED by {reviewer_id}.")
             del self._pending_plans[clean_key]
+            self._save_to_disk()
 
     def clear_ticket(self, issue_key: str):
         clean_key = issue_key.upper().strip()
@@ -255,6 +344,7 @@ class ApprovalStore:
         self._resolved_plans.pop(clean_key, None)
         self._used_hashes = {k for k in self._used_hashes if k[0] != clean_key}
         self._approvals = {k: v for k, v in self._approvals.items() if k[0] != clean_key}
+        self._save_to_disk()
         logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
 
 approval_store = ApprovalStore()

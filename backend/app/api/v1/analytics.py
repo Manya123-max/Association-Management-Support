@@ -232,39 +232,55 @@ async def get_analytics_overview(
         {"severity": "Low", "count": low_cnt, "percentage": round((low_cnt / max(1, total_tickets)) * 100, 1), "color": "#94a3b8"}
     ]
 
-    # 5. Agent Performance
-    # Agents: Classification, Security, Salesforce, Verification, Diagnostic
+    # 5. Agent Performance across the 7 Specialist Clusters
     agent_counts = {
-        "Classification Agent": {"total": 0, "success": 0},
-        "Security Agent": {"total": 0, "success": 0},
-        "Salesforce Agent": {"total": 0, "success": 0},
-        "Verification Agent": {"total": 0, "success": 0},
-        "Diagnostic Agent": {"total": 0, "success": 0}
+        "IdentityAccessAgent (Cluster 1)": {"total": 0, "success": 0},
+        "SchemaAdminAgent (Cluster 2)": {"total": 0, "success": 0},
+        "DataLoaderAgent (Cluster 3)": {"total": 0, "success": 0},
+        "InfraCertAgent (Cluster 4)": {"total": 0, "success": 0},
+        "SfdcSyncAgent (Cluster 5)": {"total": 0, "success": 0},
+        "AppFeatureAgent (Cluster 6)": {"total": 0, "success": 0},
+        "ReportingAgent (Cluster 7)": {"total": 0, "success": 0}
     }
 
+    # Map active tickets into cluster performance
+    for t in active_tickets:
+        text_desc = f"{t.summary or ''} {t.description or ''}".lower()
+        if any(w in text_desc for w in ["sync", "middleware", "integration", "handshake", "cdc", "outbound message"]):
+            key = "SfdcSyncAgent (Cluster 5)"
+        elif any(w in text_desc for w in ["report", "dashboard", "analytics", "bi extract"]):
+            key = "ReportingAgent (Cluster 7)"
+        elif any(w in text_desc for w in ["cert", "certificate", "sso", "sandbox refresh", "release branch", "saml"]):
+            key = "InfraCertAgent (Cluster 4)"
+        elif any(w in text_desc for w in ["bulk", "excel", "spreadsheet", "csv", "data loader", "cycle plan", "import"]):
+            key = "DataLoaderAgent (Cluster 3)"
+        elif any(w in text_desc for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_desc and "field" not in text_desc):
+            key = "AppFeatureAgent (Cluster 6)"
+        elif any(w in text_desc for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
+            key = "SchemaAdminAgent (Cluster 2)"
+        else:
+            key = "IdentityAccessAgent (Cluster 1)"
+
+        agent_counts[key]["total"] += 1
+        if t.status in ["Resolved", "Done", "Closed"] or t.salesforce_case_id:
+            agent_counts[key]["success"] += 1
+
+    # Overlay live in-memory execution runs
     for r in in_memory_runs:
+        spec = r.get("specialist_agent") or r.get("agent_type")
         st = r.get("status")
         is_succ = st == "completed"
-        agent_counts["Classification Agent"]["total"] += 1
-        if is_succ or st != "error":
-            agent_counts["Classification Agent"]["success"] += 1
+        
+        target_key = "IdentityAccessAgent (Cluster 1)"
+        if spec:
+            for k in agent_counts.keys():
+                if spec.lower() in k.lower():
+                    target_key = k
+                    break
 
-        agent_counts["Security Agent"]["total"] += 1
-        if st != "rejected":
-            agent_counts["Security Agent"]["success"] += 1
-
-        agent_counts["Salesforce Agent"]["total"] += 1
-        if r.get("salesforce_id") or is_succ:
-            agent_counts["Salesforce Agent"]["success"] += 1
-
-        agent_counts["Verification Agent"]["total"] += 1
+        agent_counts[target_key]["total"] += 1
         if is_succ:
-            agent_counts["Verification Agent"]["success"] += 1
-
-        if st in ["fallback_to_human", "error"]:
-            agent_counts["Diagnostic Agent"]["total"] += 1
-            if r.get("human_remediation_guidance"):
-                agent_counts["Diagnostic Agent"]["success"] += 1
+            agent_counts[target_key]["success"] += 1
 
     agent_performance = []
     for agent_name, stats in agent_counts.items():

@@ -111,9 +111,11 @@ class AccessExtractorService:
         # Classify family
         text_lower = clean_text.lower()
         family = "other"
-        if "reactivate" in text_lower or "reactivation" in text_lower or "enable user" in text_lower or "activate user" in text_lower or "isactive = true" in text_lower or "isactive=true" in text_lower:
+        if "reactivate user" in text_lower or "reactivate" in text_lower or "unfreeze" in text_lower:
             family = "reactivate_user"
-        elif "create new user" in text_lower or "create salesforce user" in text_lower or "provision user" in text_lower:
+        elif "reset password" in text_lower or "password reset" in text_lower or "reset my salesforce password" in text_lower or "password help" in text_lower:
+            family = "password_help"
+        elif "create new user" in text_lower or "create salesforce user" in text_lower or "provision user" in text_lower or "test user" in text_lower or "create user" in text_lower:
             family = "create_user"
         elif "deactivate user" in text_lower or "deactivate" in text_lower or "offboard" in text_lower:
             family = "deactivate_user"
@@ -151,7 +153,7 @@ class AccessExtractorService:
 
         try:
             import anthropic
-            client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+            client = anthropic.Anthropic(api_key=settings.anthropic_api_key, timeout=5.0)
 
             system_prompt = (
                 "You are an expert Security & Access Control Field Extractor for Salesforce ITSM tickets.\n"
@@ -207,7 +209,7 @@ class AccessExtractorService:
             if not req.user_email and req.first_name and req.last_name:
                 req.user_email = f"{req.first_name.lower().strip()}.{req.last_name.lower().strip()}@dev-ed.com"
 
-        elif req.family in ["deactivate_user", "reactivate_user"]:
+        elif req.family in ["deactivate_user", "reactivate_user", "password_help"]:
             if not req.user_email and not req.username and not (req.first_name and req.last_name):
                 missing.append("user_email_or_username")
 
@@ -244,11 +246,15 @@ class AccessExtractorService:
 
         # 1. Try deterministic structured regex parser first
         req = self.parse_structured_template(combined_text)
-        if req and req.family != "other" and not req.missing_fields:
+        if req and req.family != "other":
             logger.info(f"Structured parser successfully extracted {req.family} request for {req.user_email or req.last_name}")
             return req
 
         # 2. Use Claude Anthropic SDK for free-text or incomplete requests
+        if not settings.anthropic_api_key or settings.anthropic_api_key.startswith("your_") or str(settings.environment).lower() == "test":
+            logger.info("Structured parser could not resolve family; skipping LLM extraction.")
+            return req or AccessRequest(family="other", missing_fields=["unrecognized_template"])
+
         logger.info("Structured parser incomplete; invoking Claude Anthropic SDK extractor...")
         return self.extract_with_claude(summary, description)
 
