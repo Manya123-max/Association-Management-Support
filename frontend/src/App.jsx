@@ -12,6 +12,7 @@ import { RaiseIncidentPage } from './pages/RaiseIncidentPage';
 import { ResolutionHistoryPage } from './pages/ResolutionHistoryPage';
 import { SpecialistProfilePage } from './pages/SpecialistProfilePage';
 import { GitHubIntegrationPage } from './pages/GitHubIntegrationPage';
+import { EffortBenchmarkPage } from './pages/EffortBenchmarkPage';
 import { apiService } from './services/apiService';
 
 export function App() {
@@ -49,6 +50,7 @@ export function App() {
                 <Route path="/profile" element={<SpecialistProfilePage />} />
                 <Route path="/governance" element={<SpecialistProfilePage />} />
                 <Route path="/integrations" element={<GitHubIntegrationPage />} />
+                <Route path="/effort-benchmark" element={<EffortBenchmarkPage />} />
               </Routes>
             </ErrorBoundary>
           </MainLayout>

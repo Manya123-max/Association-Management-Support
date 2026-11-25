@@ -11,7 +11,7 @@ from fastapi import FastAPI, Response, Request, status, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 
@@ -125,6 +125,7 @@ app.include_router(github_integration.router, prefix="/api/v1")
 app.include_router(code_execution.router, prefix="/api/v1")
 app.include_router(engineering_plans.router, prefix="/api/v1")
 app.include_router(code_implementation.router, prefix="/api/v1")
+app.include_router(effort_analysis.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():

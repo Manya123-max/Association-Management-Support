@@ -22,7 +22,8 @@ import {
   ChevronRight,
   ShieldAlert,
   SlidersHorizontal,
-  ExternalLink
+  ExternalLink,
+  Upload
 } from 'lucide-react';
 import { useTickets } from '../hooks/useTickets';
 import { ApprovalModal } from '../components/shared/ApprovalModal';
@@ -171,8 +172,16 @@ export function DashboardPage() {
           </p>
         </div>
 
-        {/* Global Time Filters */}
+        {/* Global Time Filters & Historical Upload */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => navigate('/effort-benchmark')}
+            className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+            title="Upload historical ticket Excel sheet and compare human vs. agent effort"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Upload Historical Excel
+          </button>
           <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200/60 text-xs">
             {TIME_FILTERS.map((f) => (
               <button

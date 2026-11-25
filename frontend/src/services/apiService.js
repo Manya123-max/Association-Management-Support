@@ -30,8 +30,9 @@ function getAuthHeaders() {
 }
 
 async function api(path, opts = {}) {
+  const isFormData = typeof FormData !== 'undefined' && opts.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...getAuthHeaders(),
     ...opts.headers
   };
@@ -882,6 +883,32 @@ export const apiService = {
     return await api(`/tickets/${cleanId}/implementation/session/${sessionId}/cancel`, {
       method: 'POST'
     });
+  },
+
+  // Historical Effort Analysis & Agent Benchmark
+  async uploadHistoricalTicketsSheet(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    return await api('/effort-analysis/upload', {
+      method: 'POST',
+      body: formData
+    });
+  },
+
+  async listEffortDatasets() {
+    return await api('/effort-analysis/datasets');
+  },
+
+  async getEffortDataset(datasetId, limit = 200, offset = 0) {
+    return await api(`/effort-analysis/datasets/${datasetId}?limit=${limit}&offset=${offset}`);
+  },
+
+  async getActualAgentBenchmark() {
+    return await api('/effort-analysis/agent-benchmark');
+  },
+
+  async getSimilarTicketMatches(datasetId, minSimilarity = 0.15, topK = 5) {
+    return await api(`/effort-analysis/datasets/${datasetId}/similar-matches?min_similarity=${minSimilarity}&top_k=${topK}`);
   }
 };
 
