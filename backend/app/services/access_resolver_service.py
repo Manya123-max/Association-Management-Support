@@ -45,7 +45,7 @@ class AccessResolverService:
         # ---------------------------------------------------------------------
         # 1. USER RESOLUTION
         # ---------------------------------------------------------------------
-        if req.family in ["deactivate_user", "add_permission_set", "remove_permission_set", "change_profile", "change_role"]:
+        if req.family in ["reactivate_user", "deactivate_user", "add_permission_set", "remove_permission_set", "change_profile", "change_role"]:
             user_identifier = req.user_email or req.username
             fn = req.first_name
             ln = req.last_name

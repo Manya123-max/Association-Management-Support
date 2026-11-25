@@ -194,7 +194,7 @@ class NotificationService:
         initial_len = len(_notifications)
         _notifications = [
             n for n in _notifications 
-            if (n.get("ticketId", "").upper() in uppercase_valid or n.get("ticket_id", "").upper() in uppercase_valid)
+            if (n.get("ticketId", "").upper() in uppercase_valid or n.get("ticket_id", "").upper() in uppercase_valid or (time.time() - n.get("timestamp", 0) < 86400 * 7))
         ]
         if len(_notifications) != initial_len:
             _save_to_disk()

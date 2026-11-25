@@ -55,6 +55,18 @@ class OpsMCPToolRegistry:
                 }
             },
             {
+                "name": "ops_reactivate_user",
+                "description": "Reactivates a deactivated Salesforce user record (IsActive = True) safely.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "username_or_email": {"type": "string", "description": "Username or Email to reactivate"},
+                        "request_key": {"type": "string", "description": "Jira ticket ID for audit trail"}
+                    },
+                    "required": ["username_or_email"]
+                }
+            },
+            {
                 "name": "ops_deactivate_user",
                 "description": "Deactivates a Salesforce user record (IsActive = False) safely.",
                 "parameters": {
@@ -205,6 +217,13 @@ class OpsMCPToolRegistry:
                     return {"success": False, "error": "last_name must be a non-empty string.", "code": "INVALID_INPUT"}
 
                 return salesforce_service.provision_user(email=email.strip(), last_name=last_name.strip(), profile_name=profile, request_key=req_key)
+
+            elif tool_name == "ops_reactivate_user":
+                usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
+                req_key = arguments.get("request_key")
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
+                return salesforce_service.reactivate_user(username_or_email=usr.strip(), request_key=req_key)
 
             elif tool_name == "ops_deactivate_user":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")

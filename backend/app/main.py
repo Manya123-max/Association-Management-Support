@@ -39,6 +39,7 @@ async def lifespan(app: FastAPI):
                 await conn.run_sync(Base.metadata.create_all)
                 from sqlalchemy import text
                 alter_statements = [
+                    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64) NOT NULL DEFAULT 'tenant_default';",
                     "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 1;",
                     "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS allow_multi_project_mapping BOOLEAN NOT NULL DEFAULT FALSE;",
                     "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS owner VARCHAR(255);",

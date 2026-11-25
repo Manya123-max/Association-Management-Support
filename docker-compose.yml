@@ -82,8 +82,6 @@ services:
     restart: unless-stopped
     ports:
       - "3001:80"
-    volumes:
-      - ./frontend/dist:/usr/share/nginx/html:ro
     depends_on:
       - cms-backend
     networks:
