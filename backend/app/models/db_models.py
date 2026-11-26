@@ -408,4 +408,32 @@ class ImplementationSessionRecord(Base):
         self.audit_events = events
 
 
+class BenchmarkDatasetRecord(Base):
+    """
+    Persisted Effort Benchmark 2.0 Dataset record.
+    Stores tenant-scoped historical datasets, capability assessments, and opportunity metadata.
+    """
+    __tablename__ = "benchmark_datasets"
+
+    id = Column(String(64), primary_key=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    dataset_name = Column(String(255), nullable=False)
+    filename = Column(String(255), nullable=False)
+    file_hash = Column(String(64), nullable=False, index=True)
+    source = Column(String(64), default="EXCEL_UPLOAD", nullable=False)
+    total_tickets = Column(Integer, default=0, nullable=False)
+    analysis_status = Column(String(32), default="COMPLETED", nullable=False)
+    uploaded_by = Column(String(128), default="system", nullable=False)
+    dataset_payload = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "file_hash", name="uq_benchmark_tenant_file_hash"),
+    )
+
+    tenant = relationship("Tenant", lazy="selectin")
+
+
+
 

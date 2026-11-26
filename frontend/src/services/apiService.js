@@ -909,6 +909,23 @@ export const apiService = {
 
   async getSimilarTicketMatches(datasetId, minSimilarity = 0.15, topK = 5) {
     return await api(`/effort-analysis/datasets/${datasetId}/similar-matches?min_similarity=${minSimilarity}&top_k=${topK}`);
+  },
+
+  async getEffortOverviewV2(datasetId, filters = {}) {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v && v !== 'ALL') params.set(k, v);
+    });
+    const qs = params.toString();
+    return await api(`/effort-analysis/datasets/${datasetId}/overview${qs ? `?${qs}` : ''}`);
+  },
+
+  async getEffortTicketDrilldown(datasetId, ticketId) {
+    return await api(`/effort-analysis/datasets/${datasetId}/tickets/${encodeURIComponent(ticketId)}`);
+  },
+
+  async deleteEffortDataset(datasetId) {
+    return await api(`/effort-analysis/datasets/${datasetId}`, { method: 'DELETE' });
   }
 };
 

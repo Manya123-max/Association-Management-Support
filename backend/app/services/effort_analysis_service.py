@@ -9,6 +9,7 @@ import os
 import re
 import json
 import uuid
+import hashlib
 import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Set, Tuple
@@ -16,6 +17,9 @@ import pandas as pd
 
 from app.services.sheet_parser_service import sheet_parser_service
 from app.services import agent_run_store as run_store
+from app.services.benchmark_capability_engine import benchmark_capability_engine
+from app.services.benchmark_analytics_service import benchmark_analytics_service
+from app.models.effort_benchmark_models import MeasurementSource
 
 logger = logging.getLogger("nexusops.effort_analysis")
 
@@ -42,6 +46,8 @@ COLUMN_ALIASES = {
         "finished_date", "end_time", "date_closed", "date_resolved", "date_completed"
     ],
     "updated_date": ["updated", "updated_at", "updated_date", "last_updated", "modified_at", "modified_date"],
+    "explicit_human_hours": ["human_effort_hours", "effort_hours", "hours_spent", "time_spent_hours", "actual_hours", "human_hours", "effort_hrs"],
+    "explicit_human_minutes": ["human_effort_minutes", "effort_minutes", "time_spent_minutes", "actual_minutes", "human_minutes"],
     "priority": ["priority", "severity", "urgency"],
     "issue_type": ["issue_type", "type", "issuetype", "ticket_type"],
     "status": ["status", "state", "resolution_status"],
@@ -119,12 +125,21 @@ class EffortAnalysisService:
         raw_bytes: bytes,
         filename: str,
         uploaded_by: str = "system",
+        tenant_id: str = "tenant_default",
         max_rows: int = 2000
     ) -> Dict[str, Any]:
         """
-        Parses an uploaded Excel/CSV file and computes exact human completion time
-        (complete_date - start_date) for every ticket that has both valid dates.
+        Parses an uploaded Excel/CSV file, deduplicates by SHA-256 hash per tenant,
+        computes exact Human Resolution Duration (complete_date - start_date) vs.
+        explicit Human Active Effort, and runs deterministic Capability Assessments.
         """
+        file_hash = hashlib.sha256(raw_bytes).hexdigest()
+        for existing in self._datasets.values():
+            if existing.get("file_hash") == file_hash and existing.get("tenant_id", "tenant_default") == tenant_id:
+                logger.info(f"[EffortAnalysis] Deduplicated upload '{filename}' -> returning existing {existing['dataset_id']}")
+                self._ensure_capability_assessments(existing)
+                return existing
+
         parsed = sheet_parser_service.parse_sheet_bytes(raw_bytes, filename)
         if not parsed.get("success"):
             raise ValueError(parsed.get("error", "Failed to parse uploaded file."))
@@ -179,7 +194,22 @@ class EffortAnalysisService:
                 duration_days = round(diff_sec / 86400.0, 2)
                 has_complete_dates = True
 
-            analyzed_tickets.append({
+            # Explicit Human Active Effort (only when explicitly provided in sheet)
+            active_human_minutes: Optional[float] = None
+            effort_provenance = MeasurementSource.HISTORICAL_DATASET.value if has_complete_dates else MeasurementSource.UNKNOWN.value
+            raw_hrs = row.get(col_map.get("explicit_human_hours", ""))
+            raw_mins = row.get(col_map.get("explicit_human_minutes", ""))
+            try:
+                if raw_hrs is not None and raw_hrs != "" and not pd.isna(raw_hrs) and float(raw_hrs) > 0:
+                    active_human_minutes = round(float(raw_hrs) * 60.0, 1)
+                    effort_provenance = MeasurementSource.HUMAN_REPORTED.value
+                elif raw_mins is not None and raw_mins != "" and not pd.isna(raw_mins) and float(raw_mins) > 0:
+                    active_human_minutes = round(float(raw_mins), 1)
+                    effort_provenance = MeasurementSource.HUMAN_REPORTED.value
+            except Exception:
+                active_human_minutes = None
+
+            t_item = {
                 "ticket_id": ticket_id,
                 "title": title,
                 "description": description,
@@ -193,13 +223,24 @@ class EffortAnalysisService:
                 "human_effort": {
                     "duration_minutes": duration_minutes,
                     "duration_hours": duration_hours,
-                    "duration_days": duration_days
+                    "duration_days": duration_days,
+                    "active_human_minutes": active_human_minutes,
+                    "effort_data_type": (
+                        "human_active_effort" if active_human_minutes is not None
+                        else ("human_resolution_duration" if has_complete_dates else "unavailable")
+                    ),
+                    "provenance": effort_provenance
                 }
-            })
+            }
+            t_item["capability_assessment"] = benchmark_capability_engine.assess_ticket(t_item).model_dump()
+            analyzed_tickets.append(t_item)
 
         dataset = {
             "dataset_id": dataset_id,
+            "tenant_id": tenant_id,
             "filename": filename,
+            "file_hash": file_hash,
+            "analysis_status": "COMPLETED",
             "uploaded_by": uploaded_by,
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "total_rows_in_file": total_rows_in_file,
@@ -676,13 +717,115 @@ class EffortAnalysisService:
             "jira_matches": jira_matches
         }
 
-    def list_datasets(self) -> List[Dict[str, Any]]:
-        """Returns metadata and summaries for all uploaded benchmark datasets."""
+    def _ensure_capability_assessments(self, ds: Dict[str, Any]) -> None:
+        """Backfills deterministic CapabilityAssessments on legacy datasets uploaded before v2."""
+        changed = False
+        for t in ds.get("tickets", []):
+            if not t.get("capability_assessment"):
+                t["capability_assessment"] = benchmark_capability_engine.assess_ticket(t).model_dump()
+                changed = True
+        if changed:
+            self._save_store()
+
+    async def get_overview_v2(
+        self,
+        dataset_id: str,
+        tenant_id: str = "tenant_default",
+        filters: Optional[Dict[str, Optional[str]]] = None
+    ) -> Dict[str, Any]:
+        """
+        Builds the complete Effort Benchmark 2.0 4-tab payload for a dataset
+        with consistent filtering, provenance, and real execution telemetry.
+        """
+        ds = self.get_dataset(dataset_id, tenant_id=tenant_id)
+        if not ds:
+            raise ValueError(f"Dataset '{dataset_id}' not found.")
+
+        self._ensure_capability_assessments(ds)
+        agent_benchmark = await self.get_actual_agent_solved_benchmark()
+
+        # Enrich all tickets with real execution records before filtering
+        all_enriched = benchmark_analytics_service.build_execution_records(
+            ds.get("tickets", []), agent_benchmark
+        )
+
+        f = filters or {}
+        filtered = benchmark_analytics_service.apply_filters(
+            all_enriched,
+            cluster=f.get("cluster"),
+            subtype=f.get("subtype"),
+            priority=f.get("priority"),
+            capability_category=f.get("capability_category"),
+            tier=f.get("tier"),
+            outcome=f.get("outcome"),
+            status=f.get("status"),
+            search=f.get("search")
+        )
+
+        # Available filter options from full dataset
+        clusters = sorted({(t.get("capability_assessment") or {}).get("cluster_name", "") for t in all_enriched if (t.get("capability_assessment") or {}).get("cluster_name")})
+        priorities = sorted({str(t.get("priority") or "") for t in all_enriched if t.get("priority")})
+        tiers = sorted({(t.get("capability_assessment") or {}).get("governance_tier", "") for t in all_enriched if (t.get("capability_assessment") or {}).get("governance_tier")})
+
+        similarity_analysis = await self.match_jira_tickets_with_excel(
+            dataset_id=dataset_id,
+            agent_benchmark=agent_benchmark
+        )
+
+        return {
+            "dataset_id": dataset_id,
+            "filename": ds.get("filename"),
+            "uploaded_by": ds.get("uploaded_by"),
+            "uploaded_at": ds.get("uploaded_at"),
+            "analysis_status": ds.get("analysis_status", "COMPLETED"),
+            "detected_columns": ds.get("detected_columns", {}),
+            "total_tickets_in_dataset": len(all_enriched),
+            "filtered_tickets_count": len(filtered),
+            "filter_options": {
+                "clusters": clusters,
+                "priorities": priorities,
+                "tiers": tiers
+            },
+            "human_summary": ds.get("summary", {}),
+            "actual_ai_performance": benchmark_analytics_service.compute_actual_ai_performance(filtered, agent_benchmark),
+            "capability_coverage": benchmark_analytics_service.compute_capability_coverage(filtered),
+            "human_vs_ai_comparison": benchmark_analytics_service.compute_human_vs_ai_comparison(filtered, agent_benchmark, similarity_analysis),
+            "automation_opportunity": benchmark_analytics_service.compute_automation_opportunity(filtered),
+            "tickets_preview": filtered[:200]
+        }
+
+    async def get_ticket_drilldown(
+        self,
+        dataset_id: str,
+        ticket_id: str,
+        tenant_id: str = "tenant_default"
+    ) -> Optional[Dict[str, Any]]:
+        """Returns complete Effort Benchmark 2.0 drill-down for a single ticket."""
+        ds = self.get_dataset(dataset_id, tenant_id=tenant_id)
+        if not ds:
+            return None
+        self._ensure_capability_assessments(ds)
+        clean_tid = ticket_id.strip().upper()
+        target = next((t for t in ds.get("tickets", []) if t.get("ticket_id") == clean_tid), None)
+        if not target:
+            return None
+        agent_benchmark = await self.get_actual_agent_solved_benchmark()
+        enriched = benchmark_analytics_service.build_execution_records([target], agent_benchmark)[0]
+        return enriched
+
+    def list_datasets(self, tenant_id: str = "tenant_default") -> List[Dict[str, Any]]:
+        """Returns metadata and summaries for all uploaded benchmark datasets for a tenant."""
         items = []
         for ds_id, ds in self._datasets.items():
+            ds_tenant = ds.get("tenant_id", "tenant_default")
+            if tenant_id != "tenant_default" and ds_tenant != tenant_id:
+                continue
             items.append({
                 "dataset_id": ds_id,
+                "tenant_id": ds_tenant,
                 "filename": ds.get("filename"),
+                "file_hash": ds.get("file_hash"),
+                "analysis_status": ds.get("analysis_status", "COMPLETED"),
                 "uploaded_by": ds.get("uploaded_by"),
                 "uploaded_at": ds.get("uploaded_at"),
                 "total_rows_in_file": ds.get("total_rows_in_file", 0),
@@ -692,8 +835,22 @@ class EffortAnalysisService:
         items.sort(key=lambda x: x.get("uploaded_at") or "", reverse=True)
         return items
 
-    def get_dataset(self, dataset_id: str) -> Optional[Dict[str, Any]]:
-        return self._datasets.get(dataset_id)
+    def get_dataset(self, dataset_id: str, tenant_id: str = "tenant_default") -> Optional[Dict[str, Any]]:
+        ds = self._datasets.get(dataset_id)
+        if not ds:
+            return None
+        ds_tenant = ds.get("tenant_id", "tenant_default")
+        if tenant_id != "tenant_default" and ds_tenant != tenant_id:
+            return None
+        return ds
+
+    def delete_dataset(self, dataset_id: str, tenant_id: str = "tenant_default") -> bool:
+        ds = self.get_dataset(dataset_id, tenant_id=tenant_id)
+        if not ds:
+            return False
+        del self._datasets[dataset_id]
+        self._save_store()
+        return True
 
 
 effort_analysis_service = EffortAnalysisService()
