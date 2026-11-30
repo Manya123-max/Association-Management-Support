@@ -1021,15 +1021,53 @@ class PredictionEngineService:
             except Exception:
                 guide_steps = []
 
+        # Cluster-level deterministic Solution Guide fallback for all AI-supported clusters (Clusters 1-7)
+        if not guide_steps:
+            cluster_guide_templates = {
+                1: ["1. Lookup user/access record", "2. Validate identity & permissions", "3. Execute access update", "4. Verify account state & sync Jira"],
+                2: ["1. Inspect object metadata & schema", "2. Validate field/config rules", "3. Apply CRM configuration change", "4. Verify metadata & sync Jira"],
+                3: ["1. Validate CSV/bulk payload schema", "2. Run dry-run record check", "3. Execute bulk upsert batch", "4. Verify record counts & sync Jira"],
+                4: ["1. Check target environment & SSO metadata", "2. Validate certificate/release config", "3. Apply environment operation", "4. Verify health & sync Jira"],
+                5: ["1. Inspect integration endpoint & logs", "2. Validate payload & auth token", "3. Execute sync/webhook retry", "4. Verify downstream ack & sync Jira"],
+                6: ["1. Retrieve Apex/code context & logs", "2. Correlate stack trace & root cause", "3. Generate engineering plan & patch", "4. Run Apex tests & verify fix"],
+                7: ["1. Parse report/dashboard criteria", "2. Execute SOQL analytics query", "3. Format & validate metrics", "4. Publish report & sync Jira"],
+            }
+            guide_steps = cluster_guide_templates.get(
+                snap.cluster_id,
+                ["1. Analyze ticket context", "2. Query Salesforce/Jira state", "3. Execute resolution action", "4. Verify outcome & sync Jira"],
+            )
+            if not playbook_label:
+                playbook_label = f"Cluster {snap.cluster_id} Standard Solution Guide"
+            write_tools_count = max(
+                write_tools_count,
+                1 if any(op in snap.operations for op in ("create", "update", "delete", "configure", "deploy", "migrate")) else 0,
+            )
+
         step_count = max(len(guide_steps), 3 if snap.requires_multi_step else 2)
 
-        # Solution-guide step-cost breakdown (minutes, deterministic, excludes human approval wait)
-        proc_min = round(0.08 + 0.03 * step_count + (0.25 if snap.requires_code_investigation else 0.0), 3)
-        tool_min = round(0.05 * max(1, read_tools_count) + 0.12 * write_tools_count + (0.30 if snap.requires_code_investigation else 0.0), 3)
-        verify_min = round(0.25 if snap.requires_code_investigation else 0.08, 3)
-        guide_total_min = round(proc_min + tool_min + verify_min, 2)
+        # Realistic Solution-Guide-driven execution-time breakdown (minutes, excludes human approval wait):
+        # 1. Intake, classification, Golden KB lookup, LLM reasoning & Solution Guide generation
+        guide_gen_min = round(
+            0.35
+            + 0.08 * step_count
+            + (0.65 if snap.requires_code_investigation else 0.0)
+            + (0.35 if (snap.requires_integration_investigation or snap.requires_data_reconciliation) else 0.0),
+            2,
+        )
+        # 2. Salesforce/Jira OAuth, MCP read/write API calls, DDL/bulk/sandbox execution
+        is_heavy_mutation = any(op in snap.operations for op in ("deploy", "migrate")) or "ddl" in snap.subtype
+        tool_min = round(
+            0.12 * max(1, read_tools_count)
+            + 0.28 * write_tools_count
+            + (0.35 if is_heavy_mutation else 0.0)
+            + (1.20 if snap.requires_code_investigation else 0.0),
+            2,
+        )
+        # 3. Post-execution SOQL/metadata/test verification & Jira/Chatter audit sync
+        verify_min = round(0.85 if snap.requires_code_investigation else 0.22, 2)
+        guide_total_min = round(guide_gen_min + tool_min + verify_min, 2)
         subcomponents = {
-            "agent_processing_minutes": proc_min,
+            "solution_guide_generation_minutes": guide_gen_min,
             "tool_execution_minutes": tool_min,
             "verification_minutes": verify_min,
             "solution_guide_steps_count": float(step_count),
@@ -1112,7 +1150,7 @@ class PredictionEngineService:
 
         explanation = (
             f"Predicted AI agent execution time is {point_est} mins ({round(point_est * 60.0, 1)}s) via {method} "
-            f"({step_count} solution-guide steps: processing {proc_min}m + tools {tool_min}m + verification {verify_min}m). "
+            f"({step_count} solution-guide steps: guide/LLM planning {guide_gen_min}m + tools/API {tool_min}m + verification {verify_min}m). "
             f"State: {pred_state.value}."
         )
 

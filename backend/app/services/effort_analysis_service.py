@@ -277,7 +277,7 @@ class EffortAnalysisService:
             )
             dataset["prediction_summary"] = pred_res["summary"]
             dataset["prediction_models"] = pred_res["models"]
-            dataset["prediction_engine_version"] = "2.1.0-sg"
+            dataset["prediction_engine_version"] = "2.3.0-sg"
         except Exception as pe:
             logger.warning(f"[EffortAnalysis] Predictive engine skipped on upload: {pe}")
             dataset["prediction_summary"] = {"error": str(pe)}
@@ -781,7 +781,7 @@ class EffortAnalysisService:
         if tickets_list and (
             not ds.get("prediction_summary")
             or not tickets_list[0].get("predictions")
-            or ds.get("prediction_engine_version") != "2.1.0-sg"
+            or ds.get("prediction_engine_version") != "2.3.0-sg"
         ):
             try:
                 pred_res = prediction_engine_service.predict_dataset(
@@ -793,7 +793,7 @@ class EffortAnalysisService:
                 )
                 ds["prediction_summary"] = pred_res["summary"]
                 ds["prediction_models"] = pred_res["models"]
-                ds["prediction_engine_version"] = "2.1.0-sg"
+                ds["prediction_engine_version"] = "2.3.0-sg"
                 self._save_store()
             except Exception as pe:
                 logger.warning(f"[EffortAnalysis] Lazy predictive backfill failed: {pe}")

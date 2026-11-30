@@ -496,7 +496,8 @@ class BenchmarkAnalyticsService:
                 "agent_sec_samples": [],
                 "pred_agent_min_samples": [],
                 "residual_samples": [],
-                "displaced_samples": []
+                "displaced_samples": [],
+                "proj_displaced_samples": []
             })
             c["ticket_count"] += 1
             if t.get("has_complete_dates") and he.get("duration_hours") is not None:
@@ -514,7 +515,23 @@ class BenchmarkAnalyticsService:
             if ex.get("effort_displaced_minutes") is not None:
                 c["displaced_samples"].append(ex["effort_displaced_minutes"])
 
+            # Projected work displaced (human effort minus agent execution time)
+            eff_h_min = he.get("active_human_minutes")
+            if eff_h_min is None:
+                eff_h_min = preds.get("predicted_human_active_effort_minutes")
+            eff_a_min = (
+                round(float(ex["execution_time_seconds"]) / 60.0, 3)
+                if ex.get("execution_time_seconds") is not None
+                else preds.get("predicted_agent_execution_minutes")
+            )
+            if eff_h_min is not None and eff_a_min is not None:
+                c["proj_displaced_samples"].append(round(float(eff_h_min) - float(eff_a_min), 2))
+
         cohort_rows = []
+        total_proj_saved_min = 0.0
+        total_proj_baseline_min = 0.0
+        total_proj_count = 0
+
         for cl, c in cohorts.items():
             d_n = len(c["duration_samples"])
             a_n = len(c["active_samples"])
@@ -522,6 +539,12 @@ class BenchmarkAnalyticsService:
             ag_n = len(c["agent_sec_samples"])
             pa_n = len(c["pred_agent_min_samples"])
             comp_n = len(c["displaced_samples"])
+            pcomp_n = len(c["proj_displaced_samples"])
+
+            total_proj_saved_min += sum(c["proj_displaced_samples"])
+            total_proj_baseline_min += sum(c["active_samples"]) + sum(c["pred_human_samples"])
+            total_proj_count += pcomp_n
+
             cohort_rows.append({
                 "cluster_name": cl,
                 "ticket_count": c["ticket_count"],
@@ -537,6 +560,7 @@ class BenchmarkAnalyticsService:
                 "predicted_agent_samples": pa_n,
                 "residual_human_avg_minutes": round(sum(c["residual_samples"]) / len(c["residual_samples"]), 1) if c["residual_samples"] else None,
                 "avg_effort_displaced_minutes": round(sum(c["displaced_samples"]) / comp_n, 1) if comp_n else None,
+                "projected_effort_displaced_minutes": round(sum(c["proj_displaced_samples"]) / pcomp_n, 1) if pcomp_n else None,
                 "comparable_samples": comp_n
             })
         cohort_rows.sort(key=lambda x: x["ticket_count"], reverse=True)
@@ -591,6 +615,30 @@ class BenchmarkAnalyticsService:
                 "note": "No timed AgentRun telemetry or Solution Guide predictions available."
             }
 
+        if total_proj_count > 0:
+            saved_hrs = round(total_proj_saved_min / 60.0, 1)
+            avg_saved_min = round(total_proj_saved_min / total_proj_count, 1)
+            eff_pct = round((total_proj_saved_min / total_proj_baseline_min) * 100.0, 1) if total_proj_baseline_min > 0 else None
+            val_str = f"~{saved_hrs} hrs" if abs(saved_hrs) >= 1.0 else f"~{round(total_proj_saved_min, 1)} mins"
+            potential_saved_card = {
+                "metric": "Potential Time Saved (Through Agent)",
+                "value": val_str,
+                "sample_size": total_proj_count,
+                "source": MeasurementSource.ESTIMATED.value,
+                "note": (
+                    f"~{avg_saved_min} mins saved per ticket ({eff_pct}% faster) if resolved via AI agents."
+                    if eff_pct is not None else f"~{avg_saved_min} mins saved per ticket if resolved via AI agents."
+                )
+            }
+        else:
+            potential_saved_card = {
+                "metric": "Potential Time Saved (Through Agent)",
+                "value": "Unavailable",
+                "sample_size": 0,
+                "source": MeasurementSource.UNKNOWN.value,
+                "note": "Requires both human effort and agent execution predictions."
+            }
+
         return {
             "provenance_metrics": [
                 {
@@ -601,7 +649,8 @@ class BenchmarkAnalyticsService:
                     "note": "Calendar elapsed time, not active hands-on effort."
                 },
                 human_effort_card,
-                agent_exec_card
+                agent_exec_card,
+                potential_saved_card
             ],
             "cohort_comparisons": cohort_rows,
             "similarity_supporting_evidence": similarity_analysis

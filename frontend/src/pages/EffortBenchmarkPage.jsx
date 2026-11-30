@@ -56,7 +56,7 @@ export function EffortBenchmarkPage() {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
-  const [activeTab, setActiveTab] = useState('capability'); // 'actual', 'capability', 'comparison', 'opportunity'
+  const [activeTab, setActiveTab] = useState('comparison'); // Focused single-view: Human vs AI Effort
   const [isDragging, setIsDragging] = useState(false);
 
   // Filters
@@ -400,33 +400,15 @@ export function EffortBenchmarkPage() {
         </div>
       )}
 
-      {/* Four Major Tabs */}
+      {/* Human vs AI Effort Main View */}
       {overview && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="px-5 pt-3 border-b border-slate-200/80 flex items-center gap-4 overflow-x-auto bg-slate-50/50">
-            {[
-              { id: 'actual', label: '1. Actual AI Performance', icon: Activity },
-              { id: 'capability', label: '2. AI Capability Coverage', icon: ShieldCheck },
-              { id: 'comparison', label: '3. Human vs AI Effort', icon: GitCompare },
-              { id: 'opportunity', label: '4. Automation Opportunity', icon: Lightbulb }
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`pb-3 px-2 text-xs font-semibold border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                    active
-                      ? 'border-purple-600 text-purple-700'
-                      : 'border-transparent text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="px-5 py-3.5 border-b border-slate-200/80 flex items-center justify-between bg-slate-50/50">
+            <div className="flex items-center gap-2">
+              <GitCompare className="w-4 h-4 text-purple-600" />
+              <span className="text-sm font-bold text-slate-900">Human vs. AI Effort Benchmark</span>
+            </div>
+            <span className="text-[11px] text-slate-500">Comparing human effort against actual &amp; Solution-Guide predicted AI execution</span>
           </div>
 
           <div className="p-5 space-y-6">
@@ -687,22 +669,22 @@ export function EffortBenchmarkPage() {
               </div>
             )}
 
-            {/* ==================== TAB 3: HUMAN vs AI EFFORT COMPARISON ==================== */}
-            {activeTab === 'comparison' && effortComp && (
+            {/* ==================== HUMAN vs AI EFFORT COMPARISON ==================== */}
+            {effortComp && (
               <div className="space-y-6">
-                {/* Provenance-Tagged Metrics */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {/* 4 Top KPI Boxes (including Potential Time Saved) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {(effortComp.provenance_metrics || []).map((pm) => (
-                    <div key={pm.metric} className="p-4 rounded-xl border border-slate-200 bg-slate-50/40">
+                    <div key={pm.metric} className={`p-4 rounded-xl border ${pm.metric.includes('Saved') ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/40'}`}>
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-slate-700">{pm.metric}</span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${PROVENANCE_STYLES[pm.source] || PROVENANCE_STYLES.UNKNOWN}`}>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 ${PROVENANCE_STYLES[pm.source] || PROVENANCE_STYLES.UNKNOWN}`}>
                           {pm.source}
                         </span>
                       </div>
-                      <div className="text-2xl font-bold font-mono text-slate-900 my-2">{pm.value}</div>
+                      <div className={`text-2xl font-bold font-mono my-2 ${pm.metric.includes('Saved') ? 'text-emerald-700' : 'text-slate-900'}`}>{pm.value}</div>
                       <div className="text-[11px] text-slate-500">
-                        Sample size: <strong>{pm.sample_size}</strong> &bull; {pm.note}
+                        {pm.note}
                       </div>
                     </div>
                   ))}
@@ -712,7 +694,6 @@ export function EffortBenchmarkPage() {
                 <div className="border border-slate-200 rounded-xl overflow-hidden">
                   <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap text-xs">
                     <span className="font-bold text-slate-700">Fair Cohort Comparison by Cluster (Grouped to prevent comparing unrelated ticket types)</span>
-                    <span className="text-[11px] text-slate-500 font-mono">n = number of tickets in cohort with that measurement</span>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
@@ -722,7 +703,7 @@ export function EffortBenchmarkPage() {
                           <th className="py-2.5 px-3">Tickets</th>
                           <th className="py-2.5 px-3">Human Resolution Duration</th>
                           <th className="py-2.5 px-3">Human Active Effort</th>
-                          <th className="py-2.5 px-3">Actual Agent Time</th>
+                          <th className="py-2.5 px-3">Agent Execution Time</th>
                           <th className="py-2.5 px-4">Work Displaced</th>
                         </tr>
                       </thead>
@@ -733,36 +714,40 @@ export function EffortBenchmarkPage() {
                             <td className="py-2.5 px-3 font-mono">{c.ticket_count}</td>
                             <td className="py-2.5 px-3 font-mono text-amber-700">
                               {c.human_resolution_duration_avg_hours !== null
-                                ? `${c.human_resolution_duration_avg_hours}h (n=${c.human_resolution_duration_samples})`
+                                ? `${c.human_resolution_duration_avg_hours}h`
                                 : 'Unavailable'}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-blue-700">
                               {c.human_active_effort_avg_minutes !== null
-                                ? `${c.human_active_effort_avg_minutes}m (n=${c.human_active_effort_samples})`
+                                ? `${c.human_active_effort_avg_minutes}m`
                                 : c.predicted_human_effort_avg_minutes !== null && c.predicted_human_effort_avg_minutes !== undefined
-                                  ? <span className="text-purple-700">~{c.predicted_human_effort_avg_minutes}m <span className="text-[10px] text-purple-500">(Predicted, n={c.predicted_human_effort_samples})</span></span>
+                                  ? <span className="text-purple-700">~{c.predicted_human_effort_avg_minutes}m</span>
                                   : 'Not reported'}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-indigo-700">
                               {c.actual_agent_avg_seconds !== null ? (
                                 <div>
-                                  <span>{c.actual_agent_avg_seconds}s (n={c.actual_agent_samples})</span>
+                                  <span>{c.actual_agent_avg_seconds}s</span>
                                   {c.predicted_agent_avg_minutes !== null && c.predicted_agent_avg_minutes !== undefined && (
                                     <div className="text-[10px] text-purple-600">
-                                      ~{c.predicted_agent_avg_minutes}m pred (n={c.predicted_agent_samples})
+                                      ~{c.predicted_agent_avg_minutes}m
                                     </div>
                                   )}
                                 </div>
                               ) : c.predicted_agent_avg_minutes !== null && c.predicted_agent_avg_minutes !== undefined ? (
-                                <span className="text-purple-700">~{c.predicted_agent_avg_minutes}m <span className="text-[10px] text-purple-500">(Predicted, n={c.predicted_agent_samples})</span></span>
+                                <span className="text-purple-700">~{c.predicted_agent_avg_minutes}m</span>
                               ) : (
-                                'No timed runs'
+                                'Human Only'
                               )}
                             </td>
                             <td className="py-2.5 px-4 font-mono font-bold">
                               {c.avg_effort_displaced_minutes !== null ? (
                                 <span className={c.avg_effort_displaced_minutes >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                                  {c.avg_effort_displaced_minutes >= 0 ? `+${c.avg_effort_displaced_minutes}m` : `${c.avg_effort_displaced_minutes}m`} (n={c.comparable_samples})
+                                  {c.avg_effort_displaced_minutes >= 0 ? `+${c.avg_effort_displaced_minutes}m` : `${c.avg_effort_displaced_minutes}m`}
+                                </span>
+                              ) : c.projected_effort_displaced_minutes !== null && c.projected_effort_displaced_minutes !== undefined ? (
+                                <span className="text-purple-700 font-semibold">
+                                  ~{c.projected_effort_displaced_minutes}m
                                 </span>
                               ) : (
                                 <span className="text-slate-400 font-normal">Unavailable</span>
