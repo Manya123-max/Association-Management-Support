@@ -203,6 +203,7 @@ export function EffortBenchmarkPage() {
   const capCov = overview?.capability_coverage;
   const effortComp = overview?.human_vs_ai_comparison;
   const oppData = overview?.automation_opportunity;
+  const predAnalytics = overview?.predictive_analytics;
   const filterOpts = overview?.filter_options || { clusters: [], priorities: [], tiers: [] };
 
   return (
@@ -709,8 +710,9 @@ export function EffortBenchmarkPage() {
 
                 {/* Fair Cohort Comparison by Cluster */}
                 <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
-                    Fair Cohort Comparison by Cluster (Grouped to prevent comparing unrelated ticket types)
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 flex-wrap text-xs">
+                    <span className="font-bold text-slate-700">Fair Cohort Comparison by Cluster (Grouped to prevent comparing unrelated ticket types)</span>
+                    <span className="text-[11px] text-slate-500 font-mono">n = number of tickets in cohort with that measurement</span>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
@@ -737,12 +739,25 @@ export function EffortBenchmarkPage() {
                             <td className="py-2.5 px-3 font-mono text-blue-700">
                               {c.human_active_effort_avg_minutes !== null
                                 ? `${c.human_active_effort_avg_minutes}m (n=${c.human_active_effort_samples})`
-                                : 'Not reported'}
+                                : c.predicted_human_effort_avg_minutes !== null && c.predicted_human_effort_avg_minutes !== undefined
+                                  ? <span className="text-purple-700">~{c.predicted_human_effort_avg_minutes}m <span className="text-[10px] text-purple-500">(Predicted, n={c.predicted_human_effort_samples})</span></span>
+                                  : 'Not reported'}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-indigo-700">
-                              {c.actual_agent_avg_seconds !== null
-                                ? `${c.actual_agent_avg_seconds}s (n=${c.actual_agent_samples})`
-                                : 'No timed runs'}
+                              {c.actual_agent_avg_seconds !== null ? (
+                                <div>
+                                  <span>{c.actual_agent_avg_seconds}s (n={c.actual_agent_samples})</span>
+                                  {c.predicted_agent_avg_minutes !== null && c.predicted_agent_avg_minutes !== undefined && (
+                                    <div className="text-[10px] text-purple-600">
+                                      ~{c.predicted_agent_avg_minutes}m pred (n={c.predicted_agent_samples})
+                                    </div>
+                                  )}
+                                </div>
+                              ) : c.predicted_agent_avg_minutes !== null && c.predicted_agent_avg_minutes !== undefined ? (
+                                <span className="text-purple-700">~{c.predicted_agent_avg_minutes}m <span className="text-[10px] text-purple-500">(Predicted, n={c.predicted_agent_samples})</span></span>
+                              ) : (
+                                'No timed runs'
+                              )}
                             </td>
                             <td className="py-2.5 px-4 font-mono font-bold">
                               {c.avg_effort_displaced_minutes !== null ? (
@@ -759,6 +774,111 @@ export function EffortBenchmarkPage() {
                     </table>
                   </div>
                 </div>
+
+                {/* Predictive Benchmark Engine Summary & Model Reliability */}
+                {predAnalytics?.summary && (
+                  <div className="p-4 rounded-xl border border-purple-200/80 bg-purple-50/30 space-y-4">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <h4 className="text-xs font-bold text-purple-950 uppercase tracking-wider">
+                          Predictive Benchmark Coverage &amp; Model Reliability
+                        </h4>
+                        <p className="text-[11px] text-purple-800/80 mt-0.5">
+                          Evidence-based predictions for missing human active effort and unexecuted AI tickets. Strictly separated from realized actuals.
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-purple-100 text-purple-800 border border-purple-200">
+                        PREDICTIVE ENGINE
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                      <div className="p-3 rounded-lg bg-white border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Human Effort Coverage</div>
+                        <div className="font-mono font-bold text-slate-900 mt-1">
+                          {predAnalytics.summary.human_actual_available || 0} actual &bull; {predAnalytics.summary.human_predicted || 0} predicted
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          {predAnalytics.summary.human_skipped_insufficient || 0} insufficient data
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-white border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">AI Execution Coverage</div>
+                        <div className="font-mono font-bold text-indigo-700 mt-1">
+                          {predAnalytics.summary.agent_actual_available || 0} actual &bull; {predAnalytics.summary.agent_predicted || 0} predicted
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          {predAnalytics.summary.agent_skipped_unsupported || 0} unsupported &bull; {predAnalytics.summary.agent_skipped_insufficient || 0} no telemetry
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-white border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Human Effort Model</div>
+                        <div className="font-mono font-semibold text-slate-800 mt-1 truncate">
+                          {predAnalytics.models?.human_effort?.model_type || 'insufficient_data'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          MAE: {predAnalytics.models?.human_effort?.validation_metrics?.mae ?? 'N/A'}m &bull; n={predAnalytics.models?.human_effort?.training_sample_count ?? 0}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg bg-white border border-slate-200">
+                        <div className="text-[10px] font-bold uppercase text-slate-500">Agent Time Model</div>
+                        <div className="font-mono font-semibold text-slate-800 mt-1 truncate">
+                          {predAnalytics.models?.agent_execution?.model_type || 'insufficient_data'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          Validated Outcomes: {predAnalytics.accuracy?.total_validated_outcomes ?? 0}
+                        </div>
+                      </div>
+                    </div>
+
+                    {(predAnalytics.summary.skip_reasons || []).length > 0 && (
+                      <div className="text-[11px] text-amber-800 bg-amber-50/80 border border-amber-200 rounded-lg p-2.5 space-y-1">
+                        {predAnalytics.summary.skip_reasons.map((sr, i) => (
+                          <div key={i}>&bull; <strong>{sr.ticket_count} ticket(s)</strong> skipped: {sr.reason}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {(predAnalytics.projected_comparisons || []).length > 0 && (
+                      <div className="border border-purple-200 rounded-lg overflow-hidden bg-white">
+                        <div className="px-3 py-2 bg-purple-50/70 border-b border-purple-100 flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-purple-950">Projected Human vs. Agent Comparison (Estimated Only — Not Realized Savings)</span>
+                          <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-semibold">PROJECTED</span>
+                        </div>
+                        <div className="overflow-x-auto max-h-56">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] font-bold border-b border-slate-200">
+                              <tr>
+                                <th className="py-2 px-3">Ticket</th>
+                                <th className="py-2 px-3">Human Effort</th>
+                                <th className="py-2 px-3">Predicted Agent Time</th>
+                                <th className="py-2 px-3">Projected Difference</th>
+                                <th className="py-2 px-3">Confidence</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {predAnalytics.projected_comparisons.slice(0, 15).map((pr) => (
+                                <tr key={pr.ticket_id} className="hover:bg-slate-50 cursor-pointer" onClick={() => handleOpenDrilldown(pr.ticket_id)}>
+                                  <td className="py-2 px-3 font-mono font-bold text-purple-700">{pr.ticket_id}</td>
+                                  <td className="py-2 px-3 font-mono">
+                                    {pr.human_effort_minutes}m <span className="text-[10px] text-slate-400">({pr.human_provenance})</span>
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-indigo-700">
+                                    {pr.predicted_agent_minutes}m <span className="text-[10px] text-slate-400">({pr.agent_provenance})</span>
+                                  </td>
+                                  <td className="py-2 px-3 font-mono font-semibold text-purple-700">
+                                    ~{pr.projected_difference_minutes}m <span className="text-[10px] text-slate-400">(ESTIMATED)</span>
+                                  </td>
+                                  <td className="py-2 px-3 text-[11px]">{pr.agent_confidence || pr.human_confidence || 'LOW'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Similar-Ticket Supporting Evidence */}
                 {effortComp.similarity_supporting_evidence?.jira_matches && (
@@ -977,6 +1097,47 @@ export function EffortBenchmarkPage() {
                             <span className={f.passed ? 'text-emerald-700' : 'text-amber-700'}>{f.awarded}/{f.weight}</span>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">{f.reason}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Predictive Benchmark Evidence */}
+                {drilldownTicket.predictions && (
+                  <div className="p-4 rounded-xl border border-purple-200 bg-purple-50/30 space-y-3">
+                    <div className="font-bold text-purple-950">Predictive Benchmark Evidence</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {[
+                        { label: 'Human Active Effort Prediction', ev: drilldownTicket.predictions.human_effort_prediction },
+                        { label: 'AI Agent Execution Prediction', ev: drilldownTicket.predictions.agent_execution_prediction }
+                      ].map(({ label, ev }) => ev && (
+                        <div key={label} className="p-3 rounded-lg bg-white border border-slate-200 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-800 text-[11px]">{label}</span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
+                              {ev.prediction_status}
+                            </span>
+                          </div>
+                          <div className="font-mono font-bold text-sm text-purple-800">
+                            {ev.predicted_value !== null && ev.predicted_value !== undefined
+                              ? `${ev.predicted_value} ${ev.unit}`
+                              : ev.prediction_status}
+                            {ev.lower_interval !== null && ev.upper_interval !== null && (
+                              <span className="ml-2 text-[11px] font-normal text-slate-500">
+                                (Range: {ev.lower_interval}–{ev.upper_interval}m)
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-600">{ev.prediction_explanation}</div>
+                          <div className="text-[10px] font-mono text-slate-400">
+                            Method: {ev.prediction_method} &bull; Conf: {ev.confidence} ({Math.round((ev.confidence_score || 0) * 100)}%) &bull; Train n={ev.training_sample_count}
+                          </div>
+                          {(ev.limitations || []).length > 0 && (
+                            <div className="text-[10px] text-amber-700">
+                              Limitations: {ev.limitations.join(' ')}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>

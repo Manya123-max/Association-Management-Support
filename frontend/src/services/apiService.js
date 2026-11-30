@@ -926,6 +926,29 @@ export const apiService = {
 
   async deleteEffortDataset(datasetId) {
     return await api(`/effort-analysis/datasets/${datasetId}`, { method: 'DELETE' });
+  },
+
+  async getEffortPredictions(datasetId) {
+    return await api(`/effort-analysis/datasets/${datasetId}/predictions`);
+  },
+
+  async getTicketPredictionEvidence(datasetId, ticketId) {
+    return await api(`/effort-analysis/datasets/${datasetId}/tickets/${encodeURIComponent(ticketId)}/prediction`);
+  },
+
+  async recordTicketActualOutcome(datasetId, ticketId, payload) {
+    return await api(`/effort-analysis/datasets/${datasetId}/tickets/${encodeURIComponent(ticketId)}/actual-outcome`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getPredictionModels() {
+    return await api('/effort-analysis/predictions/models');
+  },
+
+  async evaluatePredictionModels() {
+    return await api('/effort-analysis/predictions/evaluate', { method: 'POST' });
   }
 };
 

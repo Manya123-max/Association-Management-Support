@@ -19,7 +19,8 @@ from app.services.sheet_parser_service import sheet_parser_service
 from app.services import agent_run_store as run_store
 from app.services.benchmark_capability_engine import benchmark_capability_engine
 from app.services.benchmark_analytics_service import benchmark_analytics_service
-from app.models.effort_benchmark_models import MeasurementSource
+from app.services.prediction_engine_service import prediction_engine_service
+from app.models.effort_benchmark_models import MeasurementSource, PredictionTarget
 
 logger = logging.getLogger("nexusops.effort_analysis")
 
@@ -249,6 +250,37 @@ class EffortAnalysisService:
             "tickets": analyzed_tickets
         }
         dataset["summary"] = self._compute_human_summary(analyzed_tickets)
+
+        # Run Predictive Benchmark Engine (non-destructive; never overwrites actuals)
+        try:
+            sync_runs = []
+            for r in run_store.get_all_runs():
+                dur_ms = r.get("duration_ms")
+                dur_sec = round(float(dur_ms) / 1000.0, 2) if isinstance(dur_ms, (int, float)) and dur_ms > 0 else None
+                cls_data = r.get("classification") or {}
+                sync_runs.append({
+                    "ticket_id": str(r.get("ticket_id") or "").strip().upper(),
+                    "summary": r.get("summary") or "",
+                    "priority": r.get("priority") or "Medium",
+                    "status": r.get("status"),
+                    "specialist_agent": cls_data.get("specialist_agent") or "CoordinatorAgent",
+                    "tier": cls_data.get("tier") or "L1",
+                    "agent_duration_seconds": dur_sec,
+                    "source": "agent_run_store",
+                })
+            pred_res = prediction_engine_service.predict_dataset(
+                dataset_id=dataset_id,
+                tickets=analyzed_tickets,
+                all_datasets={**self._datasets, dataset_id: {"tenant_id": tenant_id, "tickets": analyzed_tickets, "uploaded_at": dataset["uploaded_at"]}},
+                agent_benchmark={"solved_tickets": sync_runs, "all_runs": sync_runs},
+                tenant_id=tenant_id,
+            )
+            dataset["prediction_summary"] = pred_res["summary"]
+            dataset["prediction_models"] = pred_res["models"]
+            dataset["prediction_engine_version"] = "2.1.0-sg"
+        except Exception as pe:
+            logger.warning(f"[EffortAnalysis] Predictive engine skipped on upload: {pe}")
+            dataset["prediction_summary"] = {"error": str(pe)}
 
         self._datasets[dataset_id] = dataset
         self._save_store()
@@ -744,9 +776,31 @@ class EffortAnalysisService:
         self._ensure_capability_assessments(ds)
         agent_benchmark = await self.get_actual_agent_solved_benchmark()
 
+        # Lazily run or refresh predictions if missing or outdated on dataset
+        tickets_list = ds.get("tickets", [])
+        if tickets_list and (
+            not ds.get("prediction_summary")
+            or not tickets_list[0].get("predictions")
+            or ds.get("prediction_engine_version") != "2.1.0-sg"
+        ):
+            try:
+                pred_res = prediction_engine_service.predict_dataset(
+                    dataset_id=dataset_id,
+                    tickets=tickets_list,
+                    all_datasets=self._datasets,
+                    agent_benchmark=agent_benchmark,
+                    tenant_id=tenant_id,
+                )
+                ds["prediction_summary"] = pred_res["summary"]
+                ds["prediction_models"] = pred_res["models"]
+                ds["prediction_engine_version"] = "2.1.0-sg"
+                self._save_store()
+            except Exception as pe:
+                logger.warning(f"[EffortAnalysis] Lazy predictive backfill failed: {pe}")
+
         # Enrich all tickets with real execution records before filtering
         all_enriched = benchmark_analytics_service.build_execution_records(
-            ds.get("tickets", []), agent_benchmark
+            tickets_list, agent_benchmark
         )
 
         f = filters or {}
@@ -772,6 +826,33 @@ class EffortAnalysisService:
             agent_benchmark=agent_benchmark
         )
 
+        # Build projected comparisons strictly from predicted values (never mixed with realized savings)
+        projected_rows = []
+        for t in filtered:
+            preds = t.get("predictions") or {}
+            he = t.get("human_effort") or {}
+            ph = preds.get("predicted_human_active_effort_minutes")
+            pa = preds.get("predicted_agent_execution_minutes")
+            ah = he.get("active_human_minutes")
+            eff_h = ah if ah is not None else ph
+            if eff_h is not None and pa is not None:
+                projected_rows.append({
+                    "ticket_id": t.get("ticket_id"),
+                    "title": t.get("title"),
+                    "human_effort_minutes": eff_h,
+                    "human_provenance": "HUMAN_REPORTED" if ah is not None else "PREDICTED",
+                    "predicted_agent_minutes": pa,
+                    "agent_provenance": "PREDICTED",
+                    "projected_difference_minutes": round(eff_h - pa, 2),
+                    "human_confidence": (preds.get("human_effort_prediction") or {}).get("confidence"),
+                    "agent_confidence": (preds.get("agent_execution_prediction") or {}).get("confidence"),
+                    "is_projected_estimate": True,
+                })
+
+        accuracy_report = prediction_engine_service.get_accuracy_report(
+            tenant_id=tenant_id, dataset_id=dataset_id
+        )
+
         return {
             "dataset_id": dataset_id,
             "filename": ds.get("filename"),
@@ -791,6 +872,12 @@ class EffortAnalysisService:
             "capability_coverage": benchmark_analytics_service.compute_capability_coverage(filtered),
             "human_vs_ai_comparison": benchmark_analytics_service.compute_human_vs_ai_comparison(filtered, agent_benchmark, similarity_analysis),
             "automation_opportunity": benchmark_analytics_service.compute_automation_opportunity(filtered),
+            "predictive_analytics": {
+                "summary": ds.get("prediction_summary", {}),
+                "models": ds.get("prediction_models", {}),
+                "accuracy": accuracy_report,
+                "projected_comparisons": projected_rows[:100],
+            },
             "tickets_preview": filtered[:200]
         }
 

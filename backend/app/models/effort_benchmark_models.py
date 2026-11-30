@@ -149,3 +149,171 @@ class AutomationOpportunity(BaseModel):
     recommended_capability_improvement: str = ""
     is_projected_estimate: bool = True
     provenance: MeasurementSource = MeasurementSource.ESTIMATED
+
+
+# =====================================================================
+# Predictive Benchmark Engine Schemas (Effort Benchmark 2.0 Extension)
+# =====================================================================
+
+class PredictionTarget(str, Enum):
+    HUMAN_ACTIVE_EFFORT = "predicted_human_active_effort_minutes"
+    AGENT_EXECUTION_TIME = "predicted_agent_execution_minutes"
+
+
+class PredictionStatus(str, Enum):
+    PREDICTED = "PREDICTED"
+    ACTUAL_AVAILABLE = "ACTUAL_AVAILABLE"
+    ESTIMATION_ONLY = "ESTIMATION_ONLY"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+    NOT_SUPPORTED = "NOT_SUPPORTED"
+    INVALID_TARGET = "INVALID_TARGET"
+    PREDICTION_FAILED = "PREDICTION_FAILED"
+
+
+class AgentExecutionPredictability(str, Enum):
+    EXECUTION_SUPPORTED = "EXECUTION_SUPPORTED"
+    EXECUTION_PREDICTABLE_LOW_EVIDENCE = "EXECUTION_PREDICTABLE_LOW_EVIDENCE"
+    APPROVAL_GATED = "APPROVAL_GATED"
+    HUMAN_DEPENDENT = "HUMAN_DEPENDENT"
+    NOT_PREDICTABLE = "NOT_PREDICTABLE"
+
+
+class PredictionConfidenceLevel(str, Enum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+    INSUFFICIENT = "INSUFFICIENT"
+
+
+class TicketFeatureSnapshot(BaseModel):
+    ticket_id: str
+    cluster_id: int
+    cluster_name: str
+    subtype: str
+    specialist_agent: str
+    governance_tier: str
+    priority: str
+    complexity_level: str = "MEDIUM"  # LOW | MEDIUM | HIGH
+    security_risk: str = "LOW"        # LOW | MEDIUM | HIGH
+    # Scope features
+    users_affected: int = 1
+    records_affected: int = 1
+    salesforce_objects_count: int = 1
+    systems_involved_count: int = 1
+    environments_count: int = 1
+    # Task characteristics
+    operations: List[str] = Field(default_factory=list)
+    # Operational complexity flags
+    requires_diagnosis: bool = False
+    requires_logs: bool = False
+    requires_code_investigation: bool = False
+    requires_integration_investigation: bool = False
+    requires_data_reconciliation: bool = False
+    requires_multi_step: bool = False
+    requires_approval: bool = False
+    requires_external_dependencies: bool = False
+    requires_rollback_planning: bool = False
+    # Knowledge & SOP coverage
+    playbook_available: bool = False
+    golden_kb_match_count: int = 0
+    # Text / quality metrics
+    text_word_count: int = 0
+    feature_completeness: float = Field(default=0.0, ge=0.0, le=1.0)
+    data_quality_flags: List[str] = Field(default_factory=list)
+
+
+class SimilarTicketEvidenceItem(BaseModel):
+    ticket_id: str
+    title: str
+    similarity_score: float
+    target_value_minutes: Optional[float] = None
+    provenance: str = MeasurementSource.UNKNOWN.value
+    cluster_name: Optional[str] = None
+    subtype: Optional[str] = None
+
+
+class PredictionEvidenceRecord(BaseModel):
+    prediction_id: str
+    ticket_id: str
+    dataset_id: Optional[str] = None
+    tenant_id: str = "tenant_default"
+    prediction_target: PredictionTarget
+    predicted_value: Optional[float] = None
+    unit: str = "minutes"
+    p50_value: Optional[float] = None
+    p90_value: Optional[float] = None
+    lower_interval: Optional[float] = None
+    upper_interval: Optional[float] = None
+    interval_method: str = "unavailable_insufficient_validation_data"
+    prediction_status: PredictionStatus = PredictionStatus.INSUFFICIENT_DATA
+    agent_predictability: Optional[AgentExecutionPredictability] = None
+    confidence: PredictionConfidenceLevel = PredictionConfidenceLevel.INSUFFICIENT
+    confidence_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    prediction_method: str = "none"
+    model_name: str = "none"
+    model_version: str = "2.0.0"
+    model_training_date: Optional[str] = None
+    training_sample_count: int = 0
+    relevant_sample_count: int = 0
+    similar_ticket_count: int = 0
+    similar_ticket_references: List[SimilarTicketEvidenceItem] = Field(default_factory=list)
+    similarity_evidence_score: Optional[float] = None
+    feature_completeness: float = Field(default=0.0, ge=0.0, le=1.0)
+    data_quality_flags: List[str] = Field(default_factory=list)
+    validation_mae_minutes: Optional[float] = None
+    subcomponents_minutes: Dict[str, Optional[float]] = Field(default_factory=dict)
+    prediction_explanation: str = ""
+    limitations: List[str] = Field(default_factory=list)
+    source_provenance: MeasurementSource = MeasurementSource.ESTIMATED
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class PredictionModelMetrics(BaseModel):
+    train_sample_count: int = 0
+    validation_sample_count: int = 0
+    test_sample_count: int = 0
+    mae: Optional[float] = None
+    median_ae: Optional[float] = None
+    rmse: Optional[float] = None
+    wape: Optional[float] = None
+    r2: Optional[float] = None
+    interval_coverage_pct: Optional[float] = None
+    baseline_mae: Optional[float] = None
+    beats_baseline: bool = False
+
+
+class PredictionModelMetadata(BaseModel):
+    model_id: str
+    target: PredictionTarget
+    model_type: str
+    version: str
+    training_timestamp: str = Field(default_factory=utc_now_iso)
+    training_data_range: Optional[str] = None
+    training_sample_count: int = 0
+    feature_schema: List[str] = Field(default_factory=list)
+    validation_metrics: PredictionModelMetrics = Field(default_factory=PredictionModelMetrics)
+    model_status: str = "INSUFFICIENT_DATA"  # ACTIVE | FALLBACK_ONLY | INSUFFICIENT_DATA
+    deployment_status: str = "NOT_DEPLOYED"   # DEPLOYED | BASELINE_ACTIVE | NOT_DEPLOYED
+    notes: str = ""
+
+
+class PredictionActualOutcome(BaseModel):
+    outcome_id: str
+    prediction_id: str
+    ticket_id: str
+    dataset_id: Optional[str] = None
+    tenant_id: str = "tenant_default"
+    prediction_target: PredictionTarget
+    predicted_value: Optional[float] = None
+    actual_value: float
+    outcome_provenance: MeasurementSource
+    signed_error: Optional[float] = None     # predicted - actual
+    absolute_error: Optional[float] = None   # |predicted - actual|
+    percentage_error: Optional[float] = None
+    within_interval: Optional[bool] = None
+    model_version: str = "2.0.0"
+    prediction_method: str = "unknown"
+    cohort: str = "Unclassified"
+    outcome_timestamp: str = Field(default_factory=utc_now_iso)
+    evaluation_status: str = "EVALUATED"
+

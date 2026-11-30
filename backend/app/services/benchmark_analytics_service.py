@@ -465,19 +465,36 @@ class BenchmarkAnalyticsService:
         avg_res_duration_hrs = round(sum(res_durations_hrs) / len(res_durations_hrs), 2) if res_durations_hrs else None
         avg_active_effort_min = round(sum(active_efforts_min) / len(active_efforts_min), 1) if active_efforts_min else None
 
+        predicted_efforts_min = [
+            float(t["predictions"]["predicted_human_active_effort_minutes"])
+            for t in tickets
+            if (t.get("predictions") or {}).get("predicted_human_active_effort_minutes") is not None
+        ]
+        avg_pred_effort_min = round(sum(predicted_efforts_min) / len(predicted_efforts_min), 1) if predicted_efforts_min else None
+
+        predicted_agent_mins = [
+            float(t["predictions"]["predicted_agent_execution_minutes"])
+            for t in tickets
+            if (t.get("predictions") or {}).get("predicted_agent_execution_minutes") is not None
+        ]
+        avg_pred_agent_min = round(sum(predicted_agent_mins) / len(predicted_agent_mins), 2) if predicted_agent_mins else None
+
         # Cohort breakdown by cluster (fair comparison within same cluster)
         cohorts: Dict[str, Dict[str, Any]] = {}
         for t in tickets:
             ca = t.get("capability_assessment") or {}
             ex = t.get("execution_record") or {}
             he = t.get("human_effort") or {}
+            preds = t.get("predictions") or {}
             cl = ca.get("cluster_name") or "Unclassified"
             c = cohorts.setdefault(cl, {
                 "cluster_name": cl,
                 "ticket_count": 0,
                 "duration_samples": [],
                 "active_samples": [],
+                "pred_human_samples": [],
                 "agent_sec_samples": [],
+                "pred_agent_min_samples": [],
                 "residual_samples": [],
                 "displaced_samples": []
             })
@@ -486,8 +503,12 @@ class BenchmarkAnalyticsService:
                 c["duration_samples"].append(he["duration_hours"])
             if he.get("active_human_minutes") is not None:
                 c["active_samples"].append(he["active_human_minutes"])
+            elif preds.get("predicted_human_active_effort_minutes") is not None:
+                c["pred_human_samples"].append(float(preds["predicted_human_active_effort_minutes"]))
             if ex.get("execution_time_seconds") is not None:
                 c["agent_sec_samples"].append(ex["execution_time_seconds"])
+            elif preds.get("predicted_agent_execution_minutes") is not None:
+                c["pred_agent_min_samples"].append(float(preds["predicted_agent_execution_minutes"]))
             if ex.get("residual_human_minutes") is not None:
                 c["residual_samples"].append(ex["residual_human_minutes"])
             if ex.get("effort_displaced_minutes") is not None:
@@ -497,7 +518,9 @@ class BenchmarkAnalyticsService:
         for cl, c in cohorts.items():
             d_n = len(c["duration_samples"])
             a_n = len(c["active_samples"])
+            ph_n = len(c["pred_human_samples"])
             ag_n = len(c["agent_sec_samples"])
+            pa_n = len(c["pred_agent_min_samples"])
             comp_n = len(c["displaced_samples"])
             cohort_rows.append({
                 "cluster_name": cl,
@@ -506,13 +529,67 @@ class BenchmarkAnalyticsService:
                 "human_resolution_duration_samples": d_n,
                 "human_active_effort_avg_minutes": round(sum(c["active_samples"]) / a_n, 1) if a_n else None,
                 "human_active_effort_samples": a_n,
+                "predicted_human_effort_avg_minutes": round(sum(c["pred_human_samples"]) / ph_n, 1) if ph_n else None,
+                "predicted_human_effort_samples": ph_n,
                 "actual_agent_avg_seconds": round(sum(c["agent_sec_samples"]) / ag_n, 2) if ag_n else None,
                 "actual_agent_samples": ag_n,
+                "predicted_agent_avg_minutes": round(sum(c["pred_agent_min_samples"]) / pa_n, 3) if pa_n else None,
+                "predicted_agent_samples": pa_n,
                 "residual_human_avg_minutes": round(sum(c["residual_samples"]) / len(c["residual_samples"]), 1) if c["residual_samples"] else None,
                 "avg_effort_displaced_minutes": round(sum(c["displaced_samples"]) / comp_n, 1) if comp_n else None,
                 "comparable_samples": comp_n
             })
         cohort_rows.sort(key=lambda x: x["ticket_count"], reverse=True)
+
+        if active_efforts_min:
+            human_effort_card = {
+                "metric": "Human Active Effort (Explicitly Reported)",
+                "value": f"{avg_active_effort_min} mins",
+                "sample_size": len(active_efforts_min),
+                "source": MeasurementSource.HUMAN_REPORTED.value,
+                "note": "Explicitly reported active effort from uploaded sheet."
+            }
+        elif predicted_efforts_min:
+            human_effort_card = {
+                "metric": "Human Active Effort (Model Predicted)",
+                "value": f"~{avg_pred_effort_min} mins",
+                "sample_size": len(predicted_efforts_min),
+                "source": MeasurementSource.ESTIMATED.value,
+                "note": "Predicted via trained ML/similarity model (not provided in sheet)."
+            }
+        else:
+            human_effort_card = {
+                "metric": "Human Active Effort (Explicitly Reported)",
+                "value": "Unavailable (not provided in sheet)",
+                "sample_size": 0,
+                "source": MeasurementSource.UNKNOWN.value,
+                "note": "Only populated when sheet provides effort columns or sufficient training data exists."
+            }
+
+        if agent_benchmark.get("avg_agent_duration_seconds") is not None:
+            agent_exec_card = {
+                "metric": "Actual Agent Execution Time (Jira Solved Runs)",
+                "value": f"{agent_benchmark.get('avg_agent_duration_seconds')}s",
+                "sample_size": agent_benchmark.get("timed_agent_runs_count", 0),
+                "source": MeasurementSource.ACTUAL_TELEMETRY.value,
+                "note": "Measured from real AgentRun execution telemetry."
+            }
+        elif predicted_agent_mins:
+            agent_exec_card = {
+                "metric": "Predicted Agent Execution Time (Solution Guide)",
+                "value": f"~{avg_pred_agent_min} mins",
+                "sample_size": len(predicted_agent_mins),
+                "source": MeasurementSource.ESTIMATED.value,
+                "note": "Derived from Solution Guide steps & tools (no timed AgentRun telemetry yet)."
+            }
+        else:
+            agent_exec_card = {
+                "metric": "Actual Agent Execution Time (Jira Solved Runs)",
+                "value": "Unavailable",
+                "sample_size": 0,
+                "source": MeasurementSource.UNKNOWN.value,
+                "note": "No timed AgentRun telemetry or Solution Guide predictions available."
+            }
 
         return {
             "provenance_metrics": [
@@ -523,23 +600,8 @@ class BenchmarkAnalyticsService:
                     "source": MeasurementSource.HISTORICAL_DATASET.value,
                     "note": "Calendar elapsed time, not active hands-on effort."
                 },
-                {
-                    "metric": "Human Active Effort (Explicitly Reported)",
-                    "value": f"{avg_active_effort_min} mins" if avg_active_effort_min is not None else "Unavailable (not provided in sheet)",
-                    "sample_size": len(active_efforts_min),
-                    "source": MeasurementSource.HUMAN_REPORTED.value if active_efforts_min else MeasurementSource.UNKNOWN.value,
-                    "note": "Only populated when sheet explicitly provides effort/hours-spent columns."
-                },
-                {
-                    "metric": "Actual Agent Execution Time (Jira Solved Runs)",
-                    "value": (
-                        f"{agent_benchmark.get('avg_agent_duration_seconds')}s"
-                        if agent_benchmark.get("avg_agent_duration_seconds") is not None else "Unavailable"
-                    ),
-                    "sample_size": agent_benchmark.get("timed_agent_runs_count", 0),
-                    "source": MeasurementSource.ACTUAL_TELEMETRY.value,
-                    "note": "Measured from real AgentRun execution telemetry."
-                }
+                human_effort_card,
+                agent_exec_card
             ],
             "cohort_comparisons": cohort_rows,
             "similarity_supporting_evidence": similarity_analysis

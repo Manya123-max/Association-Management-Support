@@ -10,10 +10,12 @@ Provides tenant-isolated endpoints for:
 
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, Body, status
 
 from app.core.auth import get_current_user, get_current_tenant_id
 from app.services.effort_analysis_service import effort_analysis_service
+from app.services.prediction_engine_service import prediction_engine_service
+from app.models.effort_benchmark_models import MeasurementSource, PredictionTarget
 
 logger = logging.getLogger("nexusops.effort_analysis_api")
 
@@ -280,7 +282,115 @@ async def delete_benchmark_dataset(
     tenant_id: str = Depends(get_current_tenant_id)
 ):
     """Deletes an uploaded benchmark dataset for the authorized tenant."""
-    deleted = effort_analysis_service.delete_dataset(dataset_id, tenant_id=tenant_id)
+    deleted = effort_analysis_service.delete_dataset(dataset_id, tenant_id=_resolve_tenant(tenant_id))
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dataset '{dataset_id}' not found.")
     return {"deleted": True, "dataset_id": dataset_id}
+
+
+# =====================================================================
+# Predictive Benchmark Engine Endpoints
+# =====================================================================
+
+@router.get("/datasets/{dataset_id}/predictions", response_model=Dict[str, Any])
+async def get_dataset_predictions(
+    dataset_id: str,
+    tenant_id: str = Depends(get_current_tenant_id)
+):
+    """Returns prediction summary, model metadata, accuracy metrics, and per-ticket prediction evidence."""
+    resolved_tenant = _resolve_tenant(tenant_id)
+    try:
+        ov = await effort_analysis_service.get_overview_v2(dataset_id=dataset_id, tenant_id=resolved_tenant)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(ve))
+    return {
+        "dataset_id": dataset_id,
+        "predictive_analytics": ov.get("predictive_analytics", {}),
+        "records": prediction_engine_service.get_dataset_predictions(dataset_id, tenant_id=resolved_tenant),
+    }
+
+
+@router.get("/datasets/{dataset_id}/tickets/{ticket_id}/prediction", response_model=Dict[str, Any])
+async def get_ticket_prediction_evidence(
+    dataset_id: str,
+    ticket_id: str,
+    tenant_id: str = Depends(get_current_tenant_id)
+):
+    """Returns detailed prediction evidence and feature snapshot for a single ticket."""
+    resolved_tenant = _resolve_tenant(tenant_id)
+    res = await effort_analysis_service.get_ticket_drilldown(dataset_id, ticket_id, tenant_id=resolved_tenant)
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Ticket '{ticket_id}' not found.")
+    return {
+        "dataset_id": dataset_id,
+        "ticket_id": res.get("ticket_id"),
+        "feature_snapshot": res.get("feature_snapshot"),
+        "predictions": res.get("predictions"),
+    }
+
+
+@router.post("/datasets/{dataset_id}/tickets/{ticket_id}/actual-outcome", response_model=Dict[str, Any])
+async def record_ticket_actual_outcome(
+    dataset_id: str,
+    ticket_id: str,
+    payload: Dict[str, Any] = Body(...),
+    tenant_id: str = Depends(get_current_tenant_id)
+):
+    """Records an actual observed human effort or agent execution time against an immutable prediction."""
+    resolved_tenant = _resolve_tenant(tenant_id)
+    ds = effort_analysis_service.get_dataset(dataset_id, tenant_id=resolved_tenant)
+    if not ds:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dataset '{dataset_id}' not found.")
+
+    raw_target = str(payload.get("target") or PredictionTarget.HUMAN_ACTIVE_EFFORT.value)
+    try:
+        target = PredictionTarget(raw_target)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid prediction target '{raw_target}'.")
+
+    raw_val = payload.get("actual_value_minutes")
+    if raw_val is None or not isinstance(raw_val, (int, float)) or raw_val <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="actual_value_minutes must be > 0.")
+
+    raw_prov = str(payload.get("provenance") or MeasurementSource.HUMAN_REPORTED.value)
+    try:
+        prov = MeasurementSource(raw_prov)
+    except ValueError:
+        prov = MeasurementSource.HUMAN_REPORTED
+
+    try:
+        outcome = prediction_engine_service.record_actual_outcome(
+            dataset_id=dataset_id,
+            ticket_id=ticket_id,
+            target=target,
+            actual_value=float(raw_val),
+            provenance=prov,
+            tenant_id=resolved_tenant,
+            cohort=str(payload.get("cohort") or "Unclassified"),
+        )
+        return outcome.model_dump()
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(ve))
+
+
+@router.get("/predictions/models", response_model=Dict[str, Any])
+async def get_prediction_models_and_accuracy(tenant_id: str = Depends(get_current_tenant_id)):
+    """Returns registered prediction model metadata, validation metrics, and accuracy report."""
+    return prediction_engine_service.get_accuracy_report(tenant_id=_resolve_tenant(tenant_id))
+
+
+@router.post("/predictions/evaluate", response_model=Dict[str, Any])
+async def evaluate_and_retrain_prediction_models(tenant_id: str = Depends(get_current_tenant_id)):
+    """Re-evaluates prediction models chronologically against verified tenant training data."""
+    resolved_tenant = _resolve_tenant(tenant_id)
+    agent_benchmark = await effort_analysis_service.get_actual_agent_solved_benchmark()
+    human_corpus = prediction_engine_service.build_human_training_corpus(
+        effort_analysis_service._datasets, tenant_id=resolved_tenant
+    )
+    agent_corpus = prediction_engine_service.build_agent_training_corpus(agent_benchmark)
+    h_meta, _, _ = prediction_engine_service.train_and_evaluate(human_corpus, PredictionTarget.HUMAN_ACTIVE_EFFORT)
+    a_meta, _, _ = prediction_engine_service.train_and_evaluate(agent_corpus, PredictionTarget.AGENT_EXECUTION_TIME)
+    return {
+        "human_effort_model": h_meta.model_dump(),
+        "agent_execution_model": a_meta.model_dump(),
+    }

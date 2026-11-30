@@ -435,5 +435,74 @@ class BenchmarkDatasetRecord(Base):
     tenant = relationship("Tenant", lazy="selectin")
 
 
+class PredictionRecord(Base):
+    """
+    Immutable prediction & evidence record for Effort Benchmark 2.0 Predictive Engine.
+    Never overwrites original uploaded human effort or actual agent telemetry.
+    """
+    __tablename__ = "benchmark_predictions"
+
+    id = Column(String(64), primary_key=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    dataset_id = Column(String(64), nullable=True, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    prediction_target = Column(String(64), nullable=False, index=True)
+    predicted_value = Column(Float, nullable=True)
+    lower_bound = Column(Float, nullable=True)
+    upper_bound = Column(Float, nullable=True)
+    confidence_level = Column(String(32), default="INSUFFICIENT", nullable=False)
+    status = Column(String(32), default="INSUFFICIENT_DATA", nullable=False, index=True)
+    prediction_method = Column(String(64), default="none", nullable=False)
+    model_version = Column(String(32), default="2.0.0", nullable=False)
+    feature_snapshot = Column(JSON, default=dict)
+    evidence_json = Column(JSON, default=dict)
+    explanation = Column(Text, default="")
+    provenance = Column(String(32), default="ESTIMATED", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (
+        Index("ix_pred_tenant_dataset_ticket", "tenant_id", "dataset_id", "ticket_id"),
+    )
+
+    tenant = relationship("Tenant", lazy="selectin")
+
+
+class PredictionModelMetadataRecord(Base):
+    """Stores trained model versions, chronological validation metrics, and activation status."""
+    __tablename__ = "benchmark_prediction_models"
+
+    id = Column(String(64), primary_key=True)
+    target = Column(String(64), nullable=False, index=True)
+    model_type = Column(String(64), nullable=False)
+    version = Column(String(32), nullable=False)
+    training_timestamp = Column(DateTime(timezone=True), default=utc_now)
+    training_sample_count = Column(Integer, default=0, nullable=False)
+    feature_schema = Column(JSON, default=list)
+    validation_metrics = Column(JSON, default=dict)
+    model_status = Column(String(32), default="INSUFFICIENT_DATA", nullable=False)
+    deployment_status = Column(String(32), default="NOT_DEPLOYED", nullable=False)
+
+
+class PredictionActualOutcomeRecord(Base):
+    """Tracks actual outcomes arriving later against immutable predictions for MAE/bias feedback."""
+    __tablename__ = "benchmark_prediction_outcomes"
+
+    id = Column(String(64), primary_key=True)
+    prediction_id = Column(String(64), ForeignKey("benchmark_predictions.id", ondelete="CASCADE"), nullable=False, index=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    prediction_target = Column(String(64), nullable=False)
+    predicted_value = Column(Float, nullable=True)
+    actual_value = Column(Float, nullable=False)
+    outcome_provenance = Column(String(32), nullable=False)
+    signed_error = Column(Float, nullable=True)
+    absolute_error = Column(Float, nullable=True)
+    evaluation_status = Column(String(32), default="EVALUATED", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+
+    tenant = relationship("Tenant", lazy="selectin")
+
+
+
 
 
