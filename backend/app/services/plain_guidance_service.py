@@ -679,6 +679,100 @@ class PlainGuidanceService:
                 similar_tickets=similar_tickets[:5]
             )
 
+        # 3b. CODE ENGINEERING / APEX CASE (e.g. CRAFT-14)
+        combined_lower = f"{summary}\n{description}".lower()
+        is_code_engineering = any(
+            kw in combined_lower
+            for kw in (
+                "apex",
+                "trigger",
+                "validation",
+                "class",
+                "code",
+                "pull request",
+                "github",
+                "repository",
+                "discount",
+                "handler",
+                "lwc",
+                "visualforce",
+                "test class",
+            )
+        )
+        if is_code_engineering:
+            have_ready = [
+                HaveReadyItem(label="Jira Ticket", value=issue_key),
+                HaveReadyItem(label="Target Repository", value="Mapped GitHub repository (via GitHub Integrations)"),
+                HaveReadyItem(label="Verification Scope", value="Apex class/trigger logic and unit test suite"),
+            ]
+            steps = [
+                ManualStep(
+                    title="Inspect the Apex class or trigger in GitHub",
+                    instructions=(
+                        f"Open the mapped GitHub repository for {issue_key} (or click 'Investigate Code' / 'PR #1' in this workspace) "
+                        "to review the relevant Apex class, trigger, and existing unit tests."
+                    ),
+                    expected_result="You can see the exact Apex file and line(s) responsible for the behavior.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+                ManualStep(
+                    title="Review the proposed code change and unit tests",
+                    instructions=(
+                        "Verify that the fix enforces the required business rule (such as boundary/validation checks) "
+                        "and includes covering Apex test methods for both valid and invalid inputs."
+                    ),
+                    expected_result="All new and existing Apex unit tests pass in the sandbox/CI check.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+                ManualStep(
+                    title="Approve and merge the Pull Request",
+                    instructions=(
+                        "Review the diff in the opened GitHub Pull Request, confirm there are no unintended side effects "
+                        "on related Salesforce objects, and merge the PR to the target branch."
+                    ),
+                    expected_result="The Pull Request is merged cleanly with passing checks.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+                ManualStep(
+                    title="Deploy to Salesforce and verify in Object Manager",
+                    instructions=(
+                        "Deploy the merged metadata/Apex changes to the target Salesforce org, test the scenario on a sample record, "
+                        "and update the Jira ticket status to Done."
+                    ),
+                    link=StepLink(label="Open Object Manager in Salesforce", url=setup_links["object_manager"]),
+                    expected_result="The rule behaves as expected in Salesforce and the Jira ticket is closed.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+            ]
+            troubleshooting = [
+                TroubleshootingItem(
+                    problem="GitHub repository is not detected for this Jira project.",
+                    what_to_do="Open GitHub Integrations, confirm the GitHub App installation is connected, and map the Jira project key to the target repository."
+                ),
+                TroubleshootingItem(
+                    problem="Apex deployment or test run fails in Salesforce.",
+                    what_to_do="Check the test failure log in the Pull Request or sandbox output for missing test data, validation rules, or governor limit issues."
+                ),
+            ]
+            return ManualGuideResponse(
+                summary=summary or f"Resolve code engineering request {issue_key}",
+                needs_approval=True,
+                before_you_start=BeforeYouStart(
+                    access_needed="GitHub repository write/PR review access and Salesforce developer/admin access",
+                    ask_if_missing="a lead engineer or Salesforce administrator on this project",
+                    have_ready=have_ready,
+                ),
+                steps=steps,
+                if_something_goes_wrong=troubleshooting,
+                evidence=ManualEvidence(
+                    similar_count=len(similar_tickets),
+                    verified_by="a lead engineer",
+                    verified_on=verified_on,
+                ),
+                no_manual=False,
+                similar_tickets=similar_tickets[:5],
+            )
+
         # 4. FALLBACK / UNMAPPED CASE (Safe Staging)
         return ManualGuideResponse(
             summary=summary,

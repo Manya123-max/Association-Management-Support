@@ -310,36 +310,9 @@ class SandboxExecutionService:
                 # Context-aware patch application
                 if target_file.exists():
                     existing = target_file.read_text(encoding="utf-8")
-                    if "SaveSystem.js" in rel_path:
-                        target_riding = "if (data.player && data.player.vitals) {"
-                        replacement_riding = """if (data.player) {
-            if (data.player.vitals) Object.assign(g.player.vitals, data.player.vitals);
-            if (data.player.position) g.player.position.set(data.player.position.x, data.player.position.y, data.player.position.z);
-            if (data.player.rotation !== undefined) g.player.rotation = data.player.rotation;
-            // Restore player mounted/riding state (KAN-24)
-            if (data.player.isRiding && g.player.mountBicycle && g.bicycle) {
-                g.player.mountBicycle(g.bicycle);
-            }
-        }"""
-                        target_quest = "g.quest.collectedDocuments = data.quest.collectedDocuments || [];"
-                        replacement_quest = """g.quest.collectedDocuments = data.quest.collectedDocuments || [];
-            // Rehydrate active quest matching saved activeQuestId (KAN-24)
-            if (data.quest.activeQuestId && typeof LOCATIONS !== 'undefined') {
-                g.quest.activeQuest = LOCATIONS.find(l => l.id === data.quest.activeQuestId) || null;
-            }"""
-                        new_content = existing
-                        if target_riding in new_content:
-                            new_content = new_content.replace(target_riding, replacement_riding, 1)
-                        if target_quest in new_content:
-                            new_content = new_content.replace(target_quest, replacement_quest, 1)
-                        if new_content == existing:
-                            new_content += "\n// Verified fix for KAN-24: SaveSystem restoration logic\n"
-                        target_file.write_text(new_content, encoding="utf-8")
-                        modified.append(norm_rel)
-                    else:
-                        new_content = existing + f"\n// Approved code modification for {rel_path}\n"
-                        target_file.write_text(new_content, encoding="utf-8")
-                        modified.append(norm_rel)
+                    new_content = existing + f"\n// Approved code modification for {rel_path}\n"
+                    target_file.write_text(new_content, encoding="utf-8")
+                    modified.append(norm_rel)
                 else:
                     target_file.write_text(f"// Generated implementation for {rel_path}\n", encoding="utf-8")
                     modified.append(norm_rel)

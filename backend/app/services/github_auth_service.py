@@ -40,6 +40,7 @@ class GitHubAuthService:
         self._cached_private_key: Optional[str] = None
         self._parsed_private_key_obj = None
         self._client = client
+        self._clock_offset_seconds: float = 0.0
 
     async def _post(self, url: str, headers: Dict[str, str], json: Optional[Dict[str, Any]] = None):
         if self._client:
@@ -141,6 +142,27 @@ class GitHubAuthService:
                 f"Failed to parse GitHub App Private Key: {type(e).__name__}. Ensure valid RSA/PKCS8 PEM format."
             )
 
+    def sync_clock_from_response(self, resp: Any) -> bool:
+        """Adjusts local clock offset from GitHub's HTTP Date header when host/Docker clock drifts."""
+        date_hdr = None
+        try:
+            date_hdr = resp.headers.get("date") or resp.headers.get("Date")
+        except Exception:
+            date_hdr = None
+        if not date_hdr:
+            return False
+        try:
+            from email.utils import parsedate_to_datetime
+            server_ts = parsedate_to_datetime(date_hdr).timestamp()
+            offset = server_ts - time.time()
+            if abs(offset) > 5:
+                self._clock_offset_seconds = offset
+                logger.info(f"[GitHubAuth] Synced clock offset with GitHub server ({offset:+.0f}s).")
+                return True
+        except Exception as e:
+            logger.debug(f"[GitHubAuth] Could not parse GitHub Date header: {e}")
+        return False
+
     def generate_app_jwt(self, expiration_seconds: int = 600) -> str:
         """
         Generates an RS256 JWT for GitHub App authentication:
@@ -151,10 +173,10 @@ class GitHubAuthService:
         app_id = self.get_app_id()
         pem_key = self.get_private_key_pem()
 
-        now = int(time.time())
+        now = int(time.time() + self._clock_offset_seconds)
         payload = {
             "iat": now - 60,
-            "exp": now + min(expiration_seconds, 600),
+            "exp": now + min(expiration_seconds, 540),
             "iss": app_id
         }
 
@@ -210,6 +232,9 @@ class GitHubAuthService:
 
         url = f"https://api.github.com/app/installations/{installation_id}/access_tokens"
         resp = await self._post(url, headers=headers, json=body if body else None)
+        if resp.status_code == 401 and self.sync_clock_from_response(resp):
+            headers["Authorization"] = f"Bearer {self.generate_app_jwt()}"
+            resp = await self._post(url, headers=headers, json=body if body else None)
 
         if resp.status_code == 201:
             data = resp.json()

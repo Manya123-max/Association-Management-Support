@@ -6,9 +6,8 @@ import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
 import { PasswordResetModal } from '../components/PasswordResetModal';
 import { CodeEngineeringSection } from '../components/CodeEngineeringSection';
-import { EngineeringPlanCard } from '../components/workspace/EngineeringPlanCard';
 import { ImplementationReviewCard } from '../components/workspace/ImplementationReviewCard';
-import { formatErrorMessage } from '../utils/notificationUtils';
+import { formatErrorMessage, formatBlockerBanner } from '../utils/notificationUtils';
 
 export function ResolutionWorkspacePage() {
   const navigate = useNavigate();
@@ -178,10 +177,6 @@ export function ResolutionWorkspacePage() {
   const isJiraResolved = ['resolved', 'closed', 'done'].includes((ticket?.status || '').toLowerCase());
   const isPlanVerified = planData?.status === 'EXECUTED_VERIFIED' || planData?.status === 'RESOLVED' || liveRun?.status === 'completed';
   const isResolved = isJiraResolved || isPlanVerified || activeAgentStep >= 5;
-  const isPendingApproval = !isResolved && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
-
-  const hasBlocker = Boolean(executionError || (isPendingApproval && !isDismissedBanner));
-  const bannerInfo = hasBlocker ? formatBlockerBanner(executionError || planData?.policy_reason || planData?.plan_summary, ticket, planData) : null;
 
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
   const titleLower = String(ticket?.title || "").toLowerCase();
@@ -202,6 +197,10 @@ export function ResolutionWorkspacePage() {
     combinedText.includes('pull request') ||
     (ticketFullText.includes('code') && (ticketFullText.includes('fix') || ticketFullText.includes('repo')))
   );
+
+  const isPendingApproval = !isResolved && !(isCodeEngineeringTicket && !planData) && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
+  const hasBlocker = Boolean(executionError || (isPendingApproval && !isDismissedBanner));
+  const bannerInfo = hasBlocker ? formatBlockerBanner(executionError || planData?.policy_reason || planData?.plan_summary, ticket, planData) : null;
 
   let specialistName = ticket?.specialistAgent || planData?.specialist_agent || liveRun?.specialist_agent || planData?.agent_assigned || liveRun?.agent_assigned;
   if (isCodeEngineeringTicket) {
@@ -863,7 +862,7 @@ export function ResolutionWorkspacePage() {
                 </span>
               </div>
               <p className="text-xs font-bold leading-relaxed text-rose-950 font-mono break-all whitespace-pre-wrap bg-white/80 p-3 rounded-lg border border-rose-200">
-                {formatErrorMessage(executionError)}
+                {executionError ? formatErrorMessage(executionError) : bannerInfo.body}
               </p>
               <p className="text-xs text-rose-800 font-medium">
                 The agent stopped execution to protect tenant state. Review the error details above or check Jira comments for manual remediation guidance.
@@ -995,31 +994,7 @@ export function ResolutionWorkspacePage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
         <div className="lg:col-span-8 flex flex-col gap-6">
-          {isCodeEngineeringTicket ? (
-            <>
-              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
-              <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
-              <CodeEngineeringSection
-                ticket={ticket}
-                codeTask={codeTask}
-                prStatus={prStatus}
-                onInvestigate={handleInvestigateCode}
-                onApprove={handleApproveCodePlan}
-                onReject={handleRejectCodePlan}
-                onExecuteSandbox={handleExecuteCodeSandbox}
-                onPublishPr={handlePublishPullRequest}
-                isInvestigating={isInvestigatingCode}
-                isApproving={isApprovingCode}
-                isExecuting={isExecutingCode}
-                isPublishing={isPublishingPr}
-                error={executionError}
-              />
-            </>
-          ) : (
-            <>
-              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
-              <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
-              {/* On-Demand Solution Guide Section */}
+          {/* On-Demand Solution Guide Section */}
           {isGuidanceOpen ? (
             <ResolutionGuidanceCard 
               guidance={guidanceData} 
@@ -1054,6 +1029,29 @@ export function ResolutionWorkspacePage() {
               </button>
             </div>
           )}
+
+          {isCodeEngineeringTicket ? (
+            <>
+              <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
+              <CodeEngineeringSection
+                ticket={ticket}
+                codeTask={codeTask}
+                prStatus={prStatus}
+                onInvestigate={handleInvestigateCode}
+                onApprove={handleApproveCodePlan}
+                onReject={handleRejectCodePlan}
+                onExecuteSandbox={handleExecuteCodeSandbox}
+                onPublishPr={handlePublishPullRequest}
+                isInvestigating={isInvestigatingCode}
+                isApproving={isApprovingCode}
+                isExecuting={isExecutingCode}
+                isPublishing={isPublishingPr}
+                error={executionError}
+              />
+            </>
+          ) : (
+            <>
+              <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
 
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
           <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">

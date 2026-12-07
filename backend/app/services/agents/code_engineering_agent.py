@@ -160,6 +160,40 @@ class CodeEngineeringAgent:
             return res.get("entries", [])
         return []
 
+    async def _walk_repo_files(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        repo: GitHubRepository,
+        max_depth: int = 6,
+        max_files: int = 80
+    ) -> List[Dict[str, Any]]:
+        """Recursively walks repository directories to discover source files (e.g. force-app/main/default/classes/*.cls)."""
+        skip_dirs = {".git", ".sfdx", ".sf", "node_modules", "__pycache__", "dist", "build", ".venv", "venv"}
+        discovered_files: List[Dict[str, Any]] = []
+        queue: List[Tuple[str, int]] = [("", 0)]
+
+        while queue and len(discovered_files) < max_files:
+            current_path, depth = queue.pop(0)
+            try:
+                entries = await self.explore_project_structure(session, tenant_id, repo, path=current_path)
+            except Exception as ex:
+                logger.debug(f"[CodeEngineeringAgent] Walk notice for '{current_path}': {ex}")
+                continue
+
+            for entry in entries:
+                etype = entry.get("type")
+                epath = entry.get("path", "")
+                ename = entry.get("name", "")
+                if etype == "file":
+                    discovered_files.append(entry)
+                    if len(discovered_files) >= max_files:
+                        break
+                elif etype == "dir" and depth < max_depth and ename.lower() not in skip_dirs:
+                    queue.append((epath, depth + 1))
+
+        return discovered_files
+
     async def inspect_dependencies(
         self,
         session: AsyncSession,
@@ -335,25 +369,136 @@ class CodeEngineeringAgent:
             for c in class_matches:
                 symbols["classes"].append({"name": c})
 
+        elif any(path_lower.endswith(ext) for ext in [".cls", ".trigger", ".apex"]):
+            symbols["type"] = "apex"
+            class_matches = re.findall(r"(?:class|trigger)\s+([A-Za-z0-9_]+)", clean_content)
+            for c in class_matches:
+                symbols["classes"].append({"name": c})
+            method_matches = re.findall(
+                r"(?:public|private|global|protected)\s+(?:static\s+)?[A-Za-z0-9_<>,\s\[\]]+\s+([A-Za-z0-9_]+)\s*\(",
+                clean_content
+            )
+            for m in method_matches:
+                symbols["functions"].append({"name": m})
+
         return symbols
 
-    def _extract_candidate_files(self, ticket_text: str, top_entries: List[Dict[str, Any]]) -> List[str]:
-        """Extracts candidate file paths explicitly or heuristically mentioned in ticket text."""
-        candidates = []
-        # Check explicit path matches in text (e.g. backend/app/services/foo.py or src/index.js)
-        matches = re.findall(r"([a-zA-Z0-9_\-\.\/]+\.[a-zA-Z0-9]{2,4})", ticket_text)
+    def _extract_candidate_files(self, ticket_text: str, all_entries: List[Dict[str, Any]]) -> List[str]:
+        """Extracts and ranks candidate source file paths from ticket text and recursive repo entries."""
+        source_exts = (".cls", ".trigger", ".apex", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go")
+        candidates: List[str] = []
+
+        # 1. Explicit file paths mentioned in ticket text
+        matches = re.findall(r"([a-zA-Z0-9_\-\.\/]+\.[a-zA-Z0-9]{2,5})", ticket_text)
+        known_paths = {e.get("path", ""): e for e in all_entries if e.get("path")}
         for m in matches:
             clean = m.strip("`'\",:;()[]")
-            if any(clean.endswith(ext) for ext in [".py", ".js", ".jsx", ".ts", ".tsx", ".json", ".yml", ".yaml", ".java", ".go"]):
+            if clean in known_paths:
                 candidates.append(clean)
+            elif any(clean.endswith(ext) for ext in source_exts):
+                # Match by basename if a short filename was mentioned
+                for kpath in known_paths:
+                    if kpath.lower().endswith("/" + clean.lower()) or kpath.lower() == clean.lower():
+                        candidates.append(kpath)
 
-        # Check top-level files matching entry names
-        for e in top_entries:
+        # 2. Keyword scoring across all discovered source files
+        tokens = set(re.findall(r"[a-z0-9]{3,}", ticket_text.lower()))
+        scored: List[Tuple[int, str]] = []
+        for e in all_entries:
+            if e.get("type") != "file":
+                continue
             epath = e.get("path", "")
-            if epath.lower() in ticket_text.lower() or e.get("name", "").lower() in ticket_text.lower():
-                candidates.append(epath)
+            ename = e.get("name", "").lower()
+            epath_lower = epath.lower()
+            if ename.endswith("-meta.xml"):
+                continue
 
-        return list(dict.fromkeys(candidates))
+            score = 0
+            if epath_lower.endswith(source_exts):
+                score += 5
+            if "test" not in ename:
+                score += 15  # Prefer implementation class before test class
+            for tok in tokens:
+                if tok in ename or tok in epath_lower:
+                    score += 10
+            if epath_lower in ticket_text.lower() or ename in ticket_text.lower():
+                score += 20
+            if score > 0:
+                scored.append((score, epath))
+
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        for _, spath in scored:
+            if spath not in candidates:
+                candidates.append(spath)
+
+        return candidates
+
+    async def _generate_llm_analysis(
+        self,
+        ticket_id: str,
+        summary: str,
+        description: str,
+        repo_name: str,
+        branch: str,
+        file_contents: Dict[str, str],
+    ) -> Optional[Dict[str, Any]]:
+        """Uses Anthropic LLM to inspect actual repository files and produce ticket-specific root cause and code patches."""
+        if not file_contents:
+            return None
+        try:
+            import anthropic
+            from app.config import settings
+            if not settings.anthropic_api_key:
+                return None
+
+            source_only = {k: v for k, v in file_contents.items() if not k.lower().endswith("readme.md")}
+            selected_contents = source_only or file_contents
+            files_block = "\n\n".join(
+                f"=== FILE: {path} ===\n{content[:6000]}"
+                for path, content in list(selected_contents.items())[:3]
+            )
+            prompt = (
+                f"You are a senior software/Salesforce Apex engineer analyzing Jira ticket {ticket_id} "
+                f"for repository '{repo_name}' (branch '{branch}').\n\n"
+                f"Ticket Summary:\n{summary}\n\n"
+                f"Ticket Description:\n{description or 'N/A'}\n\n"
+                f"Repository Source Files:\n{files_block}\n\n"
+                "Analyze the actual source files above and respond ONLY with valid JSON (no markdown fences) matching:\n"
+                "{\n"
+                '  "root_cause": "Clear 1-3 sentence technical root cause referencing the actual class/file and logic.",\n'
+                '  "proposed_changes": [\n'
+                "    {\n"
+                '      "file_path": "exact/path/from/repo",\n'
+                '      "action": "MODIFY_LOGIC",\n'
+                '      "description": "What this change does",\n'
+                '      "diff_preview": "Unified diff snippet (+ / - lines)",\n'
+                '      "content": "COMPLETE updated file content with the fix implemented"\n'
+                "    }\n"
+                "  ],\n"
+                '  "risks": ["risk 1", "risk 2"],\n'
+                '  "test_recommendations": ["test 1", "test 2"],\n'
+                '  "confidence": 0.94\n'
+                "}\n"
+                "Only modify files from the provided Repository Source Files, and include complete valid code in 'content'."
+            )
+            client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+            resp = client.messages.create(
+                model=settings.anthropic_model,
+                max_tokens=8192,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            text_parts = [getattr(b, "text", "") or "" for b in (resp.content or []) if getattr(b, "text", None)]
+            raw = "\n".join(text_parts).strip()
+            if not raw:
+                return None
+            if raw.startswith("```"):
+                raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.DOTALL).strip()
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and parsed.get("proposed_changes"):
+                return parsed
+        except Exception as e:
+            logger.warning(f"[CodeEngineeringAgent] LLM analysis fallback for {ticket_id}: {e}")
+        return None
 
     async def analyze_ticket(
         self,
@@ -399,23 +544,27 @@ class CodeEngineeringAgent:
                 preferred_repo_id=preferred_repo_id
             )
 
-            # 2. Explore repository structure
-            top_entries = await self.explore_project_structure(session, tenant_id, repo, path="")
+            # 2. Explore repository structure recursively
+            all_entries = await self._walk_repo_files(session, tenant_id, repo)
+            top_entries = all_entries or await self.explore_project_structure(session, tenant_id, repo, path="")
 
             # 3. Inspect dependencies & configurations
             dependencies = await self.inspect_dependencies(session, tenant_id, repo)
 
             # 4. Discover tests
             discovered_tests = await self.discover_tests(session, tenant_id, repo)
+            for entry in all_entries:
+                epath = entry.get("path", "")
+                if "test" in epath.lower() and not epath.lower().endswith("-meta.xml") and epath not in discovered_tests:
+                    discovered_tests.append(epath)
 
             # 5. Inspect git history
             git_commits = await self.inspect_git_history(session, tenant_id, repo, limit=5)
 
-            # 6. Extract candidate relevant files
-            candidate_files = self._extract_candidate_files(clean_text, top_entries)
+            # 6. Extract candidate relevant files (prioritizing source files over README)
+            candidate_files = self._extract_candidate_files(clean_text, all_entries)
             if not candidate_files:
-                # Fallback to key entrypoints or test files
-                for entry in top_entries:
+                for entry in all_entries:
                     ename = entry.get("name", "").lower()
                     if ename in ["main.py", "app.py", "index.js", "package.json", "requirements.txt", "readme.md"]:
                         candidate_files.append(entry.get("path"))
@@ -423,6 +572,7 @@ class CodeEngineeringAgent:
             # 7. Retrieve file contents and parse AST symbols
             relevant_locations: List[Dict[str, Any]] = []
             files_inspected: List[str] = []
+            file_contents_map: Dict[str, str] = {}
 
             for fpath in candidate_files[:5]:
                 try:
@@ -441,6 +591,7 @@ class CodeEngineeringAgent:
                             violations.extend(f_violations)
 
                         files_inspected.append(fpath)
+                        file_contents_map[fpath] = clean_content
                         ast_info = self.parse_ast_or_symbols(fpath, clean_content)
                         
                         # Generate location entries
@@ -455,8 +606,27 @@ class CodeEngineeringAgent:
                 except Exception as ex:
                     logger.debug(f"[CodeEngineeringAgent] File reading notice for {fpath}: {ex}")
 
-            # 8. Formulate Root Cause, Proposed Changes, Risks & Test Recommendations
-            if task_subtype == "repo_feature_development":
+            # 8. Formulate Root Cause, Proposed Changes, Risks & Test Recommendations via LLM (with deterministic fallback)
+            target_modified_files = list(files_inspected)
+            llm_plan = await self._generate_llm_analysis(
+                ticket_id=ticket_id,
+                summary=summary,
+                description=desc,
+                repo_name=repo.full_name,
+                branch=repo.default_branch or "main",
+                file_contents=file_contents_map,
+            )
+
+            if llm_plan and llm_plan.get("proposed_changes"):
+                root_cause = llm_plan.get("root_cause") or f"Code issue identified in {repo.full_name}."
+                proposed_changes = llm_plan["proposed_changes"]
+                risks = llm_plan.get("risks") or ["Verify all unit tests pass before merging."]
+                test_recs = llm_plan.get("test_recommendations") or ["Run repository test suite."]
+                confidence = float(llm_plan.get("confidence", 0.93))
+                target_modified_files = [
+                    c.get("file_path") for c in proposed_changes if c.get("file_path")
+                ] or files_inspected
+            elif task_subtype == "repo_feature_development":
                 root_cause = (
                     f"Feature Enhancement Request: Ticket requires implementing new architectural capabilities "
                     f"in '{repo.full_name}' on branch '{repo.default_branch}'. Target system currently lacks the "
@@ -520,7 +690,7 @@ class CodeEngineeringAgent:
                 branch=repo.default_branch or "main",
                 task_subtype=task_subtype,
                 root_cause=root_cause,
-                relevant_files=files_inspected or candidate_files or ["README.md"],
+                relevant_files=target_modified_files or files_inspected or candidate_files or ["README.md"],
                 relevant_code_locations=relevant_locations,
                 proposed_changes=proposed_changes,
                 risks=risks,

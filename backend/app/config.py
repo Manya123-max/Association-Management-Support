@@ -13,9 +13,9 @@ class Settings(BaseSettings):
     
     # Anthropic Claude SDK & Unified Model Configuration
     anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
-    anthropic_model: str = Field(default="claude-sonnet-4-5-20250929", env="ANTHROPIC_MODEL")
-    model_agent: str = Field(default="claude-sonnet-4-5-20250929", env="MODEL_AGENT")
-    model_fast: str = Field(default="claude-haiku-4-5-20251001", env="MODEL_FAST")
+    anthropic_model: str = Field(default="claude-sonnet-5-5", env="ANTHROPIC_MODEL")
+    model_agent: str = Field(default="claude-sonnet-5-5", env="MODEL_AGENT")
+    model_fast: str = Field(default="claude-sonnet-5-5", env="MODEL_FAST")
 
     # Salesforce Connection
     sf_username: str = Field(default="", env="SF_USERNAME")

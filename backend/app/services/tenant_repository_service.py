@@ -344,10 +344,17 @@ class TenantRepositoryService:
                 raise CrossTenantAccessError(
                     f"Access Denied: Jira project '{jira_project_key}' belongs to a different tenant."
                 )
-            stmt_known = select(Project.jira_project_key).where(Project.tenant_id == tenant_id)
-            known_keys = list((await session.execute(stmt_known)).scalars().all())
-            hint = f" Available projects: {', '.join(known_keys)}." if known_keys else " (e.g. 'KAN')."
-            raise ValueError(f"Jira project '{jira_project_key}' not found.{hint}")
+            # Auto-register live Jira project key for this tenant if not yet in projects table
+            proj = Project(
+                id=f"proj_{jira_project_key.lower()}_{tenant_id[:8]}",
+                tenant_id=tenant_id,
+                jira_project_key=jira_project_key,
+                jira_project_id=jira_project_key,
+                name=f"Jira Project {jira_project_key}",
+                enabled=True,
+            )
+            session.add(proj)
+            await session.flush()
 
         # 2. Validate repository tenant ownership
         stmt_repo = select(GitHubRepository).where(

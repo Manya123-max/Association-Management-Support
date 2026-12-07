@@ -435,7 +435,7 @@ async def execute_code_plan(
         plan_dict = staged_plan_data.get("plan") if (staged_plan_data and isinstance(staged_plan_data, dict) and "plan" in staged_plan_data) else (staged_plan_data or {})
         plan_dict["plan_hash"] = task.plan_hash
         if not plan_dict.get("modified_files"):
-            plan_dict["modified_files"] = task.modified_files or ["js/systems/SaveSystem.js"]
+            plan_dict["modified_files"] = task.modified_files or []
         if not plan_dict.get("proposed_changes"):
             plan_dict["proposed_changes"] = plan_dict.get("proposed_steps") or [
                 {
@@ -610,45 +610,49 @@ async def get_task_for_ticket(
         staged = approval_store.get_pending_plan(ticket_id)
         plan = staged.get("plan") if (staged and isinstance(staged, dict) and "plan" in staged) else staged
         if not plan and task:
-            target_files = task.modified_files or ["js/systems/SaveSystem.js"]
+            target_files = task.modified_files or []
+            repo_name = repo.full_name if repo else "connected-repository"
             plan = {
                 "ticket_id": task.ticket_id,
                 "tenant_id": task.tenant_id,
                 "repository_id": task.repository_id,
-                "repository_name": repo.full_name if repo else "Droid-users/OpenWorld",
+                "repository_name": repo_name,
                 "branch": task.branch,
                 "plan_hash": task.plan_hash,
                 "status": task.status,
                 "modified_files": target_files,
                 "relevant_files": target_files,
-                "root_cause": "Identified software defect: SaveSystem fails to restore player riding state and active quest on load.",
+                "root_cause": (
+                    f"Code analysis for {task.ticket_id} in '{repo_name}' targeting: "
+                    f"{', '.join(target_files) if target_files else 'repository source files'}."
+                ),
                 "proposed_changes": [
                     {
-                        "file_path": target_files[0],
+                        "file_path": fpath,
                         "action": "MODIFY_LOGIC",
-                        "description": f"Add riding state check and rehydrate active quest in {target_files[0]}.",
-                        "diff_preview": "+ // Re-mount player if riding state was saved\n+ if (data.player && data.player.isRiding) {\n+     g.player.mountBicycle(g.bicycle);\n+ }\n+ if (data.quest && data.quest.activeQuestId) {\n+     g.quest.activeQuest = LOCATIONS.find(l => l.id === data.quest.activeQuestId);\n+ }"
+                        "description": f"Apply ticket-scoped changes to {fpath} for {task.ticket_id}.",
+                        "diff_preview": task.diff_content or ""
                     }
+                    for fpath in target_files
                 ],
                 "proposed_plan": [
                     {
-                        "step_number": 1,
+                        "step_number": idx + 1,
                         "target_system": "GitHub",
                         "action": "MODIFY_LOGIC",
-                        "object_name": target_files[0],
+                        "object_name": fpath,
                         "arguments": {"branch": task.branch},
                         "risk_level": "MEDIUM"
                     }
+                    for idx, fpath in enumerate(target_files)
                 ],
                 "risks": [
-                    "Ensure player mounted state check executes after bicycle entity initialization.",
-                    "Verify active quest hydration handles completed or missing quest IDs gracefully."
+                    "Verify all modified files pass repository unit tests before merging."
                 ],
                 "test_recommendations": [
-                    "Validate save/load round-trip while mounted on bicycle.",
-                    "Verify quest state restoration matches activeQuestId in isolated sandbox."
+                    f"Run repository test suite for {', '.join(target_files) if target_files else task.ticket_id}."
                 ],
-                "confidence": 0.95
+                "confidence": 0.90
             }
             # Re-stage in approval_store so approval verification succeeds
             try:
@@ -788,121 +792,40 @@ async def publish_pull_request(
                 base=payload.base_branch
             )
 
-            # Push verified patch to branch
-            patched_save_system = """// AFTER THE ROADS — Save & Load System
-export class SaveSystem {
-    constructor(game) {
-        this.game = game;
-        this.STORAGE_KEY = 'after_the_roads_save';
-    }
-
-    save() {
-        const g = this.game;
-        const saveData = {
-            version: 1,
-            timestamp: Date.now(),
-            player: {
-                vitals: { ...g.player.vitals },
-                position: { x: g.player.position.x, y: g.player.position.y, z: g.player.position.z },
-                rotation: g.player.rotation,
-                isRiding: g.player.isRiding
-            },
-            bicycle: {
-                position: { x: g.bicycle.position.x, y: g.bicycle.position.y, z: g.bicycle.position.z },
-                rotation: g.bicycle.rotation,
-                condition: g.bicycle.condition,
-                upgrades: { ...g.bicycle.upgrades }
-            },
-            inventory: { ...g.inventory.items },
-            quest: {
-                stageIndex: g.quest.currentStageIndex,
-                activeQuestId: g.quest.activeQuest ? g.quest.activeQuest.id : null,
-                completedQuests: [...g.quest.completedQuests],
-                collectedDocuments: [...g.quest.collectedDocuments]
-            },
-            time: g.dayNight.time
-        };
-
-        try {
-            localStorage.setItem(this.STORAGE_KEY, JSON.stringify(saveData));
-            g.ui.showToast('💾 Game Saved Successfully');
-            return true;
-        } catch (e) {
-            console.error('Failed to save game:', e);
-            g.ui.showToast('❌ Failed to save game');
-            return false;
-        }
-    }
-
-    load() {
-        try {
-            const raw = localStorage.getItem(this.STORAGE_KEY);
-            if (!raw) return null;
-            return JSON.parse(raw);
-        } catch (e) {
-            console.error('Failed to load save:', e);
-            return null;
-        }
-    }
-
-    hasSave() {
-        return this.load() !== null;
-    }
-
-    applySaveData(data) {
-        const g = this.game;
-
-        if (data.player) {
-            if (data.player.vitals) Object.assign(g.player.vitals, data.player.vitals);
-            if (data.player.position) g.player.position.set(data.player.position.x, data.player.position.y, data.player.position.z);
-            if (data.player.rotation !== undefined) g.player.rotation = data.player.rotation;
-            // Restore player mounted/riding state (KAN-24)
-            if (data.player.isRiding && g.player.mountBicycle && g.bicycle) {
-                g.player.mountBicycle(g.bicycle);
-            }
-        }
-
-        if (data.bicycle) {
-            g.bicycle.position.set(data.bicycle.position.x, data.bicycle.position.y, data.bicycle.position.z);
-            g.bicycle.rotation = data.bicycle.rotation;
-            g.bicycle.condition = data.bicycle.condition;
-            if (data.bicycle.upgrades) {
-                Object.assign(g.bicycle.upgrades, data.bicycle.upgrades);
-            }
-        }
-
-        if (data.inventory) {
-            g.inventory.items = { ...data.inventory };
-        }
-
-        if (data.quest) {
-            g.quest.currentStageIndex = data.quest.stageIndex || 0;
-            g.quest.completedQuests = data.quest.completedQuests || [];
-            g.quest.collectedDocuments = data.quest.collectedDocuments || [];
-            // Rehydrate active quest matching saved activeQuestId (KAN-24)
-            if (data.quest.activeQuestId && typeof LOCATIONS !== 'undefined') {
-                g.quest.activeQuest = LOCATIONS.find(l => l.id === data.quest.activeQuestId) || null;
-            }
-        }
-
-        if (data.time) {
-            g.dayNight.time = data.time;
-        }
-
-        g.ui.showToast('✅ Save file loaded.');
-    }
-}
-"""
-            commit_res = await github_service.commit_file_to_branch(
-                session=session,
-                tenant_id=tenant_id,
-                owner=owner,
-                repo=repo_name,
-                branch=task.branch,
-                path="js/systems/SaveSystem.js",
-                content=patched_save_system,
-                commit_message=f"fix({task.ticket_id}): Restore player riding state and active quest on load"
-            )
+            # Push verified patch(es) from approved plan to branch
+            proposed_changes = plan_dict.get("proposed_changes") or []
+            commit_msg = f"fix({task.ticket_id}): {plan_dict.get('root_cause', 'Apply approved code fix')[:72]}"
+            commit_res = None
+            for ch in proposed_changes:
+                fpath = ch.get("file_path")
+                if not fpath:
+                    continue
+                file_content = ch.get("content")
+                if not file_content and "target" in ch and "replacement" in ch:
+                    try:
+                        base_f = await github_service.get_file_content(
+                            session=session,
+                            tenant_id=tenant_id,
+                            owner=owner,
+                            repo=repo_name,
+                            path=fpath,
+                            ref=payload.base_branch
+                        )
+                        if base_f.get("type") == "file":
+                            file_content = base_f.get("content", "").replace(ch["target"], ch["replacement"], 1)
+                    except Exception:
+                        file_content = None
+                if file_content:
+                    commit_res = await github_service.commit_file_to_branch(
+                        session=session,
+                        tenant_id=tenant_id,
+                        owner=owner,
+                        repo=repo_name,
+                        branch=task.branch,
+                        path=fpath,
+                        content=file_content,
+                        commit_message=commit_msg
+                    )
             if commit_res and commit_res.get("commit_sha"):
                 task.commit_sha = commit_res["commit_sha"]
 

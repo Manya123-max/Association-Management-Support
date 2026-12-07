@@ -123,6 +123,9 @@ class GitHubService:
         jwt_token = self.auth_service.generate_app_jwt()
         headers = self._app_headers(jwt_token)
         resp = await self._get(f"{GITHUB_API_BASE}/app/installations", headers=headers)
+        if resp.status_code == 401 and self.auth_service.sync_clock_from_response(resp):
+            headers = self._app_headers(self.auth_service.generate_app_jwt())
+            resp = await self._get(f"{GITHUB_API_BASE}/app/installations", headers=headers)
         if resp.status_code == 200:
             installations = []
             for item in resp.json():
@@ -150,6 +153,9 @@ class GitHubService:
         jwt_token = self.auth_service.generate_app_jwt()
         headers = self._app_headers(jwt_token)
         resp = await self._get(f"{GITHUB_API_BASE}/app/installations/{installation_id}", headers=headers)
+        if resp.status_code == 401 and self.auth_service.sync_clock_from_response(resp):
+            headers = self._app_headers(self.auth_service.generate_app_jwt())
+            resp = await self._get(f"{GITHUB_API_BASE}/app/installations/{installation_id}", headers=headers)
         if resp.status_code == 200:
             data = resp.json()
             return {
