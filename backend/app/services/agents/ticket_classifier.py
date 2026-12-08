@@ -145,7 +145,7 @@ class TicketClassifier:
             c_id = 3
         elif any(w in text_lower for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_lower and "field" not in text_lower):
             c_id = 6
-        elif any(w in text_lower for w in ["repo", "repository", "github", "codebase", "branch", "pull request"]) and any(w in text_lower for w in ["feature", "endpoint", "implement", "develop", "code", "service"]):
+        elif any(w in text_lower for w in ["repo", "repository", "github", "codebase", "branch", "pull request"]) and any(w in text_lower for w in ["feature", "endpoint", "implement", "develop", "code", "service", "apex", "class", "trigger", "validation", "unit test"]):
             c_id = 6
         elif any(w in text_lower for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
             c_id = 2
@@ -486,7 +486,10 @@ class TicketClassifier:
 
         # Explicit check for Application Defects / Production Errors / Repo Tasks (Cluster 6 Break-Fix & Code Engineering)
         has_defect_error = any(k in text_lower for k in ["defect", "bug", "incident", "rca", "payment failed", "already exists error", "entity already exists", "trigger failure", "system.assert", "broken"]) or ("error" in text_lower and not any(k in text_lower for k in ["custom field", "add field", "password", "reset"]))
-        has_repo_task = any(k in text_lower for k in ["repo", "repository", "github", "codebase", "branch", "pull request"]) and any(k in text_lower for k in ["feature", "endpoint", "implement", "bug", "fix", "code", "service", "develop"])
+        has_repo_task = (
+            any(k in text_lower for k in ["repo", "repository", "github", "codebase", "branch", "pull request"])
+            and any(k in text_lower for k in ["feature", "endpoint", "implement", "bug", "fix", "code", "service", "develop", "apex", "class", "trigger", "validation", "unit test"])
+        )
         if has_defect_error or has_repo_task:
             is_feature = any(k in text_lower for k in ["feature", "implement", "add endpoint", "develop"]) and not any(k in text_lower for k in ["bug", "defect", "broken", "fix"])
             reason = (
