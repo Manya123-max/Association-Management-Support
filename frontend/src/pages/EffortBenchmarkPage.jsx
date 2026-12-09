@@ -714,7 +714,7 @@ export function EffortBenchmarkPage() {
                             <td className="py-2.5 px-3 font-mono">{c.ticket_count}</td>
                             <td className="py-2.5 px-3 font-mono text-amber-700">
                               {c.human_resolution_duration_avg_hours !== null
-                                ? `${c.human_resolution_duration_avg_hours}h`
+                                ? `${(Number(c.human_resolution_duration_avg_hours) / 24).toFixed(2)} days`
                                 : 'Unavailable'}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-blue-700">

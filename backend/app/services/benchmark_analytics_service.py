@@ -643,7 +643,7 @@ class BenchmarkAnalyticsService:
             "provenance_metrics": [
                 {
                     "metric": "Human Resolution Duration (Start → Complete)",
-                    "value": f"{avg_res_duration_hrs} hrs" if avg_res_duration_hrs is not None else "Unavailable",
+                    "value": f"{round(avg_res_duration_hrs / 24.0, 2)} days" if avg_res_duration_hrs is not None else "Unavailable",
                     "sample_size": len(res_durations_hrs),
                     "source": MeasurementSource.HISTORICAL_DATASET.value,
                     "note": "Calendar elapsed time, not active hands-on effort."
