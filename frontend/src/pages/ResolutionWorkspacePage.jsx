@@ -92,6 +92,24 @@ export function ResolutionWorkspacePage() {
     refreshWorkspaceData(false);
   }, [targetId, refreshWorkspaceData]);
 
+  const ticket = fetchedTicket || (tickets && tickets.find(t => (t?.id && String(t.id).toUpperCase() === targetId) || (t?.key && String(t.key).toUpperCase() === targetId)));
+
+  const titleLower = String(ticket?.title || "").toLowerCase();
+  const summaryLower = String(ticket?.summary || "").toLowerCase();
+  const combinedText = `${titleLower} ${summaryLower}`;
+  const ticketFullText = `${ticket?.title || ''} ${ticket?.summary || ''} ${ticket?.id || ''} ${ticket?.description || ''}`.toLowerCase();
+
+  // Phase 7: Cluster 6 Code Engineering Task Detection
+  const isCodeEngineeringTicket = Boolean(
+    codeTask?.has_task ||
+    ticket?.cluster === 6 ||
+    ['repo_software_bug_fix', 'repo_feature_development'].includes(ticket?.subtype) ||
+    combinedText.includes('repository') ||
+    combinedText.includes('git repo') ||
+    combinedText.includes('pull request') ||
+    (ticketFullText.includes('code') && (ticketFullText.includes('fix') || ticketFullText.includes('repo')))
+  );
+
   // On-demand guidance retrieval handler
   const handleToggleGuidance = useCallback(async () => {
     if (isGuidanceOpen) {
@@ -104,14 +122,29 @@ export function ResolutionWorkspacePage() {
 
     setGuidanceLoading(true);
     try {
-      const data = await apiService.getManualGuide(targetId) || await apiService.getTicketGuidance(targetId);
+      let data;
+      if (isCodeEngineeringTicket) {
+        const [manualData, ticketGuidance] = await Promise.all([
+          apiService.getManualGuide(targetId),
+          apiService.getTicketGuidance(targetId)
+        ]);
+        if (manualData) {
+          data = manualData.apex_diagnosis || !ticketGuidance?.apex_diagnosis
+            ? manualData
+            : { ...manualData, apex_diagnosis: ticketGuidance.apex_diagnosis };
+        } else {
+          data = ticketGuidance;
+        }
+      } else {
+        data = await apiService.getManualGuide(targetId) || await apiService.getTicketGuidance(targetId);
+      }
       setGuidanceData(data);
     } catch (err) {
       console.error("Failed to retrieve guidance on demand:", err);
     } finally {
       setGuidanceLoading(false);
     }
-  }, [isGuidanceOpen, guidanceData, targetId]);
+  }, [isGuidanceOpen, guidanceData, targetId, isCodeEngineeringTicket]);
 
   // Subscribe to Real-Time SSE Events for target ticket
   useEffect(() => {
@@ -138,8 +171,6 @@ export function ResolutionWorkspacePage() {
   useEffect(() => {
     setFetchError(false);
   }, [targetId]);
-
-  const ticket = fetchedTicket || (tickets && tickets.find(t => (t?.id && String(t.id).toUpperCase() === targetId) || (t?.key && String(t.key).toUpperCase() === targetId)));
 
   // Show loading state while fetching the ticket
   if (!ticket) {
@@ -179,24 +210,8 @@ export function ResolutionWorkspacePage() {
   const isResolved = isJiraResolved || isPlanVerified || activeAgentStep >= 5;
 
   // Determine Dynamic Specialist Agent and Work Brief parameters based on ticket features
-  const titleLower = String(ticket?.title || "").toLowerCase();
-  const summaryLower = String(ticket?.summary || "").toLowerCase();
   const idUpper = String(ticket?.id || "").toUpperCase();
-  const combinedText = `${titleLower} ${summaryLower}`;
-
-  const ticketFullText = `${ticket?.title || ''} ${ticket?.summary || ''} ${ticket?.id || ''} ${ticket?.description || ''}`.toLowerCase();
   const isPasswordResetTicket = ticketFullText.includes('password') && (ticketFullText.includes('reset') || ticketFullText.includes('unlock') || ticketFullText.includes('change') || ticketFullText.includes('pwd'));
-
-  // Phase 7: Cluster 6 Code Engineering Task Detection
-  const isCodeEngineeringTicket = Boolean(
-    codeTask?.has_task ||
-    ticket?.cluster === 6 ||
-    ['repo_software_bug_fix', 'repo_feature_development'].includes(ticket?.subtype) ||
-    combinedText.includes('repository') ||
-    combinedText.includes('git repo') ||
-    combinedText.includes('pull request') ||
-    (ticketFullText.includes('code') && (ticketFullText.includes('fix') || ticketFullText.includes('repo')))
-  );
 
   const isPendingApproval = !isResolved && !(isCodeEngineeringTicket && !planData) && (planData?.status === 'PENDING_APPROVAL' || ticket?.status === 'Pending Approval' || ticket?.status === 'Awaiting Approval');
   const hasBlocker = Boolean(executionError || (isPendingApproval && !isDismissedBanner));
@@ -420,7 +435,7 @@ export function ResolutionWorkspacePage() {
     setIsInvestigatingCode(true);
     setExecutionError(null);
     try {
-      const projectKey = targetId.includes('-') ? targetId.split('-')[0] : 'KAN';
+      const projectKey = targetId.includes('-') ? targetId.split('-')[0] : (ticket?.projectKey || ticket?.project_key || '');
       await apiService.stageCodeExecutionPlan({
         ticket_id: targetId,
         jira_project_key: projectKey,
@@ -683,7 +698,7 @@ export function ResolutionWorkspacePage() {
             AI Agent Live Pipeline
           </span>
           <span className="text-outline-variant">|</span>
-          <span className="text-on-surface-variant">Salesforce Org: <code className="font-mono text-xs font-bold text-on-surface">4CECloud Labs</code></span>
+          <span className="text-on-surface-variant">Salesforce Org: <code className="font-mono text-xs font-bold text-on-surface">{ticket?.salesforce_org || 'Connected Salesforce Org'}</code></span>
         </div>
       </div>
 
@@ -1237,7 +1252,7 @@ export function ResolutionWorkspacePage() {
                   Canonical Twin Ticket
                 </span>
                 <span className="font-mono font-bold text-on-surface text-xs">
-                  {String(planData?.twin_ticket_id || (ticket?.id === 'CRAFT-11' ? 'CBBAU-1046' : ticket?.id === 'KAN-13' ? 'CBBAU-2104' : 'TWIN-CANONICAL-4340'))}
+                  {planData?.twin_ticket_id ? String(planData.twin_ticket_id) : 'None linked'}
                 </span>
                 <span className="text-[10px] text-on-surface-variant font-medium">
                   RAG Hybrid Pattern Match
@@ -1250,17 +1265,19 @@ export function ResolutionWorkspacePage() {
                   Confluence Runbook SOP
                 </span>
                 <span className="font-mono font-bold text-blue-700 text-xs truncate">
-                  {String(planData?.sop_playbook_ref || (ticket?.id?.startsWith('CRAFT') ? 'SOP-SEC-101 / Live IS Space' : 'SOP-ADMIN-202'))}
+                  {planData?.sop_playbook_ref ? String(planData.sop_playbook_ref) : 'No SOP linked'}
                 </span>
-                <a
-                  href="https://forcecloudlabs-team.atlassian.net/wiki/spaces/IS"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[10px] text-blue-600 hover:underline flex items-center gap-0.5 font-semibold"
-                >
-                  <span>Open Confluence Cloud</span>
-                  <span className="material-symbols-outlined text-[10px]">open_in_new</span>
-                </a>
+                {(planData?.sop_url || planData?.confluence_url) && (
+                  <a
+                    href={planData.sop_url || planData.confluence_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[10px] text-blue-600 hover:underline flex items-center gap-0.5 font-semibold"
+                  >
+                    <span>Open Confluence Cloud</span>
+                    <span className="material-symbols-outlined text-[10px]">open_in_new</span>
+                  </a>
+                )}
               </div>
             </div>
 
@@ -1526,7 +1543,7 @@ export function ResolutionWorkspacePage() {
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Target Org</span>
-                <span className="text-on-surface font-semibold">4CECloud Labs</span>
+                <span className="text-on-surface font-semibold">{ticket?.salesforce_org || 'Connected Salesforce Org'}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-xs uppercase font-extrabold text-on-surface-variant">Priority</span>

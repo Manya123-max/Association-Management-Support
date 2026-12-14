@@ -95,7 +95,7 @@ async def authorize_implementation(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"[ImplementationAPI] Authorization failed for {clean_key}: {e}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to authorize implementation.")
 
 
 @router.post("/{issue_key}/implementation/start", response_model=Dict[str, Any])
@@ -131,7 +131,7 @@ async def start_implementation(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"[ImplementationAPI] Start implementation failed for {clean_key}: {e}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to start implementation.")
 
 
 @router.get("/{issue_key}/implementation/session/latest", response_model=Dict[str, Any])
@@ -224,7 +224,7 @@ async def request_implementation_correction(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"[ImplementationAPI] Correction request failed: {e}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to request implementation correction.")
 
 
 @router.post("/{issue_key}/implementation/session/{session_id}/cancel", response_model=Dict[str, Any])
@@ -254,4 +254,4 @@ async def cancel_implementation(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"[ImplementationAPI] Cancellation failed: {e}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to cancel implementation.")

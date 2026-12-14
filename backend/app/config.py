@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
     anthropic_model: str = Field(default="claude-sonnet-5-5", env="ANTHROPIC_MODEL")
     model_agent: str = Field(default="claude-sonnet-5-5", env="MODEL_AGENT")
-    model_fast: str = Field(default="claude-sonnet-5-5", env="MODEL_FAST")
+    model_fast: str = Field(default="claude-haiku-5-5", env="MODEL_FAST")
 
     # Salesforce Connection
     sf_username: str = Field(default="", env="SF_USERNAME")
@@ -64,7 +64,7 @@ class Settings(BaseSettings):
 
     # AI Code Change Planning & Engineering Blueprint (Phase 4B)
     ai_engineering_planner_enabled: bool = Field(default=False, env="AI_ENGINEERING_PLANNER_ENABLED")
-    ai_engineering_planner_model: str = Field(default="claude-sonnet-4-5-20250929", env="AI_ENGINEERING_PLANNER_MODEL")
+    ai_engineering_planner_model: str = Field(default="claude-sonnet-5-5", env="AI_ENGINEERING_PLANNER_MODEL")
     ai_engineering_planner_max_context_bytes: int = Field(default=350000, env="AI_ENGINEERING_PLANNER_MAX_CONTEXT_BYTES")
     ai_engineering_planner_max_retries: int = Field(default=2, env="AI_ENGINEERING_PLANNER_MAX_RETRIES")
 
@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     allow_mocks: bool = Field(default=False, env="ALLOW_MOCKS")
     allow_dev_auth_fallback: bool = Field(default=False, env="ALLOW_DEV_AUTH_FALLBACK")
     allow_unsigned_webhooks: bool = Field(default=False, env="ALLOW_UNSIGNED_WEBHOOKS")
+
+    # Redis Configuration
+    redis_host: str = Field(default="localhost", env="REDIS_HOST")
+    redis_port: int = Field(default=6379, env="REDIS_PORT")
+    redis_password: str = Field(default="", env="REDIS_PASSWORD")
 
     def validate_secrets(self) -> None:
         """

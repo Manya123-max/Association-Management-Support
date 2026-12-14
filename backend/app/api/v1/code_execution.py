@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
+from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.core.auth import get_current_tenant_id, require_role, get_current_user
 from app.models.db_models import CodeExecutionTask, GitHubRepository, ProjectRepositoryMapping, GitHubInstallation
@@ -90,7 +91,8 @@ def format_pull_request_body(
     commit_sha: Optional[str] = None
 ) -> str:
     """Formats standardized, comprehensive PR description satisfying all 8 Phase 6 requirements."""
-    jira_url = f"https://your-company.atlassian.net/browse/{ticket_id}"
+    jira_base = (settings.jira_base_url or "").rstrip("/")
+    jira_url = f"{jira_base}/browse/{ticket_id}" if jira_base else f"/browse/{ticket_id}"
     root_cause = plan.get("root_cause") or "Identified software defect or feature enhancement."
     relevant_files = plan.get("modified_files") or plan.get("relevant_files") or []
     files_str = "\n".join(f"- `{f}`" for f in relevant_files) if relevant_files else "- None specified"
@@ -148,7 +150,7 @@ async def stage_code_plan(
     and stages the task in PENDING_APPROVAL status.
     """
     async with AsyncSessionLocal() as session:
-        clean_key = (payload.jira_project_key or "KAN").upper().strip()
+        clean_key = (payload.jira_project_key or settings.jira_project_key).upper().strip()
         # Resolve repository
         stmt = (
             select(GitHubRepository)
@@ -336,9 +338,10 @@ async def approve_code_plan(
     except HTTPException:
         raise
     except Exception as e:
+        logger.error(f"[CodeExecutionAPI] Failed to record approval: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to record approval: {str(e)}"
+            detail="Failed to record approval."
         )
 
     approval_id = (
@@ -457,29 +460,83 @@ async def execute_code_plan(
                 {"ticket_id": task.ticket_id, "repository": repo.full_name, "files": task.modified_files}
             )
         except Exception as ex:
+            logger.error(f"[CodeExecutionAPI] Policy violation during sandbox patch for {task.ticket_id}: {ex}", exc_info=True)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Policy violation: {str(ex)}"
+                detail="Policy violation: action not permitted."
             )
 
         # Populate initial_files from repository if not provided
         initial_files = payload.initial_files
         if not initial_files:
             initial_files = {}
-            for rel_p in (task.modified_files or []):
+            default_ref = repo.default_branch or "main"
+            owner = repo.owner or repo.full_name.split("/")[0]
+            repo_name = repo.repo_name or repo.full_name.split("/")[1]
+            candidate_files = list(dict.fromkeys(
+                (task.modified_files or [])
+                + (plan_dict.get("relevant_files") or [])
+                + (plan_dict.get("test_files") or [])
+            ))
+            for rel_p in candidate_files:
+                if not rel_p or rel_p in initial_files:
+                    continue
                 try:
                     f_res = await github_service.get_file_content(
                         session=session,
                         tenant_id=tenant_id,
-                        owner=repo.owner,
-                        repo=repo.repo_name,
+                        owner=owner,
+                        repo=repo_name,
                         path=rel_p,
-                        ref=repo.default_branch or "main"
+                        ref=default_ref
                     )
                     if f_res.get("type") == "file":
                         initial_files[rel_p] = f_res.get("content", "")
                 except Exception as ex:
                     logger.warning(f"[CodeExecution] Could not fetch initial file {rel_p}: {ex}")
+
+            # Also discover and fetch test files from repository
+            fetched_test_count = 0
+            for dir_path in ("", "tests", "backend/tests"):
+                if fetched_test_count >= 20:
+                    break
+                try:
+                    dir_res = await github_service.get_file_content(
+                        session=session,
+                        tenant_id=tenant_id,
+                        owner=owner,
+                        repo=repo_name,
+                        path=dir_path,
+                        ref=default_ref
+                    )
+                    if dir_res.get("type") != "dir":
+                        continue
+                    for entry in dir_res.get("entries", []):
+                        if fetched_test_count >= 20:
+                            break
+                        if entry.get("type") != "file":
+                            continue
+                        epath = entry.get("path") or ""
+                        ename = entry.get("name") or ""
+                        is_test_file = (
+                            ename.startswith("test_")
+                            or ename.endswith("_test.py")
+                            or (dir_path != "" and ename.endswith(".py"))
+                        )
+                        if is_test_file and epath and epath not in initial_files:
+                            f_res = await github_service.get_file_content(
+                                session=session,
+                                tenant_id=tenant_id,
+                                owner=owner,
+                                repo=repo_name,
+                                path=epath,
+                                ref=default_ref
+                            )
+                            if f_res.get("type") == "file":
+                                initial_files[epath] = f_res.get("content", "")
+                                fetched_test_count += 1
+                except Exception as ex:
+                    logger.debug(f"[CodeExecution] Could not scan test directory '{dir_path}': {ex}")
 
         # Execute in isolated sandbox
         executed_task = await sandbox_execution_service.execute_code_task(
@@ -652,7 +709,7 @@ async def get_task_for_ticket(
                 "test_recommendations": [
                     f"Run repository test suite for {', '.join(target_files) if target_files else task.ticket_id}."
                 ],
-                "confidence": 0.90
+                "confidence": None
             }
             # Re-stage in approval_store so approval verification succeeds
             try:
@@ -741,9 +798,10 @@ async def publish_pull_request(
             policy_engine.guard("git_push_branch", {"ticket_id": task.ticket_id, "branch": task.branch})
             policy_engine.guard("github_create_pull_request", {"ticket_id": task.ticket_id, "branch": task.branch})
         except Exception as ex:
+            logger.error(f"[PublishPR] Policy violation for {task.ticket_id}: {ex}", exc_info=True)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Policy violation: {str(ex)}"
+                detail="Policy violation: action not permitted."
             )
 
         # 3. Repository & Installation Verification
@@ -796,6 +854,7 @@ async def publish_pull_request(
             proposed_changes = plan_dict.get("proposed_changes") or []
             commit_msg = f"fix({task.ticket_id}): {plan_dict.get('root_cause', 'Apply approved code fix')[:72]}"
             commit_res = None
+            committed_files = 0
             for ch in proposed_changes:
                 fpath = ch.get("file_path")
                 if not fpath:
@@ -826,6 +885,12 @@ async def publish_pull_request(
                         content=file_content,
                         commit_message=commit_msg
                     )
+                    committed_files += 1
+            if committed_files == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Refusing to open an empty 0-commit PR: no proposed changes contained applicable 'content' or 'target'/'replacement' edits."
+                )
             if commit_res and commit_res.get("commit_sha"):
                 task.commit_sha = commit_res["commit_sha"]
 
@@ -841,12 +906,14 @@ async def publish_pull_request(
                 base=payload.base_branch,
                 draft=payload.draft
             )
+        except HTTPException:
+            raise
         except Exception as e:
             github_service.auth_service.invalidate_token_cache(tenant_id=tenant_id)
-            logger.error(f"[PublishPR] Failed to publish pull request for task {task.id}: {e}")
+            logger.error(f"[PublishPR] Failed to publish pull request for task {task.id}: {e}", exc_info=True)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Failed to create GitHub pull request: {str(e)}"
+                detail="Failed to create GitHub pull request."
             )
 
         # 7. Link PR to Originating Jira Ticket via Milestone Synchronization
@@ -948,10 +1015,10 @@ async def get_task_pr_status(
                 pr_number=task.pr_number
             )
         except Exception as e:
-            logger.error(f"[PRStatus] Error fetching PR status: {e}")
+            logger.error(f"[PRStatus] Error fetching PR status: {e}", exc_info=True)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Failed to retrieve PR status from GitHub: {str(e)}"
+                detail="Failed to retrieve PR status from GitHub."
             )
 
         # Sync updated status to task record idempotently

@@ -1,6 +1,10 @@
 import sys
 import os
+import time
+import math
 import logging
+import threading
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -10,6 +14,7 @@ if backend_dir not in sys.path:
 from fastapi import FastAPI, Response, Request, status, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import settings
 from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis
 from app.services.autonomous_scheduler import autonomous_scheduler
@@ -27,6 +32,7 @@ import app.models.db_models
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup validation
+    settings.validate_secrets()
     if str(settings.environment).lower() != "development" and not settings.jira_webhook_secret:
         logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
@@ -85,6 +91,61 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """
+    In-memory sliding-window rate limiter per client IP.
+    Skips /health and bounds the tracked IP table to prevent unbounded memory growth.
+    """
+
+    def __init__(self, app, max_requests: int = 120, window_seconds: int = 60, max_ips: int = 10000):
+        super().__init__(app)
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self.max_ips = max_ips
+        self._requests: OrderedDict[str, deque] = OrderedDict()
+        self._lock = threading.Lock()
+
+    async def dispatch(self, request: Request, call_next):
+        if request.url.path == "/health":
+            return await call_next(request)
+
+        forwarded_for = request.headers.get("x-forwarded-for")
+        if forwarded_for:
+            client_ip = forwarded_for.split(",")[0].strip()
+        elif request.client and request.client.host:
+            client_ip = request.client.host
+        else:
+            client_ip = "unknown"
+
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+
+        with self._lock:
+            timestamps = self._requests.get(client_ip)
+            if timestamps is None:
+                if len(self._requests) >= self.max_ips:
+                    self._requests.popitem(last=False)
+                timestamps = deque()
+                self._requests[client_ip] = timestamps
+            else:
+                self._requests.move_to_end(client_ip)
+
+            while timestamps and timestamps[0] <= cutoff:
+                timestamps.popleft()
+
+            if len(timestamps) >= self.max_requests:
+                retry_after = max(1, math.ceil(timestamps[0] + self.window_seconds - now))
+                return JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    content={"detail": "Rate limit exceeded. Please try again later."},
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+            timestamps.append(now)
+
+        return await call_next(request)
+
+
 # CORS Origins Middleware - Enforces whitelisted origins and development localhost ports
 cors_origins = settings.allowed_origins_list or ["http://localhost:3000", "http://localhost:3001", "http://localhost:5173"]
 app.add_middleware(
@@ -95,6 +156,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RateLimitMiddleware, max_requests=120, window_seconds=60, max_ips=10000)
 
 # Generic Exception Handler (Preserves standard HTTPExceptions while masking raw unhandled errors)
 @app.exception_handler(Exception)

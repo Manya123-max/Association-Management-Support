@@ -102,7 +102,7 @@ async def generate_engineering_plan(
         logger.error(f"[EngineeringPlanAPI] Plan generation failed for {clean_key}: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Engineering plan generation failed: {str(e)}"
+            detail="Engineering plan generation failed."
         )
 
 
@@ -201,7 +201,7 @@ async def request_plan_revision(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as ex:
         logger.error(f"[EngineeringPlanAPI] Request revision failed: {ex}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(ex))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to request engineering plan revision.")
 
 
 @router.post("/{issue_key}/engineering-plan/{plan_id}/approve", response_model=Dict[str, Any])
@@ -243,7 +243,7 @@ async def approve_engineering_plan(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as ex:
         logger.error(f"[EngineeringPlanAPI] Plan approval failed: {ex}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(ex))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to approve engineering plan.")
 
 
 @router.post("/{issue_key}/engineering-plan/{plan_id}/reject", response_model=Dict[str, Any])
@@ -279,4 +279,4 @@ async def reject_engineering_plan(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as ex:
         logger.error(f"[EngineeringPlanAPI] Plan rejection failed: {ex}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(ex))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to reject engineering plan.")

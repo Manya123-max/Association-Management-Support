@@ -55,7 +55,7 @@ class PlanMetadata(BaseModel):
     source_branch: str = Field(default="main", description="Source branch snapshot")
     source_commit_sha: Optional[str] = Field(default=None, description="Source commit SHA snapshot")
     workspace_id: Optional[str] = Field(default=None, description="Phase 4A engineering workspace reference if available")
-    planner_model: str = Field(default="claude-sonnet-4-5-20250929", description="Planner model/version")
+    planner_model: str = Field(default="claude-sonnet-5-5", description="Planner model/version")
     plan_version: int = Field(default=1, description="Sequential plan version number")
     parent_plan_id: Optional[str] = Field(default=None, description="Parent plan ID if this is a revision")
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 import time
@@ -360,7 +361,7 @@ async def process_ticket_remediation(
         return res
     except Exception as e:
         logger.error(f"Error processing ticket {clean_key}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Orchestration failed for {clean_key}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Orchestration failed for {clean_key}. Please check server logs for details.")
 
 @router.get("/{issue_key}/plan", response_model=Dict[str, Any])
 async def get_ticket_resolution_plan(
@@ -592,7 +593,7 @@ async def reject_plan(
 @router.post("/{issue_key}/reset", response_model=Dict[str, Any])
 async def reset_ticket_status(
     issue_key: str,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator"]))
 ):
     """
     Resets ticket status for development environment.
@@ -676,6 +677,24 @@ async def get_ticket_resolution_guidance(
     return guidance.model_dump()
 
 
+def _extract_jira_text(node: Any) -> str:
+    """Recursively extracts plain text from Jira ADF or string content."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, dict):
+        parts: List[str] = []
+        if node.get("type") == "text" and isinstance(node.get("text"), str):
+            parts.append(node["text"])
+        for child in node.get("content", []) or []:
+            child_text = _extract_jira_text(child)
+            if child_text:
+                parts.append(child_text)
+        return " ".join(parts).strip()
+    if isinstance(node, list):
+        return " ".join(_extract_jira_text(item) for item in node if item).strip()
+    return ""
+
+
 @router.get("/{issue_key}/manual-guide", response_model=Dict[str, Any])
 async def get_ticket_manual_guide(
     issue_key: str,
@@ -689,7 +708,9 @@ async def get_ticket_manual_guide(
     clean_key = issue_key.upper().strip()
     from app.services.plain_guidance_service import plain_guidance_service
 
-    ticket_data = {}
+    ticket_data: Dict[str, Any] = {}
+    raw_comments: List[Any] = []
+
     async with AsyncSessionLocal() as session:
         stmt = select(Ticket).where(Ticket.id == clean_key)
         res = await session.execute(stmt)
@@ -699,8 +720,54 @@ async def get_ticket_manual_guide(
                 "summary": ticket_obj.summary,
                 "description": ticket_obj.description,
                 "task_category": ticket_obj.issue_type or "General Support",
-                "priority": ticket_obj.priority
+                "priority": ticket_obj.priority,
+                "status": ticket_obj.status,
+                "reporter": ticket_obj.reporter_display_name or "Jira User",
             }
+            raw_fields = ticket_obj.raw_jira_fields if isinstance(ticket_obj.raw_jira_fields, dict) else {}
+            if isinstance(raw_fields.get("comment"), dict):
+                raw_comments = raw_fields["comment"].get("comments", []) or []
+            elif isinstance(raw_fields.get("comments"), list):
+                raw_comments = raw_fields["comments"]
+
+    # Enrich with Jira comments (and fallback metadata if not in DB)
+    if not raw_comments or not ticket_data:
+        try:
+            issue_data = await jira_service.get_issue(clean_key)
+            fields = issue_data.get("fields", {}) if isinstance(issue_data, dict) else {}
+            if fields:
+                if not ticket_data:
+                    desc_raw = fields.get("description")
+                    ticket_data = {
+                        "summary": fields.get("summary") or f"Ticket {clean_key}",
+                        "description": _extract_jira_text(desc_raw) if isinstance(desc_raw, (dict, list)) else (desc_raw or ""),
+                        "task_category": (fields.get("issuetype") or {}).get("name", "General Support") if isinstance(fields.get("issuetype"), dict) else "General Support",
+                        "priority": (fields.get("priority") or {}).get("name", "Medium") if isinstance(fields.get("priority"), dict) else "Medium",
+                        "status": (fields.get("status") or {}).get("name", "") if isinstance(fields.get("status"), dict) else "",
+                        "reporter": (fields.get("reporter") or {}).get("displayName", "Jira User") if isinstance(fields.get("reporter"), dict) else "Jira User",
+                    }
+                if not raw_comments and isinstance(fields.get("comment"), dict):
+                    raw_comments = fields["comment"].get("comments", []) or []
+        except Exception as e:
+            logger.debug(f"Could not enrich manual-guide context from Jira for {clean_key}: {e}")
+
+    normalized_comments: List[Dict[str, str]] = []
+    for c in raw_comments:
+        if isinstance(c, dict):
+            author_obj = c.get("author")
+            author = author_obj.get("displayName", "User") if isinstance(author_obj, dict) else (c.get("author") or "User")
+            body = _extract_jira_text(c.get("body", ""))
+            if body:
+                normalized_comments.append({
+                    "author": str(author),
+                    "body": body[:500],
+                    "created": str(c.get("created") or ""),
+                })
+        elif isinstance(c, str) and c.strip():
+            normalized_comments.append({"author": "User", "body": c.strip()[:500], "created": ""})
+
+    if ticket_data:
+        ticket_data["comments"] = normalized_comments
 
     manual_guide = await plain_guidance_service.get_manual_guide(clean_key, ticket_data)
     return manual_guide
@@ -904,7 +971,7 @@ class ExecutePasswordResetPayload(BaseModel):
 async def execute_ticket_password_reset(
     issue_key: str,
     payload: ExecutePasswordResetPayload,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator"]))
 ):
     """
     Executes Human-in-the-Loop password reset on Salesforce:
@@ -929,7 +996,8 @@ async def execute_ticket_password_reset(
 
     # 1. Execute password reset in Salesforce
     from app.services.salesforce_service import salesforce_service
-    res = salesforce_service.reset_user_password(
+    res = await asyncio.to_thread(
+        salesforce_service.reset_user_password,
         username_or_email=usr,
         new_password=pwd,
         require_change_on_login=payload.require_change_on_login,

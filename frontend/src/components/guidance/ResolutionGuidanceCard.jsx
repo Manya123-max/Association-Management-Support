@@ -15,10 +15,25 @@ export function ResolutionGuidanceCard({
   const [feedbackGiven, setFeedbackGiven] = useState(null); // 'yes' | 'no' | null
   const [showEvidence, setShowEvidence] = useState(false);
 
-  // Check if current ticket is password reset
+  // Check if current ticket is password reset / account unlock
   const isPasswordReset = useMemo(() => {
-    const text = `${ticket?.title || ''} ${ticket?.summary || ''} ${ticket?.id || ''} ${ticket?.description || ''}`.toLowerCase();
-    return text.includes('password') || text.includes('pwd');
+    if (!ticket) return false;
+    if (
+      ticket.cluster === 6 ||
+      ['repo_software_bug_fix', 'repo_feature_development', 'salesforce_app_diagnostics'].includes(ticket.subtype)
+    ) {
+      return false;
+    }
+    if (['password_reset', 'user_password_reset', 'account_unlock'].includes(ticket.subtype)) {
+      return true;
+    }
+    const titleSummary = `${ticket.title || ''} ${ticket.summary || ''}`.toLowerCase();
+    const fullText = `${titleSummary} ${ticket.description || ''}`.toLowerCase();
+    const hasPasswordKeyword = /\b(password|pwd)\b/.test(titleSummary) || /\b(password|pwd)\b/.test(fullText);
+    const hasResetUnlockIntent =
+      /\b(reset|unlock|forgot|locked\s*out)\b/.test(titleSummary) ||
+      (/\b(reset|unlock)\b/.test(fullText) && /\b(password|pwd|account|user)\b/.test(fullText));
+    return (hasPasswordKeyword && hasResetUnlockIntent) || /\bunlock\s+(user|account)\b/.test(titleSummary);
   }, [ticket]);
 
   // Normalise API response into Human Manual format
@@ -454,7 +469,7 @@ export function ResolutionGuidanceCard({
                     </p>
                     {step.link && step.link.url && (
                       <div className="pt-0.5">
-                        {isPasswordReset ? (
+                        {isPasswordReset && (onOpenPasswordModal || onExecuteAgent) ? (
                           <button
                             type="button"
                             onClick={() => {

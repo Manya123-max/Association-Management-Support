@@ -1,16 +1,18 @@
 import hmac
 import hashlib
 import logging
-from fastapi import APIRouter, Header, HTTPException, Request, Response, status
+from collections import deque
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from typing import Dict, Any, Optional
 from app.config import settings
+from app.core.auth import get_current_user
 
 logger = logging.getLogger("jira_webhook")
 logger.setLevel(logging.INFO)
 
 router = APIRouter(prefix="/webhooks", tags=["Jira Webhooks"])
 
-received_webhooks: list = []
+received_webhooks: deque = deque(maxlen=200)
 _ticket_locks: Dict[str, Any] = {}
 
 async def _safe_process_ticket_worker(ticket_key: str):
@@ -18,6 +20,17 @@ async def _safe_process_ticket_worker(ticket_key: str):
     clean_k = ticket_key.upper().strip()
     if clean_k not in _ticket_locks:
         _ticket_locks[clean_k] = asyncio.Lock()
+        if len(_ticket_locks) > 1000:
+            for k in list(_ticket_locks.keys()):
+                if k != clean_k and not _ticket_locks[k].locked():
+                    _ticket_locks.pop(k, None)
+                    if len(_ticket_locks) <= 1000:
+                        break
+            else:
+                if len(_ticket_locks) > 1000:
+                    oldest_k = next(iter(_ticket_locks))
+                    if oldest_k != clean_k:
+                        _ticket_locks.pop(oldest_k, None)
 
     lock = _ticket_locks[clean_k]
     if lock.locked():
@@ -65,20 +78,20 @@ def verify_github_signature(raw_body: bytes, signature_header: Optional[str]) ->
     """
     Verifies HMAC-SHA256 signature over raw request body using GITHUB_WEBHOOK_SECRET.
     GitHub supplies this in the X-Hub-Signature-256 header (format: sha256=<hex>).
+    Fails closed unless in development with allow_unsigned_webhooks=True.
     """
-    if getattr(settings, "allow_unsigned_webhooks", False):
+    if (
+        str(getattr(settings, "environment", "")).lower() == "development"
+        and getattr(settings, "allow_unsigned_webhooks", False)
+    ):
         return True
 
     secret = getattr(settings, "github_webhook_secret", "")
     if not secret:
-        if str(settings.environment).lower() == "development":
-            return True
         logger.error("[GitHub Webhook Security] GITHUB_WEBHOOK_SECRET is empty. Access denied.")
         return False
 
     if not signature_header:
-        if str(settings.environment).lower() == "development":
-            return True
         return False
 
     clean_sig = signature_header.replace("sha256=", "").strip()
@@ -148,7 +161,7 @@ async def handle_jira_webhook(
             "received_at": body.get("timestamp")
         }
 
-        received_webhooks.insert(0, normalized)
+        received_webhooks.appendleft(normalized)
         logger.info(f"Successfully verified & processed Jira Webhook event '{event_name}' for ticket {issue_key}")
 
         labels = fields.get("labels", []) if isinstance(fields.get("labels"), list) else []
@@ -174,10 +187,11 @@ async def handle_jira_webhook(
         raise HTTPException(status_code=400, detail="Invalid webhook JSON payload.")
 
 @router.get("/jira/recent", response_model=Dict[str, Any])
-async def get_recent_webhooks():
+async def get_recent_webhooks(current_user: Dict[str, Any] = Depends(get_current_user)):
+    events = list(received_webhooks)
     return {
-        "total": len(received_webhooks),
-        "events": received_webhooks[:20]
+        "total": len(events),
+        "events": events[:20]
     }
 
 @router.post("/github", response_model=Dict[str, Any])

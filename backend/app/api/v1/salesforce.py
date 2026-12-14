@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, HTTPException, Query, Body, Depends
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
@@ -12,7 +13,7 @@ async def get_salesforce_status():
     """
     Check current Salesforce connection status and org details.
     """
-    health = salesforce_service.test_connection()
+    health = await asyncio.to_thread(salesforce_service.test_connection)
     return health
 
 @router.post("/test-connection")
@@ -20,8 +21,8 @@ async def test_salesforce_connection(current_user: Dict[str, Any] = Depends(requ
     """
     Attempt to connect/reconnect to Salesforce REST API.
     """
-    connected = salesforce_service.connect()
-    health = salesforce_service.test_connection()
+    connected = await asyncio.to_thread(salesforce_service.connect)
+    health = await asyncio.to_thread(salesforce_service.test_connection)
     return {
         "success": connected,
         "health": health
@@ -72,7 +73,7 @@ async def create_salesforce_record(
     caller_email = current_user.get("email") or "operator@company.com"
     set_execution_context(actor=actor, env="sandbox", approver=caller_email)
     try:
-        result = salesforce_service.create_generic_record(request.object_name, request.record_data)
+        result = await asyncio.to_thread(salesforce_service.create_generic_record, request.object_name, request.record_data)
         return result
     except PolicyViolationError as pve:
         raise HTTPException(status_code=403, detail=f"Policy Blocked: {pve.reason}")
@@ -92,7 +93,8 @@ async def create_healthcare_demo_visit(
     caller_email = current_user.get("email") or "operator@company.com"
     set_execution_context(actor=actor, env="sandbox", approver=caller_email)
     try:
-        result = salesforce_service.create_drug_demo_visit_record(
+        result = await asyncio.to_thread(
+            salesforce_service.create_drug_demo_visit_record,
             doctor_name=request.doctor_name,
             location=request.location,
             drug_product=request.drug_product,

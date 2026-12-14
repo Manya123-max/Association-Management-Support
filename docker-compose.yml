@@ -63,6 +63,7 @@ services:
       - QDRANT_PORT=6333
       - REDIS_HOST=redis
       - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-cms_redis_password_secure_2026}
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:-cms_postgres_password_secure_2026}@cms-db:5432/${POSTGRES_DB:-cms_db}
       - SYNC_DATABASE_URL=postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:-cms_postgres_password_secure_2026}@cms-db:5432/${POSTGRES_DB:-cms_db}
     volumes:

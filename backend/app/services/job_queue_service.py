@@ -50,9 +50,9 @@ class JobQueueService:
         self._last_redis_check = now
         try:
             import redis.asyncio as aioredis
-            redis_host = os.environ.get("REDIS_HOST", getattr(settings, "redis_host", "redis"))
-            redis_port = int(os.environ.get("REDIS_PORT", getattr(settings, "redis_port", 6379)))
-            redis_password = os.environ.get("REDIS_PASSWORD", getattr(settings, "redis_password", None)) or None
+            redis_host = settings.redis_host
+            redis_port = settings.redis_port
+            redis_password = settings.redis_password or os.environ.get("REDIS_PASSWORD") or None
 
             client = aioredis.Redis(
                 host=redis_host,

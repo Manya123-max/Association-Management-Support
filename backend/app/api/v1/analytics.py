@@ -390,13 +390,27 @@ async def get_system_health():
     t0 = time.perf_counter()
     redis_host = os.environ.get("REDIS_HOST", "redis")
     redis_port = int(os.environ.get("REDIS_PORT", 6379))
+    writer = None
     try:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(redis_host, redis_port),
             timeout=1.5
         )
-        writer.close()
-        await writer.wait_closed()
+        if settings.redis_password:
+            pwd_bytes = settings.redis_password.encode("utf-8")
+            auth_cmd = f"*2\r\n$4\r\nAUTH\r\n${len(pwd_bytes)}\r\n".encode("ascii") + pwd_bytes + b"\r\n"
+            writer.write(auth_cmd)
+            await asyncio.wait_for(writer.drain(), timeout=1.5)
+            auth_resp = await asyncio.wait_for(reader.readline(), timeout=1.5)
+            if not auth_resp.startswith(b"+OK"):
+                raise RuntimeError(f"Redis AUTH failed: {auth_resp.decode(errors='replace').strip()}")
+
+        writer.write(b"*1\r\n$4\r\nPING\r\n")
+        await asyncio.wait_for(writer.drain(), timeout=1.5)
+        ping_resp = await asyncio.wait_for(reader.readline(), timeout=1.5)
+        if not ping_resp.strip().startswith(b"+PONG"):
+            raise RuntimeError(f"Unexpected Redis PING response: {ping_resp.decode(errors='replace').strip()}")
+
         latency_redis = round((time.perf_counter() - t0) * 1000, 1)
         services["redis"] = {
             "name": "Redis Cache",
@@ -404,7 +418,7 @@ async def get_system_health():
             "status": "healthy",
             "response_time_ms": latency_redis,
             "last_check": now_str,
-            "detail": f"{redis_host}:{redis_port} responsive"
+            "detail": f"{redis_host}:{redis_port} PONG"
         }
     except Exception as e:
         latency_redis = round((time.perf_counter() - t0) * 1000, 1)
@@ -414,8 +428,15 @@ async def get_system_health():
             "status": "offline" if "refused" in str(e).lower() else "degraded",
             "response_time_ms": latency_redis,
             "last_check": now_str,
-            "detail": f"Redis unreachable ({redis_host}:{redis_port})"
+            "detail": f"Redis check failed ({redis_host}:{redis_port}): {str(e)[:80]}"
         }
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
 
     # 3. Qdrant Check
     t0 = time.perf_counter()
@@ -498,15 +519,46 @@ async def get_system_health():
     # 6. Claude API Check (Anthropic SDK)
     t0 = time.perf_counter()
     has_anthropic_key = bool(settings.anthropic_api_key and not settings.anthropic_api_key.startswith("your_"))
-    latency_claude = 120.0 if has_anthropic_key else 15.0
-    services["claude"] = {
-        "name": "Claude API",
-        "category": "AI LLM Provider",
-        "status": "healthy" if has_anthropic_key else "unconfigured",
-        "response_time_ms": latency_claude,
-        "last_check": now_str,
-        "detail": settings.anthropic_model if has_anthropic_key else "API key pending in .env"
-    }
+    if not has_anthropic_key:
+        latency_claude = round((time.perf_counter() - t0) * 1000, 1)
+        services["claude"] = {
+            "name": "Claude API",
+            "category": "AI LLM Provider",
+            "status": "unconfigured",
+            "response_time_ms": latency_claude,
+            "last_check": now_str,
+            "detail": "API key pending in .env"
+        }
+    else:
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(
+                    "https://api.anthropic.com/v1/models",
+                    headers={
+                        "x-api-key": settings.anthropic_api_key,
+                        "anthropic-version": "2023-06-01",
+                    },
+                )
+            latency_claude = round((time.perf_counter() - t0) * 1000, 1)
+            is_ok = resp.status_code == 200
+            services["claude"] = {
+                "name": "Claude API",
+                "category": "AI LLM Provider",
+                "status": "healthy" if is_ok else "degraded",
+                "response_time_ms": latency_claude,
+                "last_check": now_str,
+                "detail": settings.anthropic_model if is_ok else f"HTTP {resp.status_code}"
+            }
+        except Exception as e:
+            latency_claude = round((time.perf_counter() - t0) * 1000, 1)
+            services["claude"] = {
+                "name": "Claude API",
+                "category": "AI LLM Provider",
+                "status": "degraded",
+                "response_time_ms": latency_claude,
+                "last_check": now_str,
+                "detail": str(e)[:100]
+            }
 
     return {
         "overall_status": "operational",

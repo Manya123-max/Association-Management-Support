@@ -133,6 +133,71 @@ class EngineeringPlanningContextBuilder:
     Assembles evidence from diagnosis, source retrieval, and ticket data.
     """
 
+    def _extract_acceptance_criteria(self, description: str, ticket_id: str) -> List[str]:
+        """
+        Extracts real acceptance criteria from Jira issue description ("Acceptance Criteria"
+        section or bullet lines) when present, falling back to generic criteria otherwise.
+        """
+        fallback = [
+            f"The issue reported in {ticket_id} no longer occurs.",
+            "No regressions or governor limit spikes are introduced in affected triggers/classes."
+        ]
+        if not description or not description.strip():
+            return fallback
+
+        lines = description.splitlines()
+        ac_items: List[str] = []
+        in_ac_section = False
+        ac_header_re = re.compile(
+            r"^\s*(?:#{1,6}\s*|\*{1,2})?acceptance\s+criteria(?:\*{1,2})?\s*:?\s*(.*)$",
+            re.IGNORECASE
+        )
+        next_header_re = re.compile(
+            r"^\s*(?:#{1,6}\s+\S|[A-Za-z][A-Za-z0-9\s/_-]{1,40}:\s*$|\*{2}[^*]+\*{2}\s*:?\s*$)"
+        )
+        bullet_re = re.compile(r"^\s*(?:[-*•]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s*)(.+)$")
+
+        for line in lines:
+            stripped = line.strip()
+            if not in_ac_section:
+                header_match = ac_header_re.match(stripped)
+                if header_match:
+                    in_ac_section = True
+                    inline_text = header_match.group(1).strip()
+                    if inline_text:
+                        ac_items.append(inline_text)
+                continue
+
+            if not stripped:
+                continue
+            if set(stripped) <= {"-", "=", "*"}:
+                continue
+            if next_header_re.match(stripped) and not bullet_re.match(stripped):
+                break
+
+            b_match = bullet_re.match(stripped)
+            item = b_match.group(1).strip() if b_match else stripped
+            if item:
+                ac_items.append(item)
+
+        if not ac_items:
+            strict_bullet_re = re.compile(r"^\s*(?:[-*•]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)(.+)$")
+            for line in lines:
+                b_match = strict_bullet_re.match(line.strip())
+                if b_match:
+                    item = b_match.group(1).strip()
+                    if item:
+                        ac_items.append(item)
+
+        deduped: List[str] = []
+        seen = set()
+        for item in ac_items:
+            if item not in seen:
+                seen.add(item)
+                deduped.append(item)
+
+        return deduped[:20] if deduped else fallback
+
     def sanitize_untrusted_input(self, text: str) -> Tuple[str, List[str]]:
         """
         Detects prompt-injection attempts and neutralizes them.
@@ -221,7 +286,7 @@ class EngineeringPlanningContextBuilder:
         source_branch = "main"
         source_commit_sha = None
 
-        if getattr(settings, "allow_mocks", False) or settings.is_mock_allowed:
+        if getattr(settings, "allow_mocks", False) is True:
             repo_id = "repo_default"
             repo_name = "org/salesforce-core"
             source_branch = "main"
@@ -365,10 +430,7 @@ class EngineeringPlanningContextBuilder:
             ticket_summary=clean_summary,
             ticket_description=clean_desc,
             ticket_type=raw_type,
-            acceptance_criteria=[
-                f"The issue reported in {clean_key} no longer occurs.",
-                "No regressions or governor limit spikes are introduced in affected triggers/classes."
-            ],
+            acceptance_criteria=self._extract_acceptance_criteria(clean_desc, clean_key),
             repository_id=repo_id,
             repository_name=repo_name,
             source_branch=source_branch,

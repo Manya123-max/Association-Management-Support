@@ -8,11 +8,12 @@ Provides tenant-isolated endpoints for:
 - Similar-ticket matching against solved Jira tickets
 """
 
+import asyncio
 import logging
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, Body, status
 
-from app.core.auth import get_current_user, get_current_tenant_id
+from app.core.auth import get_current_user, get_current_tenant_id, require_role
 from app.services.effort_analysis_service import effort_analysis_service
 from app.services.prediction_engine_service import prediction_engine_service
 from app.models.effort_benchmark_models import MeasurementSource, PredictionTarget
@@ -35,7 +36,7 @@ def _resolve_tenant(tenant_id: Any) -> str:
 @router.post("/upload", response_model=Dict[str, Any])
 async def upload_historical_tickets_sheet(
     file: UploadFile = File(...),
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator", "engineer"])),
     tenant_id: str = Depends(get_current_tenant_id)
 ):
     """
@@ -61,7 +62,8 @@ async def upload_historical_tickets_sheet(
     uploader = current_user.get("email") or current_user.get("username", "operator")
     resolved_tenant = tenant_id if isinstance(tenant_id, str) and tenant_id else "default"
     try:
-        dataset = effort_analysis_service.ingest_and_analyze_upload(
+        dataset = await asyncio.to_thread(
+            effort_analysis_service.ingest_and_analyze_upload,
             raw_bytes=raw_bytes,
             filename=filename,
             uploaded_by=uploader,
@@ -88,7 +90,7 @@ async def upload_historical_tickets_sheet(
         logger.error(f"[EffortAnalysisAPI] Upload failed for {filename}: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to analyze uploaded spreadsheet: {str(e)}"
+            detail="Failed to analyze uploaded spreadsheet. Please check server logs for details."
         )
 
 
@@ -279,6 +281,7 @@ async def get_similar_ticket_matches(
 @router.delete("/datasets/{dataset_id}", response_model=Dict[str, Any])
 async def delete_benchmark_dataset(
     dataset_id: str,
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator", "engineer"])),
     tenant_id: str = Depends(get_current_tenant_id)
 ):
     """Deletes an uploaded benchmark dataset for the authorized tenant."""
@@ -380,7 +383,10 @@ async def get_prediction_models_and_accuracy(tenant_id: str = Depends(get_curren
 
 
 @router.post("/predictions/evaluate", response_model=Dict[str, Any])
-async def evaluate_and_retrain_prediction_models(tenant_id: str = Depends(get_current_tenant_id)):
+async def evaluate_and_retrain_prediction_models(
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator", "engineer"])),
+    tenant_id: str = Depends(get_current_tenant_id)
+):
     """Re-evaluates prediction models chronologically against verified tenant training data."""
     resolved_tenant = _resolve_tenant(tenant_id)
     agent_benchmark = await effort_analysis_service.get_actual_agent_solved_benchmark()

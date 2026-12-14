@@ -367,11 +367,11 @@ class JiraService:
 
         url = f"{self.base_url}/rest/api/3/issue"
 
-        # 1. Sanitize project_key (default to KAN if invalid or unknown)
-        raw_key = (getattr(request, "project_key", None) or self.project_key or "KAN")
+        # 1. Sanitize project_key (use requested project_key or fall back to settings.jira_project_key)
+        raw_key = (getattr(request, "project_key", None) or self.project_key or settings.jira_project_key)
         target_project_key = raw_key.split(",")[0].strip().upper()
-        if not target_project_key or target_project_key not in ["KAN", "DEEP", "NRUC"]:
-            target_project_key = "KAN"
+        if not target_project_key:
+            target_project_key = (self.project_key or settings.jira_project_key).strip().upper()
 
         # 2. Sanitize issue_type (Jira standard types: Task, Bug, Story)
         raw_type = (request.issue_type or "Task").capitalize()

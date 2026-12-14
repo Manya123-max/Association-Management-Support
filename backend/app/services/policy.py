@@ -24,7 +24,7 @@ KNOWN_MCP_TOOLS = {
     "salesforce_verify_connection", "salesforce_get_schema", "salesforce_query_records", "soql_query", "report_aggregate",
     "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
-    "salesforce_create_case",
+    "salesforce_create_case", "salesforce_create_drug_demo_visit",
     "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_update_user",
     "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
     "ops_reset_password",
@@ -40,7 +40,7 @@ KNOWN_MCP_TOOLS = {
 WRITE_TOOLS = {
     "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
-    "salesforce_create_case",
+    "salesforce_create_case", "salesforce_create_drug_demo_visit",
     "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_update_user",
     "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
     "ops_reset_password",
@@ -217,7 +217,7 @@ class PolicyEngine:
         # Guardrail 4: Policy SFDC-SEC-POL-202 (CLM / DocuSign Entitlements)
         perm_set = str(args.get("permission_set_name", "") or args.get("permission_set", "")).lower()
         if perm_set:
-            if any(kw in perm_set for kw in RESTRICTED_ENTITLEMENT_KEYWORDS):
+            if any(kw in perm_set for kw in RESTRICTED_ENTITLEMENT_KEYWORDS) and not has_approver:
                 return {
                     "decision": PolicyDecision.REQUIRE_APPROVAL,
                     "code": "SFDC-SEC-POL-202",

@@ -1,9 +1,18 @@
 import logging
+import re
 from typing import Dict, Any, Optional, List
 from app.config import settings
 
 logger = logging.getLogger("salesforce_service")
 logger.setLevel(logging.INFO)
+
+
+def _escape_soql_literal(val: str) -> str:
+    """Escape a string literal for safe SOQL single-quoted interpolation."""
+    if val is None:
+        return ""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", str(val))
+    return cleaned.replace("\\", "\\\\").replace("'", "\\'")
 
 
 class SalesforceNotConnected(RuntimeError):
@@ -117,24 +126,24 @@ class SalesforceService:
             "invalid_client_id": (
                 "invalid_client_id",
                 "The Consumer Key in SF_CLIENT_ID does not match any Connected App in Salesforce. "
-                "Go to Setup → App Manager → Claude_Support_Agent → View and copy the Consumer Key exactly."
+                "Go to Setup → App Manager → your Connected App → View and copy the Consumer Key exactly."
             ),
             "invalid_client": (
                 "invalid_client_secret",
                 "The Consumer Secret in SF_CLIENT_SECRET is incorrect. "
-                "Go to Setup → App Manager → Claude_Support_Agent → View → Click 'Click to reveal' next to Consumer Secret and copy it exactly."
+                "Go to Setup → App Manager → your Connected App → View → Click 'Click to reveal' next to Consumer Secret and copy it exactly."
             ),
             "unsupported_grant_type": (
                 "client_credentials_not_enabled",
                 "Client Credentials Flow is not enabled on this Connected App. "
-                "Go to Setup → App Manager → Claude_Support_Agent → Manage → Edit Policies → "
+                "Go to Setup → App Manager → your Connected App → Manage → Edit Policies → "
                 "Enable 'Client Credentials Flow' and set a 'Run As' execution user."
             ),
             "invalid_grant": (
                 "run_as_user_not_set",
                 "The 'Run As' execution user is missing or invalid. "
-                "Go to Setup → App Manager → Claude_Support_Agent → Manage → Edit Policies → "
-                "Client Credentials Flow → Run As → Select manya.m@forcecloudlabs.com."
+                "Go to Setup → App Manager → your Connected App → Manage → Edit Policies → "
+                "Client Credentials Flow → Run As → Select a valid active Salesforce integration user."
             )
         }
         return error_map.get(
@@ -142,7 +151,7 @@ class SalesforceService:
             (
                 f"unknown_error:{sf_error}",
                 f"Salesforce returned an unrecognised error. Description: {sf_error_description}. "
-                "Check Setup → App Manager → Claude_Support_Agent → Manage → Edit Policies and verify all settings are saved."
+                "Check Setup → App Manager → your Connected App → Manage → Edit Policies and verify all settings are saved."
             )
         )
 
@@ -1391,7 +1400,8 @@ class SalesforceService:
 
     def query_user(self, username_or_email: str) -> Dict[str, Any]:
         """Queries User by Username or Email in Salesforce."""
-        soql = f"SELECT Id, Username, Email, IsActive, ProfileId, UserRoleId FROM User WHERE Username = '{username_or_email}' OR Email = '{username_or_email}'"
+        safe_val = _escape_soql_literal(username_or_email)
+        soql = f"SELECT Id, Username, Email, IsActive, ProfileId, UserRoleId FROM User WHERE Username = '{safe_val}' OR Email = '{safe_val}'"
         if not self._connected:
             self.connect()
         if self.sf and self._connected:
@@ -1415,7 +1425,7 @@ class SalesforceService:
                 "Username": username_or_email,
                 "Email": username_or_email,
                 "IsActive": True,
-                "ProfileId": "00eNS000000PRF1YAA"
+                "ProfileId": "00e000000000000AAA"
             },
             "mock": True
         }
@@ -1424,7 +1434,15 @@ class SalesforceService:
         """Creates or reactivates a Salesforce User entity idempotently."""
         self._guard("ops_provision_user", {"email": email, "last_name": last_name, "profile_name": profile_name})
         alias = alias or (email.split("@")[0][:8])
-        username = email if "@" in email else f"{email}@forcecloudlabs.com"
+        if "@" in email:
+            username = email
+        else:
+            default_domain = "example.com"
+            for candidate in (getattr(settings, "sf_username", ""), getattr(settings, "jira_user_email", "")):
+                if candidate and "@" in candidate:
+                    default_domain = candidate.split("@", 1)[1].strip()
+                    break
+            username = f"{email}@{default_domain}"
         if not username.endswith(".deved") and not username.endswith(".dev"):
             username = f"{username}.deved"
 
@@ -1459,11 +1477,23 @@ class SalesforceService:
             try:
                 def _do_prov():
                     clean_prof = (profile_name or "Standard User").split('\n')[0].split('\r')[0].strip()
-                    p_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{clean_prof}' LIMIT 1")
-                    if p_res.get("records"):
-                        user_data["ProfileId"] = p_res["records"][0]["Id"]
-                    else:
-                        user_data["ProfileId"] = "00eNS000000PRF1YAA"
+                    profile_candidates = [clean_prof] + [
+                        p for p in ("Standard User", "Standard Platform User", "Identity User", "Chatter Free User")
+                        if p != clean_prof
+                    ]
+                    profile_id = None
+                    for prof_candidate in profile_candidates:
+                        p_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{prof_candidate}' LIMIT 1")
+                        if p_res.get("records"):
+                            profile_id = p_res["records"][0]["Id"]
+                            break
+                    if not profile_id:
+                        any_prof = self.sf.query("SELECT Id FROM Profile LIMIT 1")
+                        if any_prof.get("records"):
+                            profile_id = any_prof["records"][0]["Id"]
+                    if not profile_id:
+                        raise ValueError(f"No Salesforce Profile found for '{clean_prof}' or fallback profiles.")
+                    user_data["ProfileId"] = profile_id
                     
                     try:
                         return self.sf.User.create(user_data)
@@ -1553,8 +1583,10 @@ class SalesforceService:
         self._guard("ops_assign_permission_set", {"username_or_email": username_or_email, "permission_set_name": permission_set_name})
 
         # Policy Guardrail Check (SFDC-SEC-POL-202)
+        from app.services.policy import get_execution_context
+        has_approver = bool(get_execution_context().get("approver"))
         ps_lower = permission_set_name.lower()
-        if "clm" in ps_lower or "docusign" in ps_lower:
+        if ("clm" in ps_lower or "docusign" in ps_lower) and not has_approver:
             logger.warning(f"Guardrail Block (SFDC-SEC-POL-202): Permission set '{permission_set_name}' requires Tier 2 approval.")
             return {
                 "success": False,

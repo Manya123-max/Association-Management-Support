@@ -184,7 +184,7 @@ class AgentOrchestrator:
         is_access_plan = bool(
             plan.get("family") and
             plan.get("family") != "other" and
-            (not ops or all(op.get("op") in ["provision_user", "deactivate_user", "assign_permission_set", "remove_permission_set", "assign_permission_set_license", "remove_permission_set_license"] for op in ops))
+            (not ops or all(op.get("op") in ["provision_user", "deactivate_user", "reactivate_user", "assign_permission_set", "remove_permission_set", "assign_permission_set_license", "remove_permission_set_license"] for op in ops))
         )
 
         # --- Handle Access Control Ticket Plans (Slices 1-7) ---
@@ -255,6 +255,8 @@ class AgentOrchestrator:
         primary_url = None
         created_obj_type = None
         obj_name = ""
+        custom_field_target = ""
+        custom_field_name = ""
 
         from app.services.agents.ticket_classifier import is_explicit_case_intent
         has_case_intent = is_explicit_case_intent(summary, str(description)) or any(
@@ -334,12 +336,33 @@ class AgentOrchestrator:
                         )
                         step_res["result"] = res
                         created_obj_type = "custom_field"
+                        obj_name = t_obj
+                        custom_field_target = t_obj
+                        custom_field_name = res.get("field_api_name") or f_name
                         if res.get("salesforce_id"):
                             primary_sf_id = res["salesforce_id"]
                         if res.get("url"):
                             primary_url = res["url"]
 
                     # 3. Identity & Access Task
+                    elif action in ["REACTIVATE_USER", "OPS_REACTIVATE_USER"] or tool_name == "ops_reactivate_user":
+                        usr = payload.get("username_or_email") or payload.get("email") or payload.get("user_id") or payload.get("user_email")
+                        if not usr:
+                            res = {"success": False, "error": "Missing username_or_email for reactivation"}
+                        else:
+                            res = salesforce_service.reactivate_user(
+                                username_or_email=usr,
+                                request_key=payload.get("request_key") or issue_key
+                            )
+                            if isinstance(res, dict) and res.get("success"):
+                                res.setdefault("target_user", usr)
+                        step_res["result"] = res
+                        created_obj_type = "identity"
+                        if not primary_sf_id and (res.get("user_id") or res.get("salesforce_id") or res.get("id")):
+                            primary_sf_id = res.get("user_id") or res.get("salesforce_id") or res.get("id")
+                        if not primary_url and res.get("url"):
+                            primary_url = res.get("url")
+
                     elif action in ["ASSIGN_PERM_SET", "RESET_PASSWORD", "UNLOCK_USER", "CREATE_USER", "PROVISION_USER"] or tool_name in ["ops_assign_permission_set", "ops_provision_user"]:
                         from app.services.agents.identity_access_agent import identity_access_agent
                         res = await identity_access_agent.execute_identity_task(action, payload, project_id)
@@ -362,20 +385,154 @@ class AgentOrchestrator:
                             primary_url = res.get("first_record_url") or res.get("url")
 
                     # 5. Standard / Custom Record Creation & Mutations
-                    elif action in ["CREATE_RECORD", "PATCH_RECORD", "UPDATE_RECORD"]:
-                        from app.services.agents.ticket_classifier import is_explicit_case_intent
+                    elif action in ["RESOLVE_MISSING_FIELD_AND_CREATE_RECORD", "SALESFORCE_RESOLVE_MISSING_FIELD_AND_CREATE_RECORD"] or tool_name in ["salesforce_resolve_missing_field_and_create_record", "resolve_missing_field_and_create_record"]:
+                        target_obj = payload.get("object_name") or obj_name or "Case"
+                        missing_fields = payload.get("missing_fields") or []
+                        record_data = payload.get("record_data") or {
+                            k: v for k, v in payload.items()
+                            if k not in ["object_name", "missing_fields", "issue_key"]
+                        }
+                        if target_obj.lower() == "case" and not has_case_intent:
+                            res = {"success": False, "error": "Policy Violation: Case creation without explicit ticket intent is blocked."}
+                        else:
+                            res = salesforce_service.resolve_missing_field_and_create_record(
+                                object_name=target_obj,
+                                missing_fields=missing_fields,
+                                record_data=record_data
+                            )
+                        step_res["result"] = res
+                        created_obj_type = "record"
+                        obj_name = (res.get("object_name") if isinstance(res, dict) else None) or target_obj
+                        if isinstance(res, dict) and (res.get("salesforce_id") or res.get("sf_id")):
+                            if not primary_sf_id:
+                                primary_sf_id = res.get("salesforce_id") or res.get("sf_id")
+                        if isinstance(res, dict) and res.get("url"):
+                            primary_url = res["url"]
+
+                    elif action == "CREATE_HEALTHCARE_DEMO_VISIT" or tool_name in ["create_healthcare_demo_visit", "salesforce_create_drug_demo_visit"]:
+                        res = salesforce_service.create_drug_demo_visit_record(
+                            doctor_name=payload.get("doctor_name") or payload.get("Doctor_Name__c") or "Physician",
+                            location=payload.get("location") or payload.get("Location__c") or "Medical Center",
+                            drug_product=payload.get("drug_product") or payload.get("Drug_Product__c") or "Therapeutic Product",
+                            number_of_visits=int(payload.get("number_of_visits") or payload.get("Number_of_Visits__c") or 1),
+                            visit_date=payload.get("visit_date"),
+                            notes=payload.get("notes")
+                        )
+                        step_res["result"] = res
+                        created_obj_type = "record"
+                        obj_name = (res.get("object_name") if isinstance(res, dict) else None) or obj_name or "Case"
+                        if isinstance(res, dict) and (res.get("salesforce_id") or res.get("sf_id")):
+                            if not primary_sf_id:
+                                primary_sf_id = res.get("salesforce_id") or res.get("sf_id")
+                        if isinstance(res, dict) and res.get("url"):
+                            primary_url = res["url"]
+
+                    elif action in ["UPDATE_SALESFORCE_RECORD", "SALESFORCE_UPDATE_RECORD"] or tool_name in ["salesforce_update_record", "update_salesforce_record"]:
+                        target_obj = payload.get("object_name") or obj_name or "Account"
+                        s_field = payload.get("search_field", "Name")
+                        s_val = payload.get("search_value") or payload.get("Name") or payload.get("record_id")
+                        if payload.get("record_id") and not payload.get("search_value"):
+                            s_field = "Id"
+                            s_val = payload.get("record_id")
+                        u_fields = (
+                            payload.get("fields_to_update")
+                            or payload.get("update_fields")
+                            or payload.get("update_data")
+                            or payload.get("record_data")
+                            or {
+                                k: v for k, v in payload.items()
+                                if k not in ["action", "object_name", "search_field", "search_value", "record_id", "project_id", "issue_key"]
+                            }
+                        )
+                        res = salesforce_service.update_generic_record(
+                            object_name=target_obj,
+                            update_data=u_fields,
+                            search_field=s_field,
+                            search_value=s_val
+                        )
+                        step_res["result"] = res
+                        created_obj_type = "record"
+                        obj_name = target_obj
+                        if isinstance(res, dict) and (res.get("salesforce_id") or res.get("sf_id")):
+                            if not primary_sf_id:
+                                primary_sf_id = res.get("salesforce_id") or res.get("sf_id")
+                        if isinstance(res, dict) and res.get("url"):
+                            primary_url = res["url"]
+
+                    elif action == "CREATE_SALESFORCE_ACCOUNT" or tool_name == "create_salesforce_account":
+                        record_data = {k: v for k, v in payload.items() if k != "issue_key"}
+                        if "name" in record_data and "Name" not in record_data:
+                            record_data["Name"] = record_data.pop("name")
+                        if "account_type" in record_data and "Type" not in record_data:
+                            record_data["Type"] = record_data.pop("account_type")
+                        if "description" in record_data and "Description" not in record_data:
+                            record_data["Description"] = record_data.pop("description")
+                        record_data.setdefault("Name", summary[:80])
+                        res = salesforce_service.create_generic_record("Account", record_data)
+                        step_res["result"] = res
+                        created_obj_type = "record"
+                        obj_name = "Account"
+                        if isinstance(res, dict) and (res.get("salesforce_id") or res.get("sf_id")):
+                            if not primary_sf_id:
+                                primary_sf_id = res.get("salesforce_id") or res.get("sf_id")
+                        if isinstance(res, dict) and res.get("url"):
+                            primary_url = res["url"]
+
+                    elif action == "CREATE_SALESFORCE_LEAD" or tool_name == "create_salesforce_lead":
+                        record_data = {k: v for k, v in payload.items() if k != "issue_key"}
+                        if "last_name" in record_data and "LastName" not in record_data:
+                            record_data["LastName"] = record_data.pop("last_name")
+                        if "company" in record_data and "Company" not in record_data:
+                            record_data["Company"] = record_data.pop("company")
+                        if "status" in record_data and "Status" not in record_data:
+                            record_data["Status"] = record_data.pop("status")
+                        if "description" in record_data and "Description" not in record_data:
+                            record_data["Description"] = record_data.pop("description")
+                        record_data.setdefault("LastName", f"Lead ({issue_key})")
+                        record_data.setdefault("Company", f"Organization ({issue_key})")
+                        res = salesforce_service.create_generic_record("Lead", record_data)
+                        step_res["result"] = res
+                        created_obj_type = "record"
+                        obj_name = "Lead"
+                        if isinstance(res, dict) and (res.get("salesforce_id") or res.get("sf_id")):
+                            if not primary_sf_id:
+                                primary_sf_id = res.get("salesforce_id") or res.get("sf_id")
+                        if isinstance(res, dict) and res.get("url"):
+                            primary_url = res["url"]
+
+                    elif action == "CREATE_SALESFORCE_CASE" or tool_name in ["create_salesforce_case", "salesforce_create_case"]:
+                        if not has_case_intent:
+                            res = {"success": False, "error": "Policy Violation: Case creation without explicit ticket intent is blocked."}
+                        else:
+                            res = salesforce_service.create_case(
+                                subject=payload.get("Subject") or payload.get("subject") or summary,
+                                description=payload.get("Description") or payload.get("description") or str(description),
+                                priority=payload.get("Priority") or payload.get("priority") or "Medium",
+                                email=payload.get("email") or payload.get("SuppliedEmail")
+                            )
+                        step_res["result"] = res
+                        created_obj_type = "record"
+                        obj_name = "Case"
+                        if isinstance(res, dict) and (res.get("salesforce_id") or res.get("sf_id")):
+                            if not primary_sf_id:
+                                primary_sf_id = res.get("salesforce_id") or res.get("sf_id")
+                        if isinstance(res, dict) and res.get("url"):
+                            primary_url = res["url"]
+
+                    elif action in ["CREATE_RECORD", "PATCH_RECORD", "UPDATE_RECORD", "SALESFORCE_CREATE_RECORD"] or tool_name == "salesforce_create_record":
+                        obj_name = obj_name or payload.get("object_name") or ""
                         if not obj_name:
                             res = {"success": False, "error": "Operation CREATE_RECORD missing target object name. Zero Case fallback enforced."}
-                        elif obj_name.lower() == "case" and not is_explicit_case_intent(summary, str(description)):
+                        elif obj_name.lower() == "case" and not has_case_intent:
                             res = {"success": False, "error": "Policy Violation: Case creation without explicit ticket intent is blocked."}
                         else:
                             from app.services.agents.data_ops_agent import data_ops_agent
                             res = await data_ops_agent.execute_data_task(action, obj_name, payload, project_id)
                         step_res["result"] = res
                         created_obj_type = "record"
-                        if res.get("sf_id") or res.get("url"):
-                            if not primary_sf_id and res.get("sf_id"):
-                                primary_sf_id = res["sf_id"]
+                        if res.get("sf_id") or res.get("salesforce_id") or res.get("url"):
+                            if not primary_sf_id and (res.get("sf_id") or res.get("salesforce_id")):
+                                primary_sf_id = res.get("sf_id") or res.get("salesforce_id")
                             if res.get("url"):
                                 primary_url = res["url"]
 
@@ -432,11 +589,52 @@ class AgentOrchestrator:
 
         # Verification: Readback check
         if created_obj_type == "custom_object":
-            is_verified = bool(primary_url and "ObjectManager" in primary_url)
-            verify_res = {"verified": is_verified, "details": f"Custom Object {obj_name} verified in Salesforce Object Manager."}
+            if salesforce_service.sf and salesforce_service._connected:
+                try:
+                    schema = salesforce_service.get_object_schema(obj_name)
+                    is_verified = bool(schema and not schema.get("mock") and schema.get("total_fields", 0) > 0)
+                    if not is_verified:
+                        dev_name = obj_name[:-3] if obj_name.endswith("__c") else obj_name
+                        q_res = salesforce_service.query(f"SELECT Id, DeveloperName FROM CustomObject WHERE DeveloperName = '{dev_name}'")
+                        is_verified = bool(q_res.get("records"))
+                    verify_res = {
+                        "verified": is_verified,
+                        "details": f"Custom Object {obj_name} live-verified via Salesforce schema/query." if is_verified else f"Custom Object {obj_name} not found in live Salesforce schema.",
+                        "error": None if is_verified else f"Custom Object {obj_name} not found during live readback verification."
+                    }
+                except Exception as v_err:
+                    is_verified = False
+                    verify_res = {"verified": False, "error": f"Custom Object live verification failed: {v_err}"}
+            else:
+                is_verified = bool(primary_url and "ObjectManager" in primary_url)
+                verify_res = {"verified": is_verified, "details": f"Custom Object {obj_name} verified in Salesforce Object Manager."}
         elif created_obj_type == "custom_field":
-            is_verified = bool(primary_url and "ObjectManager" in primary_url)
-            verify_res = {"verified": is_verified, "details": f"Custom Field verified on {obj_name} in Salesforce."}
+            target_obj_verify = custom_field_target or obj_name or "Account"
+            if salesforce_service.sf and salesforce_service._connected:
+                try:
+                    schema = salesforce_service.get_object_schema(target_obj_verify)
+                    expected_field = (custom_field_name or "").lower()
+                    if expected_field and not expected_field.endswith("__c"):
+                        expected_field_c = f"{expected_field}__c"
+                    else:
+                        expected_field_c = expected_field
+                    field_names = [str(f.get("name", "")).lower() for f in schema.get("fields", [])]
+                    is_verified = bool(
+                        schema and not schema.get("mock") and (
+                            not expected_field or expected_field in field_names or expected_field_c in field_names
+                        )
+                    )
+                    verify_res = {
+                        "verified": is_verified,
+                        "details": f"Custom Field {custom_field_name} live-verified on {target_obj_verify}." if is_verified else f"Custom Field {custom_field_name} not found on {target_obj_verify}.",
+                        "error": None if is_verified else f"Custom Field {custom_field_name} not found on {target_obj_verify} during live readback verification."
+                    }
+                except Exception as v_err:
+                    is_verified = False
+                    verify_res = {"verified": False, "error": f"Custom Field live verification failed: {v_err}"}
+            else:
+                is_verified = bool(primary_url and "ObjectManager" in primary_url)
+                verify_res = {"verified": is_verified, "details": f"Custom Field verified on {target_obj_verify} in Salesforce."}
         elif created_obj_type == "data_load":
             is_verified = bool(primary_sf_id or primary_url)
             verify_res = {"verified": is_verified, "details": f"Bulk data loaded into Salesforce ({primary_sf_id or 'Success'})."}
@@ -533,7 +731,14 @@ class AgentOrchestrator:
         - Step 3: Synchronize Case record & metadata with SFDC Data Sync Agent
         - Step 4: Validate infrastructure health with CertManager & Infra Agent
         """
-        ticket_id = ticket_data.get("id") or ticket_data.get("key") or "KAN-4"
+        ticket_id = (ticket_data.get("id") or ticket_data.get("key") or "").strip()
+        if not ticket_id:
+            return {
+                "orchestrator": "Multi-Agent Topology Router v2.4",
+                "ticket_id": None,
+                "status": "error",
+                "error": "Missing required ticket identifier ('id' or 'key') in ticket_data."
+            }
         raw_text = ticket_data.get("summary") or ticket_data.get("description") or "Incident Payload"
 
         sanitized = await log_sanitizer_agent.sanitize_logs(raw_text)
@@ -542,7 +747,15 @@ class AgentOrchestrator:
             "summary": sanitized.get("sanitized_text", raw_text)
         })
         sync_res = await sfdc_sync_agent.synchronize_ticket(ticket_data)
-        infra_res = await infra_cert_agent.inspect_and_renew_cert("api.forcecloudlabs.com")
+        domain = (ticket_data.get("domain") or ticket_data.get("cert_domain") or "").strip()
+        if domain:
+            infra_res = await infra_cert_agent.inspect_and_renew_cert(domain)
+        else:
+            infra_res = {
+                "agent": "CertManager & Infrastructure Agent",
+                "status": "skipped",
+                "reason": "No domain specified in ticket_data ('domain' or 'cert_domain')."
+            }
 
         return {
             "orchestrator": "Multi-Agent Topology Router v2.4",
@@ -556,127 +769,162 @@ class AgentOrchestrator:
             }
         }
 
-    def get_agent_status_summary(self) -> List[Dict[str, Any]]:
-        """Returns agent operational health metrics matching multi-agent architecture."""
-        from app.services.agent_run_store import agent_run_store
-        perf = agent_run_store.get_performance_statistics()
-        success_pct = perf.get("success_rate_pct", 100.0)
-        all_runs = agent_run_store.get_all_runs()
-        active_t = all_runs[0].get("ticket_id", "IDLE") if all_runs else "IDLE"
+    def _compute_metrics_from_runs(self, runs: List[Dict[str, Any]]) -> Dict[str, str]:
+        """Computes dynamic operational telemetry from a list of agent run records."""
+        if not runs:
+            return {
+                "status": "Idle",
+                "activeTicket": "",
+                "uptime": "0%",
+                "totalTokens": "0",
+                "avgLatency": "0ms",
+                "successRate": "0%",
+            }
 
-        return [
+        running = [r for r in runs if r.get("status") == "running"]
+        active_ticket = (running[0].get("ticket_id") or "") if running else (runs[0].get("ticket_id") or "")
+
+        durations = [
+            r["duration_ms"]
+            for r in runs
+            if isinstance(r.get("duration_ms"), (int, float)) and r["duration_ms"] > 0
+        ]
+        avg_latency_ms = int(round(sum(durations) / len(durations))) if durations else 0
+
+        total = len(runs)
+        completed = sum(1 for r in runs if r.get("status") == "completed")
+        failed = sum(1 for r in runs if r.get("status") in ("error", "failed", "fallback_to_human"))
+        terminal = completed + failed
+        success_rate = round((completed / terminal) * 100, 1) if terminal > 0 else 0.0
+        error_runs = sum(1 for r in runs if r.get("status") in ("error", "failed"))
+        uptime_pct = round(((total - error_runs) / total) * 100, 1)
+
+        total_tokens = sum(
+            int(r["tokens_used"])
+            for r in runs
+            if isinstance(r.get("tokens_used"), (int, float)) and r["tokens_used"] > 0
+        )
+
+        return {
+            "status": "Active",
+            "activeTicket": active_ticket,
+            "uptime": f"{uptime_pct}%",
+            "totalTokens": str(total_tokens),
+            "avgLatency": f"{avg_latency_ms}ms",
+            "successRate": f"{success_rate}%" if terminal > 0 else "0%",
+        }
+
+    def get_agent_status_summary(self) -> List[Dict[str, Any]]:
+        """Returns agent operational health metrics computed dynamically from agent_run_store."""
+        from app.config import settings
+        from app.services.agent_run_store import agent_run_store
+
+        all_runs = agent_run_store.get_all_runs()
+        llm_model = settings.anthropic_model
+
+        def _runs_for(keywords: List[str]) -> List[Dict[str, Any]]:
+            matched = []
+            for r in all_runs:
+                tool = str(r.get("tool_used") or "").lower()
+                agent_name = str(r.get("agent") or "").lower()
+                cat = str((r.get("classification") or {}).get("category") or "").lower()
+                haystack = f"{tool} {agent_name} {cat}"
+                if any(kw in haystack for kw in keywords):
+                    matched.append(r)
+            return matched
+
+        agent_specs = [
             {
                 "id": "agent-00",
                 "name": "Master Coordinator Agent",
                 "role": "Master Multi-Tier Router & Policy Gatekeeper",
                 "cluster": "Multi-Tenant Orchestration",
-                "status": "Active",
-                "activeTicket": active_t,
-                "uptime": "100%",
-                "totalTokens": "2.45M",
-                "avgLatency": "210ms",
-                "successRate": f"{success_pct}%",
-                "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Master dispatcher evaluating ticket intent, complexity tiers (L1/L2/L3), dynamic security policies, and human approval gating."
+                "model": llm_model,
+                "runs": all_runs,
+                "description": "Master dispatcher evaluating ticket intent, complexity tiers (L1/L2/L3), dynamic security policies, and human approval gating.",
             },
             {
                 "id": "agent-01",
                 "name": "IdentityAccessAgent",
                 "role": "Cluster 1: Identity, Access & User Lifecycle",
                 "cluster": "Cluster 1: Identity & Access",
-                "status": "Active",
-                "activeTicket": "KAN-5",
-                "uptime": "100%",
-                "totalTokens": "820K",
-                "avgLatency": "290ms",
-                "successRate": "99.8%",
-                "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "User onboarding, offboarding, profile assignments, and permission set entitlement changes with readback verification."
+                "model": llm_model,
+                "runs": _runs_for(["identity", "permission", "user", "access", "password"]),
+                "description": "User onboarding, offboarding, profile assignments, and permission set entitlement changes with readback verification.",
             },
             {
                 "id": "agent-02",
                 "name": "SchemaAdminAgent",
                 "role": "Cluster 2: Schema, Customization & CRM Configuration",
                 "cluster": "Cluster 2: Schema & Admin",
-                "status": "Active",
-                "activeTicket": "KAN-10",
-                "uptime": "99.92%",
-                "totalTokens": "1.10M",
-                "avgLatency": "380ms",
-                "successRate": "98.9%",
-                "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Executes custom object creation, custom field provisioning (__c naming convention), layout edits, and Tooling API DDL."
+                "model": llm_model,
+                "runs": _runs_for(["schema", "custom_object", "custom_field", "ddl", "tooling"]),
+                "description": "Executes custom object creation, custom field provisioning (__c naming convention), layout edits, and Tooling API DDL.",
             },
             {
                 "id": "agent-03",
                 "name": "DataLoaderAgent",
                 "role": "Cluster 3: Bulk Data Ingestion, Reconciliation & ETL",
                 "cluster": "Cluster 3: Bulk Data Ops",
-                "status": "Active",
-                "activeTicket": "KAN-9",
-                "uptime": "99.99%",
-                "totalTokens": "650K",
-                "avgLatency": "390ms",
-                "successRate": "99.4%",
-                "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Parses .csv/.xlsx attachments preserving column semantics, resolves relational parents, and stages bulk upsert DAGs."
+                "model": llm_model,
+                "runs": _runs_for(["data_loader", "bulk", "excel", "csv", "cycle_plan", "etl"]),
+                "description": "Parses .csv/.xlsx attachments preserving column semantics, resolves relational parents, and stages bulk upsert DAGs.",
             },
             {
                 "id": "agent-04",
                 "name": "InfraCertAgent",
                 "role": "Cluster 4: Environment, Release, SSO & Certificate Operations",
                 "cluster": "Cluster 4: DevOps & Certs",
-                "status": "Active",
-                "activeTicket": "CRMF-15355",
-                "uptime": "100%",
-                "totalTokens": "0 (Deterministic)",
-                "avgLatency": "180ms",
-                "successRate": "100%",
                 "model": "Rule-Based Worker (No LLM)",
-                "description": "Automates SSL/TLS certificate renewals, CA-signed SSO cert rotation, sandbox refresh verification, and release branching."
+                "runs": _runs_for(["infra", "cert", "ssl", "tls", "kubernetes", "sso"]),
+                "description": "Automates SSL/TLS certificate renewals, CA-signed SSO cert rotation, sandbox refresh verification, and release branching.",
             },
             {
                 "id": "agent-05",
                 "name": "SfdcSyncAgent",
                 "role": "Cluster 5: Enterprise Integration, Middleware & Real-Time Sync",
                 "cluster": "Cluster 5: Integration & Sync",
-                "status": "Active",
-                "activeTicket": "CRMF-14241",
-                "uptime": "100%",
-                "totalTokens": "0 (Deterministic)",
-                "avgLatency": "150ms",
-                "successRate": "99.6%",
                 "model": "Rule-Based Worker (No LLM)",
-                "description": "Bidirectional sync worker ensuring Salesforce Case metadata and Jira ticket states remain strictly aligned using deterministic REST."
+                "runs": _runs_for(["sync", "sfdc_sync", "middleware"]),
+                "description": "Bidirectional sync worker ensuring Salesforce Case metadata and Jira ticket states remain strictly aligned using deterministic REST.",
             },
             {
                 "id": "agent-06",
                 "name": "AppFeatureAgent",
                 "role": "Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix",
                 "cluster": "Cluster 6: Production Break-Fix",
-                "status": "Active",
-                "activeTicket": "CBBAU-1046",
-                "uptime": "99.95%",
-                "totalTokens": "1.45M",
-                "avgLatency": "450ms",
-                "successRate": "97.5%",
-                "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Deep diagnostic analysis of production exceptions, payment template defects, transaction rollback, and RCA generation."
+                "model": llm_model,
+                "runs": _runs_for(["feature", "incident", "diagnos", "apex", "break-fix", "case"]),
+                "description": "Deep diagnostic analysis of production exceptions, payment template defects, transaction rollback, and RCA generation.",
             },
             {
                 "id": "agent-07",
                 "name": "ReportingAgent",
                 "role": "Cluster 7: Reporting, Dashboards & BI Analytics",
                 "cluster": "Cluster 7: Reporting & Analytics",
-                "status": "Active",
-                "activeTicket": "CBBAU-984",
-                "uptime": "100%",
-                "totalTokens": "320K",
-                "avgLatency": "220ms",
-                "successRate": "99.9%",
-                "model": "Claude 4.5 Sonnet (Anthropic SDK)",
-                "description": "Modifies report filter criteria, inspects dashboard component wiring, manages folder permissions, and executes analytical queries."
-            }
+                "model": llm_model,
+                "runs": _runs_for(["report", "dashboard", "analytics", "bi"]),
+                "description": "Modifies report filter criteria, inspects dashboard component wiring, manages folder permissions, and executes analytical queries.",
+            },
         ]
+
+        summary: List[Dict[str, Any]] = []
+        for spec in agent_specs:
+            metrics = self._compute_metrics_from_runs(spec["runs"])
+            summary.append({
+                "id": spec["id"],
+                "name": spec["name"],
+                "role": spec["role"],
+                "cluster": spec["cluster"],
+                "status": metrics["status"],
+                "activeTicket": metrics["activeTicket"],
+                "uptime": metrics["uptime"],
+                "totalTokens": metrics["totalTokens"],
+                "avgLatency": metrics["avgLatency"],
+                "successRate": metrics["successRate"],
+                "model": spec["model"],
+                "description": spec["description"],
+            })
+        return summary
 
 agent_orchestrator = AgentOrchestrator()

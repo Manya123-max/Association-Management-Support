@@ -699,6 +699,23 @@ class FederatedMCPToolRegistry:
     # ==========================================================================
     async def _sharepoint_search(self, query: str, site_id: Optional[str], limit: int, session_id: str) -> Dict[str, Any]:
         """Searches SharePoint drive items."""
+        is_configured = bool(
+            settings.sharepoint_tenant_id
+            and settings.sharepoint_client_id
+            and settings.sharepoint_client_secret
+        )
+        if not is_configured and not settings.allow_mocks:
+            return {
+                "success": False,
+                "source_status": "unconfigured",
+                "query": query,
+                "site_id": site_id,
+                "total_found": 0,
+                "results": [],
+                "zero_copy": True,
+                "error": "SharePoint credentials are not configured.",
+            }
+
         q_lower = query.lower()
         matched = []
         for doc in _IN_SITU_SHAREPOINT_DOCS:
@@ -718,17 +735,34 @@ class FederatedMCPToolRegistry:
             if len(matched) >= limit:
                 break
 
-        return {
+        result: Dict[str, Any] = {
             "success": True,
             "query": query,
             "site_id": site_id,
             "total_found": len(matched),
             "results": matched,
-            "zero_copy": True
+            "zero_copy": True,
         }
+        if settings.allow_mocks:
+            result["mock_fallback"] = True
+        return result
 
     async def _sharepoint_get_file_content(self, drive_item_id: str, session_id: str) -> Dict[str, Any]:
         """Fetches document content from SharePoint with structured metadata headers."""
+        is_configured = bool(
+            settings.sharepoint_tenant_id
+            and settings.sharepoint_client_id
+            and settings.sharepoint_client_secret
+        )
+        if not is_configured and not settings.allow_mocks:
+            return {
+                "success": False,
+                "source_status": "unconfigured",
+                "drive_item_id": drive_item_id,
+                "error": "SharePoint credentials are not configured.",
+                "code": "SHAREPOINT_UNCONFIGURED",
+            }
+
         cache_key = f"sp_doc_{drive_item_id}"
         cached = self._cache.get(session_id, cache_key)
         if cached:
@@ -748,7 +782,7 @@ class FederatedMCPToolRegistry:
                 "code": "DRIVE_ITEM_NOT_FOUND"
             }
 
-        response_data = {
+        response_data: Dict[str, Any] = {
             "success": True,
             "drive_item_id": target_doc["drive_item_id"],
             "title": target_doc["title"],
@@ -763,6 +797,8 @@ class FederatedMCPToolRegistry:
             "content": target_doc.get("content").strip(),
             "zero_copy_guarantee": "Retained ephemerally in RAM for current ticket session; never persisted to disk."
         }
+        if settings.allow_mocks:
+            response_data["mock_fallback"] = True
 
         self._cache.put(session_id, cache_key, response_data)
         return response_data

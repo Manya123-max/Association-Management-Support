@@ -19,7 +19,7 @@ export class ApiError extends Error {
 
 function getAuthHeaders() {
   const headers = {};
-  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key') || 'nexus_admin_key_2026';
+  const apiKey = import.meta.env?.VITE_API_KEY || localStorage.getItem('ams_api_key') || null;
   const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -158,17 +158,83 @@ export const apiService = {
   },
 
   subscribeToEvents(onEvent) {
-    const eventSource = new EventSource('/api/v1/events/stream');
-    eventSource.onmessage = (event) => {
+    let isClosed = false;
+    let controller = null;
+    let reconnectTimer = null;
+
+    const connect = async () => {
+      if (isClosed) return;
+      controller = new AbortController();
+
       try {
-        const payload = JSON.parse(event.data);
-        if (onEvent) onEvent(payload);
-      } catch (_) {}
+        const res = await fetch(`${BACKEND_API_URL}/events/stream`, {
+          method: 'GET',
+          headers: {
+            ...getAuthHeaders(),
+            Accept: 'text/event-stream'
+          },
+          signal: controller.signal
+        });
+
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE connection failed with status ${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let dataLines = [];
+
+        while (!isClosed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const rawLine of lines) {
+            const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+            if (line === '') {
+              if (dataLines.length > 0) {
+                const rawData = dataLines.join('\n');
+                dataLines = [];
+                try {
+                  const payload = JSON.parse(rawData);
+                  if (onEvent) onEvent(payload);
+                } catch (_) {}
+              }
+            } else if (line.startsWith('data:')) {
+              const valuePart = line.slice(5);
+              dataLines.push(valuePart.startsWith(' ') ? valuePart.slice(1) : valuePart);
+            }
+          }
+        }
+      } catch (err) {
+        if (!isClosed && err?.name !== 'AbortError') {
+          console.warn('SSE stream status check:', err);
+        }
+      } finally {
+        controller = null;
+        if (!isClosed) {
+          reconnectTimer = setTimeout(connect, 3000);
+        }
+      }
     };
-    eventSource.onerror = (err) => {
-      console.warn('SSE EventSource status check:', err);
+
+    connect();
+
+    return () => {
+      isClosed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (controller) {
+        controller.abort();
+        controller = null;
+      }
     };
-    return () => eventSource.close();
   },
 
   async getTickets(filters = {}) {
@@ -510,7 +576,7 @@ export const apiService = {
 
   async addCustomTicket(ticketData) {
     const payload = {
-      project_key: ticketData.project_key || ticketData.projectKey || "KAN",
+      project_key: ticketData.project_key || ticketData.projectKey || undefined,
       summary: ticketData.summary,
       description: ticketData.description,
       issue_type: ticketData.issue_type || ticketData.issueType || "Task",
@@ -566,36 +632,8 @@ export const apiService = {
     return await api('/agents/queue/process', { method: "POST" });
   },
 
-  async executeIdentityTask(payload = {}) {
-    return await api('/agents/identity/execute', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
-  async executeSchemaTask(payload = {}) {
-    return await api('/agents/schema/execute', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
-  async executeDataOpsTask(payload = {}) {
-    return await api('/agents/data-ops/execute', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
   async sanitizeLogs(payload = {}) {
     return await api('/agents/log-sanitizer/sanitize', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
-  async renewInfraCert(payload = {}) {
-    return await api('/agents/infra-cert/renew', {
       method: "POST",
       body: JSON.stringify(payload)
     });

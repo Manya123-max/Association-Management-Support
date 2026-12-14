@@ -205,13 +205,28 @@ class PlainGuidanceService:
 
     def _find_similar_tickets(self, issue_key: str, summary: str, description: str) -> List[Dict[str, Any]]:
         """
-        Finds past similar tickets filtered by Jira space key (or matching category/tokens).
-        Extracts RCA, closing history, and turnaround days.
+        Finds past similar tickets using whole-word token overlap (excluding stopwords)
+        and optional space affinity only when meaningful keyword overlap exists.
         """
         clean_key = (issue_key or "").upper().strip()
         space_key = clean_key.split("-")[0] if "-" in clean_key else ""
+        stopwords = {
+            "this", "that", "with", "from", "have", "will", "would", "could",
+            "should", "need", "needs", "please", "ticket", "issue", "request",
+            "salesforce", "jira", "also", "into", "when", "what", "which",
+            "where", "there", "their", "they", "them", "been", "being", "were",
+            "your", "about", "after", "before", "then", "than", "some", "such",
+            "only", "more", "most", "other", "make", "like", "just", "over",
+        }
         query_text = f"{summary} {description}".lower()
-        query_words = set(w for w in re.findall(r"[a-zA-Z0-9_]{3,}", query_text) if len(w) > 3)
+        query_words = {
+            w for w in re.findall(r"[a-z0-9_]{3,}", query_text)
+            if len(w) >= 4 and w not in stopwords
+        }
+        if not query_words:
+            return []
+
+        min_overlap = 1 if len(query_words) <= 2 else 2
 
         dataset = self._get_historical_dataset()
         scored_matches = []
@@ -227,18 +242,22 @@ class PlainGuidanceService:
             t_rca = (item.get("rca_text") or "").lower()
             t_cat = (item.get("task_category") or "").lower()
 
-            score = 0
-            # Space match bonus
+            corpus_text = f"{t_title} {t_desc} {t_rca} {t_cat}"
+            corpus_words = {
+                w for w in re.findall(r"[a-z0-9_]{3,}", corpus_text)
+                if len(w) >= 4 and w not in stopwords
+            }
+
+            overlap = len(query_words & corpus_words)
+            if overlap < min_overlap:
+                continue
+
+            score = overlap * 3
+            # Space match bonus only after meaningful keyword overlap is verified
             if space_key and (item_space == space_key or tid.startswith(f"{space_key}-")):
-                score += 5
+                score += 2
 
-            # Keyword overlaps
-            text_corpus = f"{t_title} {t_desc} {t_rca} {t_cat}"
-            overlap = sum(1 for w in query_words if w in text_corpus)
-            score += overlap * 2
-
-            if score > 0:
-                scored_matches.append((score, item))
+            scored_matches.append((score, item))
 
         scored_matches.sort(key=lambda x: x[0], reverse=True)
         return [match[1] for match in scored_matches[:10]]
@@ -363,11 +382,11 @@ class PlainGuidanceService:
         person = facts.get("person_name") or "the requesting user"
         access_name = facts.get("access_name") or "the requested Salesforce permission"
         approver = facts.get("approver_role") or "A Salesforce administrator"
-        similar_count = len(similar_tickets) if similar_tickets else 14
+        similar_count = len(similar_tickets)
 
         # Date & Provenance
-        verified_on = "25 Oct"
-        verified_by = "a Salesforce administrator"
+        verified_on: Optional[str] = None
+        verified_by = "a Salesforce administrator" if similar_tickets else None
         if similar_tickets and similar_tickets[0].get("resolved_at"):
             try:
                 # Format to e.g. "12 Oct"
@@ -559,6 +578,65 @@ class PlainGuidanceService:
                 similar_tickets=similar_tickets[:5]
             )
 
+        # 3b. USER DEACTIVATION CASE (e.g. CRAFT-9)
+        if facts.get("is_user_deactivate"):
+            have_ready = [
+                HaveReadyItem(label="User to deactivate", value=person),
+                HaveReadyItem(label="Target system", value="Salesforce CRM")
+            ]
+            steps = [
+                ManualStep(
+                    title="Open the person's record in Salesforce",
+                    instructions=f"Go to Setup -> Users -> Users, search for {person}, and click their name.",
+                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                ),
+                ManualStep(
+                    title="Check whether the user is currently active",
+                    instructions="On the user detail page, check the Active checkbox. If it is already unchecked, the account is already deactivated and you can skip to step 4.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                ),
+                ManualStep(
+                    title="Deactivate the user account",
+                    instructions="Click Edit at the top of the user detail page, uncheck the Active checkbox, confirm any deactivation prompt if shown, and click Save.",
+                    expected_result="The Active checkbox is unchecked and the user can no longer sign in to Salesforce.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                ),
+                ManualStep(
+                    title="Confirm deactivation in Jira",
+                    instructions="Add a comment to the Jira ticket confirming the Salesforce account has been deactivated, then move the ticket to Done.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                )
+            ]
+            troubleshooting = [
+                TroubleshootingItem(
+                    problem="Salesforce blocks deactivation due to owned automation or scheduled jobs.",
+                    what_to_do="Click Freeze on the user detail page to block login immediately, then ask a Salesforce administrator to reassign their owned workflows or scheduled jobs before unchecking Active."
+                ),
+                TroubleshootingItem(
+                    problem="You cannot see the Edit button or Active checkbox.",
+                    what_to_do="Your account may not have user management permissions. Ask a Salesforce administrator on this project to complete step 3."
+                )
+            ]
+            return ManualGuideResponse(
+                summary=f"Deactivate Salesforce user account for {person}",
+                needs_approval=True,
+                before_you_start=BeforeYouStart(
+                    access_needed="Salesforce administrator access",
+                    ask_if_missing="a Salesforce administrator on this project",
+                    have_ready=have_ready
+                ),
+                steps=steps,
+                if_something_goes_wrong=troubleshooting,
+                evidence=ManualEvidence(
+                    similar_count=similar_count,
+                    verified_by=verified_by,
+                    verified_on=verified_on
+                ),
+                no_manual=False,
+                similar_tickets=similar_tickets[:5]
+            )
+
         # 2. SCHEMA / CUSTOM FIELD / OBJECT CASE (e.g. KAN-501, KAN-514)
         if facts.get("is_schema_action"):
             entity_label = facts.get("custom_entity") or "the target object"
@@ -709,7 +787,7 @@ class PlainGuidanceService:
                 ManualStep(
                     title="Inspect the Apex class or trigger in GitHub",
                     instructions=(
-                        f"Open the mapped GitHub repository for {issue_key} (or click 'Investigate Code' / 'PR #1' in this workspace) "
+                        f"Open the mapped GitHub repository for {issue_key} "
                         "to review the relevant Apex class, trigger, and existing unit tests."
                     ),
                     expected_result="You can see the exact Apex file and line(s) responsible for the behavior.",
@@ -791,8 +869,8 @@ class PlainGuidanceService:
             ],
             evidence=ManualEvidence(
                 similar_count=len(similar_tickets),
-                verified_by="a project specialist",
-                verified_on="recent review"
+                verified_by=verified_by,
+                verified_on=verified_on
             ),
             no_manual=True,
             similar_tickets=similar_tickets[:5]
@@ -800,12 +878,10 @@ class PlainGuidanceService:
 
     def _sanitize_and_validate_links(self, guide: ManualGuideResponse) -> ManualGuideResponse:
         """Validates that all emitted links point to real, verified Salesforce or Jira domains."""
-        base_sf = salesforce_service.base_lightning_url.rstrip("/")
-        allowed_prefixes = (
-            base_sf,
-            "https://forcecloudlabs-team.atlassian.net",
-            "https://login.salesforce.com"
-        )
+        base_sf = (salesforce_service.instance_url or salesforce_service.base_lightning_url).rstrip("/")
+        base_jira = (getattr(settings, "jira_base_url", "") or "").rstrip("/")
+        prefixes = [p for p in (base_sf, base_jira, "https://login.salesforce.com") if p]
+        allowed_prefixes = tuple(dict.fromkeys(prefixes))
 
         for step in guide.steps:
             if step.link:
@@ -815,6 +891,57 @@ class PlainGuidanceService:
                     step.link = None
 
         return guide
+
+    @staticmethod
+    def _parse_json_response(raw_text: str) -> Dict[str, Any]:
+        """Extracts and parses a JSON object from LLM text output with light repair."""
+        text = (raw_text or "").strip()
+        if text.startswith("```"):
+            lines = text.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            text = "\n".join(lines).strip()
+
+        candidates = [text]
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            sliced = text[start:end + 1]
+            if sliced != text:
+                candidates.append(sliced)
+
+        last_err: Optional[Exception] = None
+        for candidate in candidates:
+            for strict in (True, False):
+                try:
+                    return json.loads(candidate, strict=strict)
+                except json.JSONDecodeError as err:
+                    last_err = err
+
+            # Light trailing-comma cleanup
+            cleaned = re.sub(r",\s*([}\]])", r"\1", candidate)
+            try:
+                return json.loads(cleaned, strict=False)
+            except json.JSONDecodeError as err:
+                last_err = err
+
+            # Light unescaped-quote repair inside JSON string values
+            repaired = re.sub(
+                r'(?<=[:\[,])\s*"((?:[^"\\]|\\.|"(?!\s*[:,}\]]))*)"(?=\s*[,}\]])',
+                lambda m: '"' + m.group(1).replace('"', '\\"') + '"',
+                cleaned,
+            )
+            if repaired != cleaned:
+                try:
+                    return json.loads(repaired, strict=False)
+                except json.JSONDecodeError as err:
+                    last_err = err
+
+        if last_err is not None:
+            raise last_err
+        raise ValueError("Empty JSON response")
 
     async def get_manual_guide(
         self,
@@ -835,16 +962,26 @@ class PlainGuidanceService:
                 logger.warning(f"Could not load ticket from Jira API ({clean_key}): {e}")
                 ticket_data = {}
 
-        summary = ticket_data.get("summary") or ticket_data.get("title") or f"Ticket {clean_key}"
-        description = ticket_data.get("description") or ""
-        priority = ticket_data.get("priority") or "Medium"
+        fields = ticket_data.get("fields") if isinstance(ticket_data.get("fields"), dict) else {}
+        summary = ticket_data.get("summary") or ticket_data.get("title") or fields.get("summary") or f"Ticket {clean_key}"
+        description = ticket_data.get("description") or fields.get("description") or ""
+        if isinstance(description, dict):
+            description = json.dumps(description)
+        priority = ticket_data.get("priority") or (fields.get("priority", {}).get("name") if isinstance(fields.get("priority"), dict) else None) or "Medium"
+        ticket_status = ticket_data.get("status") or (fields.get("status", {}).get("name") if isinstance(fields.get("status"), dict) else None) or ""
+        reporter = ticket_data.get("reporter") or (fields.get("reporter", {}).get("displayName") if isinstance(fields.get("reporter"), dict) else None) or ""
+        comments = ticket_data.get("comments")
+        if comments is None and isinstance(fields.get("comment"), dict):
+            comments = fields["comment"].get("comments", [])
+        comments = comments if isinstance(comments, list) else []
 
         # 2. Gather Facts
         facts = self._extract_ticket_facts(clean_key, summary, description, priority)
         similar_tickets = self._find_similar_tickets(clean_key, summary, description)
 
         # 3. Cache Key Check
-        cache_source = f"{clean_key}:{summary}:{description}:{facts['needs_approval']}:{len(similar_tickets)}"
+        comments_sig = len(comments)
+        cache_source = f"{clean_key}:{summary}:{description}:{ticket_status}:{reporter}:{comments_sig}:{facts['needs_approval']}:{len(similar_tickets)}"
         cache_hash = hashlib.sha256(cache_source.encode("utf-8")).hexdigest()
 
         if cache_hash in self._cache:
@@ -862,6 +999,9 @@ class PlainGuidanceService:
                     "issue_key": clean_key,
                     "summary": summary,
                     "description": description[:600],
+                    "status": ticket_status,
+                    "reporter": reporter,
+                    "comments": comments[-5:] if comments else [],
                     "extracted_entities": {
                         "person_name": facts.get("person_name"),
                         "access_name": facts.get("access_name"),
@@ -881,6 +1021,7 @@ class PlainGuidanceService:
                     ]
                 }
 
+                schema_json = json.dumps(MANUAL_GUIDE_TOOL_SCHEMA["input_schema"], indent=2)
                 system_prompt = (
                     "You are an expert IT Operations manual writer. Your task is to write a short, clear, "
                     "step-by-step MANUAL that an IT specialist can follow to resolve this ticket by hand in Salesforce or Jira.\n\n"
@@ -890,15 +1031,14 @@ class PlainGuidanceService:
                     "3. Every step must be backed by the supplied FACTS. NEVER invent a menu path, field name or URL.\n"
                     "4. If a step involves opening a page, use ONLY the URLs provided in verified_setup_links. Never guess URLs.\n"
                     "5. For standard IT operations (such as user creation, reactivation, deactivation, permission set assignment, or custom field creation), provide the standard verified Salesforce Setup navigation steps using verified_setup_links. If the ticket is completely unmapped or an arbitrary coding task, set no_manual: true.\n"
-                    "6. Output MUST be emitted using the generate_solution_manual tool."
+                    "6. Respond with ONLY a single valid JSON object (no markdown fences, no commentary, no trailing commas). Escape all double quotes (\\\") and newlines (\\n) inside JSON string values. The JSON must match this schema:\n"
+                    f"{schema_json}"
                 )
 
                 response = await client.messages.create(
                     model=settings.anthropic_model,
-                    max_tokens=2048,
+                    max_tokens=4096,
                     system=system_prompt,
-                    tools=[MANUAL_GUIDE_TOOL_SCHEMA],
-                    tool_choice={"type": "tool", "name": "generate_solution_manual"},
                     messages=[
                         {
                             "role": "user",
@@ -907,18 +1047,20 @@ class PlainGuidanceService:
                     ]
                 )
 
-                for block in response.content:
-                    if getattr(block, "type", "") == "tool_use" and block.name == "generate_solution_manual":
-                        raw_payload = block.input
-                        manual_result = ManualGuideResponse.model_validate(raw_payload)
-                        manual_result.similar_tickets = similar_tickets[:5]
-                        break
+                text_parts = [
+                    block.text for block in response.content
+                    if getattr(block, "type", "") == "text" and getattr(block, "text", None)
+                ]
+                if text_parts:
+                    raw_payload = self._parse_json_response("\n".join(text_parts))
+                    manual_result = ManualGuideResponse.model_validate(raw_payload)
+                    manual_result.similar_tickets = similar_tickets[:5]
 
             except Exception as e:
                 logger.warning(f"Claude manual generation failed, falling back to deterministic facts: {e}")
 
         # 5. Deterministic Fallback if LLM was skipped or failed or returned empty steps for standard action
-        if not manual_result or (manual_result.no_manual and len(manual_result.steps) == 0 and (facts.get("is_access_action") or facts.get("is_user_creation") or facts.get("is_user_reactivate") or facts.get("is_schema_action"))):
+        if not manual_result or (manual_result.no_manual and len(manual_result.steps) == 0 and (facts.get("is_access_action") or facts.get("is_user_creation") or facts.get("is_user_reactivate") or facts.get("is_user_deactivate") or facts.get("is_schema_action"))):
             manual_result = self._build_deterministic_manual(
                 clean_key, summary, description, facts, similar_tickets
             )

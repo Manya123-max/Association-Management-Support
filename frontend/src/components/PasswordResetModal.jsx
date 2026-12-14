@@ -48,7 +48,7 @@ export function PasswordResetModal({
     const rep = ticket?.reporter;
     if (typeof rep === 'string' && rep.includes('@')) return rep;
     if (typeof rep === 'object' && rep?.emailAddress) return rep.emailAddress;
-    return 'intotech7@gmail.com';
+    return '';
   }, [combined, ticket]);
 
   const targetName = useMemo(() => {
@@ -57,7 +57,7 @@ export function PasswordResetModal({
     const rep = ticket?.reporter;
     if (typeof rep === 'string') return rep;
     if (typeof rep === 'object' && rep?.displayName) return rep.displayName;
-    return 'Suriya Kris';
+    return '';
   }, [combined, ticket]);
 
   // Initialise with a secure generated password whenever modal opens
@@ -144,7 +144,7 @@ export function PasswordResetModal({
             <span className="text-[10px] font-extrabold uppercase text-on-surface-variant block">Target System</span>
             <span className="inline-flex items-center gap-1 font-semibold text-blue-700 text-xs">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-              Salesforce Development Org
+              {ticket?.salesforce_org || ticket?.target_system || 'Salesforce Org'}
             </span>
           </div>
         </div>

@@ -316,9 +316,36 @@ export function normaliseManualGuide(raw, ticket = {}) {
       subtitle = 'We have not seen a ticket exactly like this before, so this is our standard way of handling new requests.';
     }
 
-    let calloutNote = raw.needs_approval
-      ? 'You can resolve this yourself by following the steps below, or let the agent do it. It changes access or structure in Salesforce, so it needs approval from a Salesforce administrator either way.'
-      : 'You can resolve this yourself by following the steps below, or let the agent do it. No additional approval is required to perform these steps.';
+    const specificNote = raw.callout_note || raw.calloutNote;
+    const summaryText = typeof raw.summary === 'string' ? raw.summary.trim() : '';
+    const ticketText = `${ticket?.title || ''} ${ticket?.summary || ''} ${ticket?.description || ''}`.toLowerCase();
+    const isCodeEngineeringGuide = Boolean(
+      raw.apex_diagnosis ||
+      ticket?.cluster === 6 ||
+      ['repo_software_bug_fix', 'repo_feature_development', 'salesforce_app_diagnostics'].includes(ticket?.subtype) ||
+      ticketText.includes('repository') ||
+      ticketText.includes('git repo') ||
+      ticketText.includes('pull request') ||
+      (ticketText.includes('code') && (ticketText.includes('fix') || ticketText.includes('repo')))
+    );
+    const isAccessGuide = /\b(permission|access|role|profile|license|licence|user|password|pwd|unlock|group|queue)\b/i.test(
+      `${summaryText} ${ticket?.title || ''} ${ticket?.summary || ''}`
+    );
+
+    let calloutNote;
+    if (specificNote) {
+      calloutNote = specificNote;
+    } else if (summaryText && (isCodeEngineeringGuide || !isAccessGuide)) {
+      calloutNote = summaryText;
+    } else if (isCodeEngineeringGuide) {
+      calloutNote = raw.needs_approval
+        ? 'You can resolve this yourself by following the steps below, or let the agent handle it. Approval is required before applying code or configuration changes.'
+        : 'You can resolve this yourself by following the steps below, or let the agent do it. No additional approval is required to perform these steps.';
+    } else {
+      calloutNote = raw.needs_approval
+        ? 'You can resolve this yourself by following the steps below, or let the agent do it. It changes access or structure in Salesforce, so it needs approval from a Salesforce administrator either way.'
+        : 'You can resolve this yourself by following the steps below, or let the agent do it. No additional approval is required to perform these steps.';
+    }
 
     return {
       title: 'Solution Guide',

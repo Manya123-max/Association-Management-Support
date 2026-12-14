@@ -66,7 +66,7 @@ class DataLoaderAgent:
     def __init__(self):
         self.agent_id = "agent-05"
         self.agent_name = "Salesforce Data Loader Agent"
-        self.model = getattr(settings, "anthropic_model", "claude-sonnet-4-5-20250929")
+        self.model = getattr(settings, "anthropic_model", "claude-sonnet-5-5")
 
     def _get_anthropic_client(self):
         if settings.anthropic_api_key:

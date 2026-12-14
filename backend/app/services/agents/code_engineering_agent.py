@@ -574,7 +574,14 @@ class CodeEngineeringAgent:
             files_inspected: List[str] = []
             file_contents_map: Dict[str, str] = {}
 
-            for fpath in candidate_files[:5]:
+            files_to_fetch: List[str] = []
+            for fpath in list(candidate_files) + list(discovered_tests):
+                if fpath and fpath not in files_to_fetch:
+                    files_to_fetch.append(fpath)
+                if len(files_to_fetch) >= 6:
+                    break
+
+            for fpath in files_to_fetch:
                 try:
                     f_res = await github_service.get_file_content(
                         session=session,
@@ -606,7 +613,7 @@ class CodeEngineeringAgent:
                 except Exception as ex:
                     logger.debug(f"[CodeEngineeringAgent] File reading notice for {fpath}: {ex}")
 
-            # 8. Formulate Root Cause, Proposed Changes, Risks & Test Recommendations via LLM (with deterministic fallback)
+            # 8. Formulate Root Cause, Proposed Changes, Risks & Test Recommendations via LLM
             target_modified_files = list(files_inspected)
             llm_plan = await self._generate_llm_analysis(
                 ticket_id=ticket_id,
@@ -626,57 +633,19 @@ class CodeEngineeringAgent:
                 target_modified_files = [
                     c.get("file_path") for c in proposed_changes if c.get("file_path")
                 ] or files_inspected
-            elif task_subtype == "repo_feature_development":
-                root_cause = (
-                    f"Feature Enhancement Request: Ticket requires implementing new architectural capabilities "
-                    f"in '{repo.full_name}' on branch '{repo.default_branch}'. Target system currently lacks the "
-                    f"required endpoint/service logic specified in Jira issue {ticket_id}."
-                )
-                proposed_changes = [
-                    {
-                        "file_path": files_inspected[0] if files_inspected else "src/index.js",
-                        "action": "ADD_FUNCTION",
-                        "description": f"Implement feature endpoint and service handler matching specifications for {ticket_id}.",
-                        "diff_preview": "+ // Read-only draft: Feature implementation pending human review\n+ export async function handleFeatureRequest(context) {\n+     return { success: true, feature: 'implemented' };\n+ }"
-                    }
-                ]
-                risks = [
-                    "API Contract Compatibility: Verify schema changes do not break downstream consumers.",
-                    "Input Validation: Ensure all new parameters are strictly sanitized and type-checked.",
-                    "Performance: Validate algorithmic complexity on high-volume inputs."
-                ]
-                test_recs = [
-                    f"Add unit test suite verifying new endpoint behavior under valid and malformed inputs.",
-                    f"Run integration test against staging environment before pull request creation.",
-                    f"Verify test coverage across affected modules: {', '.join(files_inspected) if files_inspected else 'core'}"
-                ]
-                confidence = 0.90
             else:
-                # repo_software_bug_fix
                 root_cause = (
-                    f"Software Defect Identified: Logic flaw or unhandled edge-case detected in '{repo.full_name}' "
-                    f"affecting execution flow in {files_inspected if files_inspected else 'core module'}. "
-                    f"Context indicates error triggered by: {summary[:120]}."
+                    f"LLM analysis was unavailable or failed for {ticket_id} in '{repo.full_name}' "
+                    f"(branch '{repo.default_branch or 'main'}'). Manual engineering review is required."
                 )
-                proposed_changes = [
-                    {
-                        "file_path": files_inspected[0] if files_inspected else "main.py",
-                        "action": "MODIFY_LOGIC",
-                        "description": f"Add boundary condition check and defensive error handling to resolve {ticket_id}.",
-                        "diff_preview": "- // Defective branch without null or bounds guard\n+ // Read-only proposal: Add defensive validation guard\n+ if (!input || typeof input !== 'object') {\n+     throw new ValidationError('Invalid input payload');\n+ }"
-                    }
-                ]
+                proposed_changes = []
                 risks = [
-                    "Regression in Existing Flows: Ensure fix does not alter expected behavior for valid payloads.",
-                    "Exception Propagation: Confirm error boundary catches and logs error appropriately.",
-                    "State Inconsistency: Verify no half-committed transactions occur upon failure."
+                    "Automated LLM code analysis was unavailable or failed; no code changes were proposed."
                 ]
                 test_recs = [
-                    f"Add regression test reproducing the defect reported in {ticket_id}.",
-                    f"Run existing test suite: {', '.join(discovered_tests[:3]) if discovered_tests else 'pytest / npm test'}.",
-                    f"Validate defensive guard handles empty, null, and boundary conditions."
+                    f"Run existing test suite: {', '.join(discovered_tests[:3]) if discovered_tests else 'pytest / npm test'}."
                 ]
-                confidence = 0.92
+                confidence = 0.0
 
             if violations:
                 risks.append(f"Security Alert: Untrusted input contained policy override keywords ({', '.join(set(violations))}); prompt injection neutralized.")

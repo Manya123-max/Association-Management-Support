@@ -46,7 +46,7 @@ export function GitHubIntegrationPage() {
   const [activeFilter, setActiveFilter] = useState('all'); // 'all', 'active', 'inactive'
 
   // Jira Project Mapping state
-  const [selectedProjectKey, setSelectedProjectKey] = useState('KAN');
+  const [selectedProjectKey, setSelectedProjectKey] = useState('');
   const [availableProjects, setAvailableProjects] = useState([]);
   const [projectMappings, setProjectMappings] = useState([]);
   const [mappingsLoading, setMappingsLoading] = useState(false);
@@ -96,6 +96,10 @@ export function GitHubIntegrationPage() {
       setRepositories(repoRes?.repositories || []);
       if (projRes && Array.isArray(projRes) && projRes.length > 0) {
         setAvailableProjects(projRes);
+        const firstKey = projRes[0].key || projRes[0].jira_project_key || projRes[0].id || '';
+        if (firstKey) {
+          setSelectedProjectKey((prev) => prev || firstKey);
+        }
       }
 
       if (instRes?.installations?.length > 0) {
@@ -878,11 +882,7 @@ export function GitHubIntegrationPage() {
                     );
                   })
                 ) : (
-                  <>
-                    <option value="KAN">KAN (Salesforce Helpdesk)</option>
-                    <option value="CRAFT">CRAFT (ForceLabs)</option>
-                    <option value="DEEP">DEEP (Pharma Sphere)</option>
-                  </>
+                  <option value="">No Jira projects found</option>
                 )}
               </select>
             </div>
@@ -992,11 +992,7 @@ export function GitHubIntegrationPage() {
                       );
                     })
                   ) : (
-                    <>
-                      <option value="KAN">KAN (Salesforce Helpdesk)</option>
-                      <option value="CRAFT">CRAFT (ForceLabs)</option>
-                      <option value="DEEP">DEEP (Pharma Sphere)</option>
-                    </>
+                    <option value="">No Jira projects found</option>
                   )}
                 </select>
               </div>

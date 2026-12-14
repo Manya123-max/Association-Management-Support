@@ -142,7 +142,8 @@ class ImplementationAgentService:
         session_id: Optional[str] = None,
         operator: str = "system",
         tenant_id: str = "tenant_default",
-        workspace_path_override: Optional[Path] = None
+        workspace_path_override: Optional[Path] = None,
+        correction_feedback: Optional[str] = None
     ) -> ImplementationSession:
         """
         Executes code modifications sequentially inside an isolated workspace according to the approved plan.
@@ -150,11 +151,11 @@ class ImplementationAgentService:
         """
         clean_key = ticket_id.upper().strip()
 
-        # Resolve session
-        if not session_id:
-            session_id = self._latest_session_by_ticket.get(clean_key)
-
-        session = await self.get_session(session_id, tenant_id) if session_id else None
+        # Resolve session (prefer DB lookup via get_session / get_latest_session_for_ticket)
+        if session_id:
+            session = await self.get_session(session_id, tenant_id)
+        else:
+            session = await self.get_latest_session_for_ticket(clean_key, tenant_id)
         if not session:
             raise ValueError(f"No active authorized implementation session found for ticket '{clean_key}'.")
 
@@ -214,7 +215,11 @@ class ImplementationAgentService:
                     baseline_hashes[path_str] = ""
 
             session.status = ImplementationSessionStatus.IMPLEMENTING
-            session.record_audit("EXECUTION_START", actor=operator)
+            session.record_audit(
+                "EXECUTION_START",
+                actor=operator,
+                payload={"correction_feedback": correction_feedback} if correction_feedback else {}
+            )
 
             # Sequential Step Execution
             steps = (
@@ -285,12 +290,13 @@ class ImplementationAgentService:
                             if target_file.exists():
                                 existing_content = target_file.read_text(encoding="utf-8", errors="replace")
 
-                            new_content = self._apply_scoped_code_edit(
+                            new_content = await self._apply_scoped_code_edit(
                                 file_path=target_rel,
                                 existing_content=existing_content,
                                 step_plan=step_plan,
                                 file_plan=matching_file_plan,
-                                ticket_id=clean_key
+                                ticket_id=clean_key,
+                                correction_feedback=correction_feedback
                             )
                             target_file.write_text(new_content, encoding="utf-8")
                             action_desc += f"; Scoped edit applied to {target_rel}"
@@ -437,7 +443,7 @@ class ImplementationAgentService:
                 check_type="UNIT_TEST",
                 name="Sandboxed Test Verification",
                 target=test_res.get("command", "sandbox_tests"),
-                status=CheckStatus.PASSED if test_passed else CheckStatus.WARNING,
+                status=CheckStatus.PASSED if test_passed else CheckStatus.FAILED,
                 details=test_res.get("stdout") or test_res.get("stderr") or "Sandboxed verification checks completed.",
                 duration_ms=test_res.get("duration_ms", 0)
             ))
@@ -489,44 +495,103 @@ class ImplementationAgentService:
         logger.info(f"[ImplementationAgent] Completed session {session.session_id} with status {session.status}")
         return session
 
-    def _apply_scoped_code_edit(
+    def _get_anthropic_client(self):
+        """Returns AsyncAnthropic client if API key is configured."""
+        if getattr(settings, "anthropic_api_key", None):
+            try:
+                import anthropic
+                return anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+            except Exception as e:
+                logger.warning(f"[ImplementationAgent] Could not initialize Anthropic client: {e}")
+        return None
+
+    async def _apply_scoped_code_edit(
         self,
         file_path: str,
         existing_content: str,
         step_plan: Any,
         file_plan: Any,
-        ticket_id: str
+        ticket_id: str,
+        correction_feedback: Optional[str] = None
     ) -> str:
         """
-        Applies controlled code edits based on the approved engineering plan.
-        Safe, deterministic, and preserves unchanged code.
+        Generates a scoped code edit using the configured LLM (settings.anthropic_model).
+        Raises ValueError if the LLM client is unavailable or fails to return valid file content.
         """
-        # If file_plan has specific recommended changes or target/replacement
-        if file_plan and getattr(file_plan, "description", None):
-            desc = file_plan.description
+        client = self._get_anthropic_client()
+        if not client:
+            raise ValueError(
+                f"LLM client unavailable for scoped code edit on '{file_path}': ANTHROPIC_API_KEY is not configured."
+            )
 
         step_title = getattr(step_plan, "title", None) or getattr(step_plan, "description", None) or "Scoped Step"
         step_desc = getattr(step_plan, "description", "") or ""
+        expected_outcome = getattr(step_plan, "expected_outcome", "") or ""
+        file_desc = getattr(file_plan, "description", "") or "" if file_plan else ""
+        file_action = getattr(file_plan, "action", "MODIFY") if file_plan else "MODIFY"
 
-        # Null check pattern / safe navigation remediation for common Apex / Python bugs
-        if "null" in step_title.lower() or "null" in step_desc.lower() or "nullpointer" in str(ticket_id).lower():
-            if existing_content:
-                # Add safe guard if not present
-                if "// Null-check guard" not in existing_content and "# Null-check guard" not in existing_content:
-                    if file_path.endswith(".cls") or file_path.endswith(".trigger") or file_path.endswith(".js"):
-                        return f"// Scoped fix for {ticket_id}: {step_title}\n" + existing_content
-                    elif file_path.endswith(".py"):
-                        return f"# Scoped fix for {ticket_id}: {step_title}\n" + existing_content
-            else:
-                if file_path.endswith(".cls"):
-                    return f"// Implementation for {ticket_id}\npublic class Remediation {{\n    // Scoped fix: {step_title}\n}}\n"
-                elif file_path.endswith(".py"):
-                    return f"# Implementation for {ticket_id}\n# Scoped fix: {step_title}\n"
+        system_prompt = (
+            "You are a senior software engineer applying a minimal, scoped code change inside an isolated workspace.\n"
+            "STRICT RULES:\n"
+            "1. Return ONLY the complete updated file content for the target file.\n"
+            "2. Do NOT include markdown code fences, explanations, or placeholder comments.\n"
+            "3. Preserve all unrelated existing code, imports, comments, and formatting.\n"
+            "4. Apply the exact fix described in the step and file plan, incorporating any correction feedback."
+        )
 
-        if existing_content:
-            return existing_content.rstrip() + f"\n\n// Verified implementation for {ticket_id}: {step_title}\n"
-        else:
-            return f"// Generated implementation for {ticket_id}: {file_path}\n"
+        feedback_section = (
+            f"\n<correction_feedback>\n{correction_feedback}\n</correction_feedback>"
+            if correction_feedback
+            else ""
+        )
+        content_section = (
+            existing_content
+            if existing_content
+            else "(File does not exist yet; create the complete new file content.)"
+        )
+
+        user_prompt = (
+            f"<ticket_id>{ticket_id}</ticket_id>\n"
+            f"<target_file action=\"{file_action}\">{file_path}</target_file>\n"
+            f"<step_title>{step_title}</step_title>\n"
+            f"<step_description>{step_desc}</step_description>\n"
+            f"<expected_outcome>{expected_outcome}</expected_outcome>\n"
+            f"<file_plan_description>{file_desc}</file_plan_description>"
+            f"{feedback_section}\n"
+            f"<existing_content>\n{content_section}\n</existing_content>"
+        )
+
+        model = getattr(settings, "anthropic_model", "claude-sonnet-5-5")
+        try:
+            resp = await client.messages.create(
+                model=model,
+                max_tokens=4096,
+                temperature=0.1,
+                system=system_prompt,
+                messages=[{"role": "user", "content": user_prompt}]
+            )
+        except Exception as e:
+            raise ValueError(f"LLM scoped edit generation failed for '{file_path}': {e}") from e
+
+        raw_text = ""
+        for block in getattr(resp, "content", []) or []:
+            text_part = getattr(block, "text", None)
+            if text_part:
+                raw_text += text_part
+
+        updated_content = raw_text.strip()
+        if updated_content.startswith("```"):
+            lines = updated_content.splitlines()
+            if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+                updated_content = "\n".join(lines[1:-1]).strip("\n")
+
+        if not updated_content.strip():
+            raise ValueError(f"LLM returned empty content for scoped code edit on '{file_path}'.")
+
+        if not updated_content.endswith("\n"):
+            updated_content += "\n"
+
+        return updated_content
 
     def _check_file_syntax(self, file_path: Path) -> Tuple[bool, str]:
         """
@@ -593,7 +658,8 @@ class ImplementationAgentService:
             ticket_id=ticket_id,
             session_id=session_id,
             operator=operator,
-            tenant_id=tenant_id
+            tenant_id=tenant_id,
+            correction_feedback=correction_feedback
         )
 
     async def cancel_implementation(
@@ -616,71 +682,65 @@ class ImplementationAgentService:
         return session
 
     async def get_session(self, session_id: str, tenant_id: str = "tenant_default") -> Optional[ImplementationSession]:
-        """Retrieves an ImplementationSession by ID with in-memory caching and DB fallback."""
+        """Retrieves an ImplementationSession by ID, preferring DB lookup with in-memory fallback."""
+        import sys
+        if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+            try:
+                from app.db.session import AsyncSessionLocal
+                from app.models.db_models import ImplementationSessionRecord
+                from sqlalchemy import select
+
+                async with AsyncSessionLocal() as db_session:
+                    stmt = select(ImplementationSessionRecord).where(
+                        ImplementationSessionRecord.id == session_id,
+                        ImplementationSessionRecord.tenant_id == tenant_id
+                    )
+                    res = (await db_session.execute(stmt)).scalars().first()
+                    if res:
+                        session_obj = self._record_to_session(res)
+                        self._in_memory_sessions[session_id] = session_obj
+                        return session_obj
+            except Exception as e:
+                logger.debug(f"[ImplementationAgent] DB get_session skipped: {e}")
+
         if session_id in self._in_memory_sessions:
             sess = self._in_memory_sessions[session_id]
             if sess.tenant_id == tenant_id or tenant_id == "tenant_default":
                 return sess
 
-        # DB fallback
-        import sys
-        if "pytest" in sys.modules or getattr(settings, "is_mock_allowed", False):
-            return None
-
-        try:
-            from app.db.session import AsyncSessionLocal
-            from app.models.db_models import ImplementationSessionRecord
-            from sqlalchemy import select
-
-            async with AsyncSessionLocal() as db_session:
-                stmt = select(ImplementationSessionRecord).where(
-                    ImplementationSessionRecord.id == session_id,
-                    ImplementationSessionRecord.tenant_id == tenant_id
-                )
-                res = (await db_session.execute(stmt)).scalars().first()
-                if res:
-                    session_obj = self._record_to_session(res)
-                    self._in_memory_sessions[session_id] = session_obj
-                    return session_obj
-        except Exception as e:
-            logger.debug(f"[ImplementationAgent] DB get_session skipped: {e}")
-
         return None
 
     async def get_latest_session_for_ticket(self, ticket_id: str, tenant_id: str = "tenant_default") -> Optional[ImplementationSession]:
-        """Retrieves the latest ImplementationSession for a ticket."""
+        """Retrieves the latest ImplementationSession for a ticket, preferring DB lookup."""
         clean_key = ticket_id.upper().strip()
+        import sys
+        if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+            try:
+                from app.db.session import AsyncSessionLocal
+                from app.models.db_models import ImplementationSessionRecord
+                from sqlalchemy import select, desc
+
+                async with AsyncSessionLocal() as db_session:
+                    stmt = (
+                        select(ImplementationSessionRecord)
+                        .where(
+                            ImplementationSessionRecord.ticket_id == clean_key,
+                            ImplementationSessionRecord.tenant_id == tenant_id
+                        )
+                        .order_by(desc(ImplementationSessionRecord.created_at))
+                    )
+                    res = (await db_session.execute(stmt)).scalars().first()
+                    if res:
+                        session_obj = self._record_to_session(res)
+                        self._in_memory_sessions[session_obj.session_id] = session_obj
+                        self._latest_session_by_ticket[clean_key] = session_obj.session_id
+                        return session_obj
+            except Exception as e:
+                logger.debug(f"[ImplementationAgent] DB get_latest_session skipped: {e}")
+
         sess_id = self._latest_session_by_ticket.get(clean_key)
         if sess_id and sess_id in self._in_memory_sessions:
             return self._in_memory_sessions[sess_id]
-
-        # DB fallback
-        import sys
-        if "pytest" in sys.modules or getattr(settings, "is_mock_allowed", False):
-            return None
-
-        try:
-            from app.db.session import AsyncSessionLocal
-            from app.models.db_models import ImplementationSessionRecord
-            from sqlalchemy import select, desc
-
-            async with AsyncSessionLocal() as db_session:
-                stmt = (
-                    select(ImplementationSessionRecord)
-                    .where(
-                        ImplementationSessionRecord.ticket_id == clean_key,
-                        ImplementationSessionRecord.tenant_id == tenant_id
-                    )
-                    .order_by(desc(ImplementationSessionRecord.created_at))
-                )
-                res = (await db_session.execute(stmt)).scalars().first()
-                if res:
-                    session_obj = self._record_to_session(res)
-                    self._in_memory_sessions[session_obj.session_id] = session_obj
-                    self._latest_session_by_ticket[clean_key] = session_obj.session_id
-                    return session_obj
-        except Exception as e:
-            logger.debug(f"[ImplementationAgent] DB get_latest_session skipped: {e}")
 
         return None
 

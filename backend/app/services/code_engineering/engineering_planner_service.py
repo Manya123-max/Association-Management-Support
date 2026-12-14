@@ -509,7 +509,7 @@ class EngineeringPlannerService:
         revision_comments: Optional[str]
     ) -> Optional[Dict[str, Any]]:
         """Invokes Claude with structured prompt and JSON response formatting."""
-        model = getattr(settings, "ai_engineering_planner_model", "claude-sonnet-4-5-20250929")
+        model = getattr(settings, "ai_engineering_planner_model", "claude-sonnet-5-5")
         system_prompt = (
             "You are the AMS Lead Salesforce Software Engineer and Code Change Architect. "
             "Your task is to generate a structured, rigorous, reviewable AI Engineering Plan for an authorized Jira ticket. "
@@ -687,11 +687,7 @@ class EngineeringPlannerService:
             logger.debug(f"[Planner] DB persistence note: {db_err}")
 
     async def get_plan(self, plan_id: str, tenant_id: str) -> Optional[EngineeringPlan]:
-        """Retrieves a specific plan by ID, enforcing tenant isolation."""
-        if plan_id in self._in_memory_plans:
-            p = self._in_memory_plans[plan_id]
-            if p.metadata.tenant_id == tenant_id:
-                return p
+        """Retrieves a specific plan by ID, preferring DB lookup and enforcing tenant isolation."""
         try:
             async with AsyncSessionLocal() as session:
                 stmt = select(EngineeringPlanRecord).where(
@@ -705,20 +701,16 @@ class EngineeringPlannerService:
                     return plan
         except Exception as db_err:
             logger.debug(f"[Planner] DB lookup note: {db_err}")
+
+        if plan_id in self._in_memory_plans:
+            p = self._in_memory_plans[plan_id]
+            if p.metadata.tenant_id == tenant_id:
+                return p
         return None
 
     async def get_latest_plan_for_ticket(self, ticket_id: str, tenant_id: str) -> Optional[EngineeringPlan]:
-        """Retrieves the latest plan version for a ticket under the tenant."""
+        """Retrieves the latest plan version for a ticket under the tenant, preferring DB lookup."""
         clean_key = ticket_id.upper().strip()
-        # Check in-memory first
-        matching = [
-            p for p in self._in_memory_plans.values()
-            if p.metadata.ticket_id == clean_key and p.metadata.tenant_id == tenant_id
-        ]
-        if matching:
-            matching.sort(key=lambda x: x.metadata.plan_version, reverse=True)
-            return matching[0]
-
         try:
             async with AsyncSessionLocal() as session:
                 stmt = (
@@ -736,11 +728,48 @@ class EngineeringPlannerService:
                     return plan
         except Exception as db_err:
             logger.debug(f"[Planner] DB lookup note: {db_err}")
+
+        matching = [
+            p for p in self._in_memory_plans.values()
+            if p.metadata.ticket_id == clean_key and p.metadata.tenant_id == tenant_id
+        ]
+        if matching:
+            matching.sort(key=lambda x: x.metadata.plan_version, reverse=True)
+            return matching[0]
         return None
 
     async def list_plan_versions(self, ticket_id: str, tenant_id: str) -> List[Dict[str, Any]]:
-        """Lists metadata summaries of all plan versions for a ticket."""
+        """Lists metadata summaries of all plan versions for a ticket, preferring DB lookup."""
         clean_key = ticket_id.upper().strip()
+        try:
+            async with AsyncSessionLocal() as session:
+                stmt = (
+                    select(EngineeringPlanRecord)
+                    .where(
+                        EngineeringPlanRecord.ticket_id == clean_key,
+                        EngineeringPlanRecord.tenant_id == tenant_id
+                    )
+                    .order_by(EngineeringPlanRecord.version.asc())
+                )
+                records = (await session.execute(stmt)).scalars().all()
+                if records:
+                    return [
+                        {
+                            "plan_id": r.id,
+                            "version": r.version,
+                            "status": r.status,
+                            "plan_hash": r.plan_hash,
+                            "quality_score": r.quality_score,
+                            "created_at": r.created_at.isoformat() if r.created_at else None,
+                            "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+                            "reviewer_email": r.reviewer_email,
+                            "review_decision": r.review_decision
+                        }
+                        for r in records
+                    ]
+        except Exception as db_err:
+            logger.debug(f"[Planner] DB lookup note: {db_err}")
+
         matching = [
             p for p in self._in_memory_plans.values()
             if p.metadata.ticket_id == clean_key and p.metadata.tenant_id == tenant_id
@@ -761,35 +790,7 @@ class EngineeringPlannerService:
                 }
                 for p in matching
             ]
-
-        try:
-            async with AsyncSessionLocal() as session:
-                stmt = (
-                    select(EngineeringPlanRecord)
-                    .where(
-                        EngineeringPlanRecord.ticket_id == clean_key,
-                        EngineeringPlanRecord.tenant_id == tenant_id
-                    )
-                    .order_by(EngineeringPlanRecord.version.asc())
-                )
-                records = (await session.execute(stmt)).scalars().all()
-                return [
-                    {
-                        "plan_id": r.id,
-                        "version": r.version,
-                        "status": r.status,
-                        "plan_hash": r.plan_hash,
-                        "quality_score": r.quality_score,
-                        "created_at": r.created_at.isoformat() if r.created_at else None,
-                        "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
-                        "reviewer_email": r.reviewer_email,
-                        "review_decision": r.review_decision
-                    }
-                    for r in records
-                ]
-        except Exception as db_err:
-            logger.debug(f"[Planner] DB lookup note: {db_err}")
-            return []
+        return []
 
     async def approve_plan(
         self,

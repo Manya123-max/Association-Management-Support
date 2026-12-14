@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from app.config import settings
 
 logger = logging.getLogger("infra_cert_agent")
@@ -12,7 +12,7 @@ INFRA_CERT_TOOLS = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "domain": {"type": "string", "description": "Fully qualified domain name, e.g. api.forcecloudlabs.com"},
+                "domain": {"type": "string", "description": "Fully qualified domain name, e.g. api.example.com"},
                 "check_acme": {"type": "boolean", "description": "True to run ACME DNS validation"}
             },
             "required": ["domain"]
@@ -38,7 +38,7 @@ class CertManagerInfraAgent:
     Automates SSL/TLS certificate renewals, DNS ACME challenges, and Kubernetes secret rotations.
     """
     def __init__(self):
-        self.model = getattr(settings, "anthropic_model", "claude-sonnet-4-5-20250929")
+        self.model = getattr(settings, "anthropic_model", "claude-sonnet-5-5")
 
     def _get_anthropic_client(self):
         if settings.anthropic_api_key:
@@ -49,30 +49,33 @@ class CertManagerInfraAgent:
                 logger.error(f"Failed to initialize Anthropic client: {e}")
         return None
 
-    async def inspect_and_renew_cert(self, domain: str = "api.forcecloudlabs.com") -> Dict[str, Any]:
+    async def inspect_and_renew_cert(self, domain: Optional[str] = None) -> Dict[str, Any]:
         """
-        Inspects certificate expiration and renews security secrets using Claude 3.5 Sonnet tools.
+        Inspects certificate expiration and renews security secrets using Claude SDK tools.
         """
+        clean_domain = (domain or "").strip()
+        if not clean_domain:
+            return {
+                "agent": "CertManager & Infrastructure Agent",
+                "status": "error",
+                "error": "Missing required domain. Provide a valid domain name in the request."
+            }
+
         system_prompt = (
             "You are CertManager & Infrastructure Agent. You specialize in SSL/TLS automated lifecycle management, "
             "DNS ACME validation, and Kubernetes secret rotations."
         )
 
-        user_prompt = f"Perform certificate security health check and renewal validation for domain: {domain}"
+        user_prompt = f"Perform certificate security health check and renewal validation for domain: {clean_domain}"
 
         client = self._get_anthropic_client()
 
         if not client:
             return {
                 "agent": "CertManager & Infrastructure Agent",
-                "status": "completed",
-                "mode": "simulated",
-                "domain": domain,
-                "cert_status": "Valid",
-                "expires_in_days": 84,
-                "acme_challenge": "Passed (DNS-01)",
-                "k8s_secret": "tls-secret-production",
-                "uptime": "100%"
+                "status": "unavailable",
+                "domain": clean_domain,
+                "error": "Anthropic API key is not configured (ANTHROPIC_API_KEY unset). Certificate inspection is unavailable."
             }
 
         try:
@@ -89,7 +92,7 @@ class CertManagerInfraAgent:
                 "status": "completed",
                 "mode": "live_claude_sdk",
                 "model": self.model,
-                "domain": domain,
+                "domain": clean_domain,
                 "tool_calls": [b.input for b in response.content if b.type == "tool_use"]
             }
         except Exception as e:

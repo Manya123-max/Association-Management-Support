@@ -1,11 +1,14 @@
 import hmac
 import hashlib
+import logging
 import time
 import jwt
 from typing import Dict, Any, List, Optional
 from fastapi import Request, HTTPException, Security, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 JWT_SECRET = getattr(settings, "jwt_secret", "nexusops_secure_jwt_secret_key_2026")
 JWT_ALGORITHM = "HS256"
@@ -57,6 +60,13 @@ RAW_API_KEYS = {
 def hash_key(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
+def _is_dev_auth_allowed() -> bool:
+    """Allow hardcoded/placeholder API keys only in development or explicit dev fallback mode."""
+    return (
+        str(getattr(settings, "environment", "")).lower() == "development"
+        or bool(getattr(settings, "allow_dev_auth_fallback", False))
+    )
+
 def create_jwt_token(user_id: str, username: str, email: str, role: str, tenant_id: str = "tenant_default", expires_in: int = 3600) -> str:
     payload = {
         "sub": user_id,
@@ -98,23 +108,39 @@ async def get_current_user(
         }
 
     if api_key:
-        role = RAW_API_KEYS.get(api_key)
-        if role:
-            return {
-                "id": f"usr_{role}_01",
-                "username": f"{role}_user",
-                "email": f"{role}@company.com",
-                "role": role,
-                "tenant_id": "tenant_default"
-            }
-        
-        hashed = hash_key(api_key)
-        user = USER_DATABASE.get(hashed)
-        if user:
-            return {
-                **user,
-                "tenant_id": user.get("tenant_id", "tenant_default")
-            }
+        if _is_dev_auth_allowed():
+            role = RAW_API_KEYS.get(api_key)
+            if role:
+                logger.warning(
+                    "Hardcoded RAW_API_KEYS dev/fallback authentication used for role '%s' (environment=%s).",
+                    role,
+                    getattr(settings, "environment", "unknown"),
+                )
+                return {
+                    "id": f"usr_{role}_01",
+                    "username": f"{role}_user",
+                    "email": f"{role}@company.com",
+                    "role": role,
+                    "tenant_id": "tenant_default"
+                }
+
+            hashed = hash_key(api_key)
+            user = USER_DATABASE.get(hashed)
+            if user:
+                logger.warning(
+                    "Placeholder USER_DATABASE dev/fallback authentication used for user '%s' (environment=%s).",
+                    user.get("username"),
+                    getattr(settings, "environment", "unknown"),
+                )
+                return {
+                    **user,
+                    "tenant_id": user.get("tenant_id", "tenant_default")
+                }
+        else:
+            logger.warning(
+                "Rejected X-API-Key authentication attempt: hardcoded/placeholder API keys are disabled in environment '%s'.",
+                getattr(settings, "environment", "unknown"),
+            )
 
     if getattr(settings, "allow_dev_auth_fallback", False):
         return {

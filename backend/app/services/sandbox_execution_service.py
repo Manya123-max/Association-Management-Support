@@ -291,11 +291,11 @@ class SandboxExecutionService:
                 if target_file.exists():
                     target_file.unlink()
                     modified.append(norm_rel)
-            elif "content" in change:
+            elif change.get("content") is not None:
                 # Direct content replacement or creation
                 target_file.write_text(change["content"], encoding="utf-8")
                 modified.append(norm_rel)
-            elif "target" in change and "replacement" in change:
+            elif change.get("target") is not None and change.get("replacement") is not None:
                 # Substring replacement in existing file
                 if not target_file.exists():
                     raise FileNotFoundError(f"Target file for replacement not found: {rel_path}")
@@ -307,15 +307,9 @@ class SandboxExecutionService:
                 target_file.write_text(new_content, encoding="utf-8")
                 modified.append(norm_rel)
             else:
-                # Context-aware patch application
-                if target_file.exists():
-                    existing = target_file.read_text(encoding="utf-8")
-                    new_content = existing + f"\n// Approved code modification for {rel_path}\n"
-                    target_file.write_text(new_content, encoding="utf-8")
-                    modified.append(norm_rel)
-                else:
-                    target_file.write_text(f"// Generated implementation for {rel_path}\n", encoding="utf-8")
-                    modified.append(norm_rel)
+                raise ValueError(
+                    f"Change for '{rel_path}' must specify either 'content' or both 'target' and 'replacement'."
+                )
 
         return modified
 
@@ -359,11 +353,25 @@ class SandboxExecutionService:
         if test_command:
             cmd = test_command
         else:
-            has_py_tests = any(workspace_path.glob("test_*.py")) or any(workspace_path.glob("*_test.py")) or (workspace_path / "tests").exists()
+            has_py_tests = (
+                any(workspace_path.rglob("test_*.py"))
+                or any(workspace_path.rglob("*_test.py"))
+                or (workspace_path / "tests").exists()
+            )
             if has_py_tests:
                 cmd = ["pytest", "-v"]
             else:
-                cmd = ["python", "-c", "import sys; print('Sandbox verification check passed: Syntax and patch boundaries validated.'); sys.exit(0)"]
+                return {
+                    "command": "",
+                    "passed": True,
+                    "skipped": True,
+                    "runner": "none",
+                    "returncode": 0,
+                    "stdout": "No executable test suite found in sandbox; syntax/diff checks only.",
+                    "stderr": "",
+                    "duration_ms": 0,
+                    "message": "No executable test suite found in sandbox; syntax/diff checks only."
+                }
         try:
             res = self.execute_sandboxed_command(cmd, cwd=workspace_path, timeout_seconds=timeout_seconds)
             return {
