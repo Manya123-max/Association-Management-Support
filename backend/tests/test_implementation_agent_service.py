@@ -29,11 +29,18 @@ from tests.test_engineering_plan_models import create_sample_plan
 
 def run_coro(coro):
     """Executes coroutine synchronously in sandbox."""
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
-    return asyncio.run(coro)
+    import asyncio
+
+    async def _run_isolated():
+        try:
+            return await coro
+        finally:
+            try:  # pooled asyncpg connections are bound to this loop; drop them before it closes
+                from app.db.session import async_engine
+                await async_engine.dispose()
+            except Exception:
+                pass
+    return asyncio.run(_run_isolated())
 
 
 @pytest.fixture

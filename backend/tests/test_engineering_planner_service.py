@@ -22,12 +22,18 @@ from app.services.code_engineering.engineering_planning_context_builder import E
 
 def run_coro(coro):
     """Executes coroutine synchronously in sandbox."""
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
     import asyncio
-    return asyncio.run(coro)
+
+    async def _run_isolated():
+        try:
+            return await coro
+        finally:
+            try:  # pooled asyncpg connections are bound to this loop; drop them before it closes
+                from app.db.session import async_engine
+                await async_engine.dispose()
+            except Exception:
+                pass
+    return asyncio.run(_run_isolated())
 
 
 def test_feature_flag_gating():
@@ -122,7 +128,7 @@ def test_plan_approval_lifecycle():
             engineering_planner_service.generate_plan(
                 ticket_id="KAN-404",
                 tenant_id="tenant_default",
-                ticket_context={"summary": "Apex Bug", "description": "Crash"}
+                ticket_context={"summary": "Apex trigger crashes on Account update", "description": "NullPointerException thrown when an Account is updated"}
             )
         )
 

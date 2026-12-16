@@ -71,7 +71,7 @@ class ExecutePlanRequest(BaseModel):
 
 class PublishPullRequestRequest(BaseModel):
     task_id: str = Field(..., description="Completed code execution task ID")
-    base_branch: str = Field("main", description="Target base branch on repository")
+    base_branch: Optional[str] = Field(None, description="Target base branch; defaults to the repository default branch")
     pr_title: Optional[str] = Field(None, description="Custom PR title (defaults to standardized ticket format)")
     pr_body: Optional[str] = Field(None, description="Custom PR description (defaults to standardized 8-section format)")
     draft: bool = Field(False, description="Whether to open PR as a draft")
@@ -167,22 +167,7 @@ async def stage_code_plan(
         stmt = stmt.order_by(ProjectRepositoryMapping.priority.asc())
         repo = (await session.execute(stmt)).scalars().first()
 
-        # Resilient Fallback: if no direct mapping exists for this project key, check if there is a primary mapped repository
-        if not repo:
-            fallback_stmt = (
-                select(GitHubRepository)
-                .join(ProjectRepositoryMapping, ProjectRepositoryMapping.repository_id == GitHubRepository.id)
-                .where(
-                    ProjectRepositoryMapping.tenant_id == tenant_id,
-                    ProjectRepositoryMapping.is_primary == True,
-                    GitHubRepository.is_active == True
-                )
-                .order_by(ProjectRepositoryMapping.priority.asc())
-            )
-            repo = (await session.execute(fallback_stmt)).scalars().first()
-            if repo:
-                logger.info(f"[CodeExecution] Using tenant primary repository fallback '{repo.full_name}' for unmapped project '{clean_key}'")
-
+        # Never fall back to another project's repository: that would patch unrelated code.
         if not repo:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -202,12 +187,18 @@ async def stage_code_plan(
             except Exception as e:
                 logger.debug(f"[CodeExecution] Could not auto-fetch Jira issue {payload.ticket_id}: {e}")
 
+        if not summary or not description or len(str(description).strip()) < 10:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Could not obtain ticket details for {payload.ticket_id} from Jira; refusing to plan a code change from a generic description."
+            )
+
         # Run read-only analysis via CodeEngineeringAgent
         ticket_ctx = {
             "ticket_id": payload.ticket_id,
             "project_key": payload.jira_project_key,
-            "summary": summary or f"Resolve {payload.ticket_id}",
-            "description": description or "Bug fix and code engineering task"
+            "summary": summary,
+            "description": description
         }
         analysis = await code_engineering_agent.analyze_ticket(ticket_ctx, tenant_id=tenant_id)
 
@@ -225,17 +216,11 @@ async def stage_code_plan(
             }
             for idx, c in enumerate(analysis.proposed_changes or [])
         ]
-        if not proposed_steps and analysis.relevant_files:
-            proposed_steps = [
-                {
-                    "step_number": 1,
-                    "target_system": "GitHub",
-                    "action": "MODIFY_LOGIC",
-                    "object_name": analysis.relevant_files[0],
-                    "file_path": analysis.relevant_files[0],
-                    "risk_level": "MEDIUM"
-                }
-            ]
+        if not proposed_steps:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"No verifiable code change could be derived for {payload.ticket_id}: {analysis.root_cause}"
+            )
 
         plan_dict = {
             "ticket_id": payload.ticket_id,
@@ -569,12 +554,14 @@ async def execute_code_plan(
                     "CODE_CHANGES_COMPLETED",
                     {"commit_sha": executed_task.commit_sha, "modified_files": executed_task.modified_files}
                 )
+                _tr = executed_task.test_results if isinstance(executed_task.test_results, dict) else {}
                 await jira_milestone_service.sync_milestone(
                     task.ticket_id,
                     "TESTS_VERIFIED",
                     {
                         "passed": True,
-                        "command": "pytest",
+                        "skipped": bool(_tr.get("skipped")),
+                        "command": _tr.get("command") or "none (no test suite found; only diff/scope checks ran)",
                         "duration_ms": executed_task.test_results.get("duration_ms", 0) if isinstance(executed_task.test_results, dict) else 0
                     }
                 )
@@ -812,6 +799,7 @@ async def publish_pull_request(
                 detail=f"Active repository '{task.repository_id}' not found for tenant '{tenant_id}'."
             )
 
+        base_branch = payload.base_branch or repo.default_branch or "main"
         owner = repo.owner or repo.full_name.split("/")[0]
         repo_name = repo.repo_name or repo.full_name.split("/")[1]
 
@@ -847,7 +835,7 @@ async def publish_pull_request(
                 owner=owner,
                 repo=repo_name,
                 branch=task.branch,
-                base=payload.base_branch
+                base=base_branch
             )
 
             # Push verified patch(es) from approved plan to branch
@@ -868,7 +856,7 @@ async def publish_pull_request(
                             owner=owner,
                             repo=repo_name,
                             path=fpath,
-                            ref=payload.base_branch
+                            ref=base_branch
                         )
                         if base_f.get("type") == "file":
                             file_content = base_f.get("content", "").replace(ch["target"], ch["replacement"], 1)
@@ -903,7 +891,7 @@ async def publish_pull_request(
                 title=pr_title,
                 body=pr_body,
                 head=task.branch,
-                base=payload.base_branch,
+                base=base_branch,
                 draft=payload.draft
             )
         except HTTPException:
@@ -925,7 +913,7 @@ async def publish_pull_request(
                     "pr_number": pr_data.get("number"),
                     "pr_url": pr_data.get("html_url"),
                     "pr_title": pr_title,
-                    "base_branch": payload.base_branch
+                    "base_branch": base_branch
                 }
             )
             await jira_milestone_service.sync_milestone(
@@ -961,7 +949,7 @@ async def publish_pull_request(
             "pr_url": task.pr_url,
             "pr_status": task.pr_status,
             "branch": task.branch,
-            "base_branch": payload.base_branch,
+            "base_branch": base_branch,
             "commit_sha": task.commit_sha,
             "is_duplicate": pr_data.get("is_duplicate", False),
             "message": "Pull request created successfully and linked to Jira."

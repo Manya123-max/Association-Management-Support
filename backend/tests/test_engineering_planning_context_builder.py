@@ -22,12 +22,18 @@ from app.models.apex_diagnosis_models import (
 
 def run_coro(coro):
     """Executes coroutine synchronously in sandbox."""
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
     import asyncio
-    return asyncio.run(coro)
+
+    async def _run_isolated():
+        try:
+            return await coro
+        finally:
+            try:  # pooled asyncpg connections are bound to this loop; drop them before it closes
+                from app.db.session import async_engine
+                await async_engine.dispose()
+            except Exception:
+                pass
+    return asyncio.run(_run_isolated())
 
 
 def test_prompt_injection_sanitization():
@@ -88,8 +94,7 @@ def test_build_context_with_diagnosis():
     diagnosis = ApexDiagnosisResult(
         ticket_id="KAN-99",
         problem_interpretation="SOQL Query in Trigger Loop exceeding limits",
-        hypotheses=[
-            ApexHypothesis(
+        primary_hypothesis=ApexHypothesis(
                 hypothesis_id="H-01",
                 title="SOQL Query in Trigger Loop",
                 description="Query inside for loop exceeds 100 limit",
@@ -97,9 +102,8 @@ def test_build_context_with_diagnosis():
                 confidence="high",
                 score=0.9,
                 supporting_evidence_ids=["EV-01"]
-            )
-        ],
-        evidence_items=[
+            ),
+        evidence=[
             ApexEvidenceItem(
                 evidence_id="EV-01",
                 evidence_type="static_analysis_hazard",
@@ -128,6 +132,6 @@ def test_build_context_with_diagnosis():
 
     assert ctx.ticket_id == "KAN-99"
     assert ctx.diagnosis_category == "governor_limits"
-    assert "Too many SOQL" in ctx.primary_hypothesis
+    assert "SOQL Query in Trigger Loop" in ctx.primary_hypothesis
     assert len(ctx.supporting_evidence) == 1
     assert ctx.supporting_evidence[0]["evidence_id"] == "EV-01"

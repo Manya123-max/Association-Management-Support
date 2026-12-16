@@ -25,6 +25,16 @@ WRITE_TOOLS = {
     "jira_create_issue", "jira_add_comment", "jira_transition_issue"
 }
 
+# Allow-list of tools that are strictly read-only. Anything NOT listed is treated as a write
+# (deny-by-default) so newly added mutating tools cannot be called by non-admins by accident.
+READ_ONLY_TOOLS = {
+    "confluence_get_page", "confluence_search", "jira_get_attachment", "jira_get_issue",
+    "jira_list_attachments", "jira_list_projects", "jira_search_issues", "repo_get_file",
+    "repo_parse_ast", "repo_search_code", "report_aggregate", "salesforce_get_schema",
+    "salesforce_query_records", "salesforce_verify_connection", "sharepoint_get_file_content",
+    "sharepoint_search", "soql_query", "sheet_parse_matrix",
+}
+
 @router.get("/tools", response_model=Dict[str, Any])
 async def list_all_mcp_tools(current_user: Dict[str, Any] = Depends(get_current_user)):
     """
@@ -94,7 +104,12 @@ async def execute_mcp_tool(
         raise HTTPException(status_code=400, detail="Missing required 'tool_name' parameter")
 
     # Restrict write tools to admin role over HTTP
-    if tool_name in WRITE_TOOLS and current_user.get("role") != "admin":
+    if not isinstance(arguments, dict):
+        raise HTTPException(status_code=400, detail="'arguments' must be a JSON object")
+    # Tenant always comes from the authenticated identity, never from the request body.
+    arguments["tenant_id"] = current_user.get("tenant_id")
+
+    if (tool_name in WRITE_TOOLS or tool_name not in READ_ONLY_TOOLS) and current_user.get("role") != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access Denied: Tool '{tool_name}' involves state mutation and requires 'admin' role over HTTP."

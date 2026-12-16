@@ -358,26 +358,26 @@ class EngineeringPlanningContextBuilder:
                 conf_explanation = primary.confidence_change_explanation or f"Correlation score: {primary.score:.2f}"
                 missing_ev = list(primary.missing_evidence or [])
 
-            for ev in (diagnosis_result.evidence_items or []):
+            for ev in (diagnosis_result.evidence or []):
                 ev_dict = ev.model_dump() if hasattr(ev, "model_dump") else ev.dict()
                 if ev.evidence_id in (primary.supporting_evidence_ids if primary else []):
                     supporting_ev.append(ev_dict)
                 elif ev.evidence_id in (primary.contradicting_evidence_ids if primary else []):
                     contradicting_ev.append(ev_dict)
 
-            for step in (diagnosis_result.manual_remediation_guidance or []):
-                remediation_guidance.append(f"{step.step_number}. {step.title}: {step.instruction}")
+            for step in (diagnosis_result.recommended_resolution or []):
+                remediation_guidance.append(f"{step.step}. {step.title}: {step.description}")
 
-            if diagnosis_result.runtime_analysis:
-                ra = diagnosis_result.runtime_analysis
-                if ra.governor_limits:
-                    gov_limits = ra.governor_limits.model_dump() if hasattr(ra.governor_limits, "model_dump") else ra.governor_limits.dict()
-                if ra.runtime_exceptions:
-                    for rex in ra.runtime_exceptions:
+            ra = diagnosis_result.runtime_analysis
+            if isinstance(ra, dict):
+                if ra.get("governor_limits"):
+                    gov_limits = ra["governor_limits"]
+                for rex in ra.get("runtime_exceptions") or []:
+                    if isinstance(rex, dict):
                         runtime_observations.append({
-                            "type": rex.exception_type,
-                            "message": rex.message,
-                            "line": rex.line_number
+                            "type": rex.get("exception_type"),
+                            "message": rex.get("message"),
+                            "line": rex.get("line_number")
                         })
 
         # 5. Retrieve Implicated Source Code (Bounded & Sanitized)

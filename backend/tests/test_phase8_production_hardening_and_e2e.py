@@ -205,6 +205,13 @@ class TestEndToEndCodeEngineeringWorkflow:
              patch.object(code_engineering_agent, "inspect_dependencies", return_value={"requirements.txt": {"packages": ["fastapi", "pydantic"]}}), \
              patch.object(code_engineering_agent, "discover_tests", return_value=["tests/test_checkout.py"]), \
              patch.object(code_engineering_agent, "inspect_git_history", return_value=[{"sha": "abcdef1", "message": "Initial payment setup"}]), \
+             patch.object(code_engineering_agent, "_generate_llm_analysis", return_value={
+                 "root_cause": "process_checkout returns None for zero amounts instead of a valid response.",
+                 "proposed_changes": [{"file_path": "payment/checkout.py", "action": "MODIFY_LOGIC",
+                                       "description": "Return an explicit error for zero amount",
+                                       "target": "        return None", "replacement": "        return {'status': 'error'}"}],
+                 "risks": ["Callers may rely on None"], "test_recommendations": ["Add zero-amount test"],
+                 "confidence": 0.9}), \
              patch.object(github_service, "get_file_content", return_value={"type": "file", "content": mock_files["payment/checkout.py"]}):
             analysis = run_coroutine(code_engineering_agent.analyze_ticket(
                 ticket_context=ticket_context,

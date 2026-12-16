@@ -107,6 +107,11 @@ export function ResolutionWorkspacePage() {
     combinedText.includes('repository') ||
     combinedText.includes('git repo') ||
     combinedText.includes('pull request') ||
+    ticketFullText.includes('github') ||
+    ticketFullText.includes('github.com/') ||
+    ticketFullText.includes('lwc') ||
+    ticketFullText.includes('lightning web component') ||
+    ticketFullText.includes('apex') ||
     (ticketFullText.includes('code') && (ticketFullText.includes('fix') || ticketFullText.includes('repo')))
   );
 
@@ -604,26 +609,12 @@ export function ResolutionWorkspacePage() {
   };
 
   const getCodeStepStatus = (stepNumber) => {
-    if (!codeTask || !codeTask.has_task) {
-      if (stepNumber === 1) return 'completed';
-      if (stepNumber === 2) return isInvestigatingCode ? 'active' : 'pending';
-      return 'pending';
-    }
-    const st = (codeTask.status || '').toUpperCase();
+    const st = (codeTask?.status || '').toUpperCase();
     if (st === 'PR_CREATED') return 'completed';
     if (stepNumber === 1) return 'completed';
-    if (stepNumber === 2) {
-      if (st === 'PENDING_APPROVAL' || isApprovingCode) return 'active';
-      return 'completed';
-    }
-    if (stepNumber === 3) {
-      if (st === 'APPROVED' || st === 'RUNNING' || isExecutingCode) return 'active';
-      if (st === 'COMPLETED' || st === 'PR_CREATED') return 'completed';
-      return 'pending';
-    }
-    if (stepNumber === 4) {
-      if (st === 'COMPLETED' || isPublishingPr) return 'active';
-      if (st === 'PR_CREATED') return 'completed';
+    if (guidanceData) return 'completed';
+    if (guidanceLoading) {
+      if (stepNumber === 2 || stepNumber === 3) return 'active';
       return 'pending';
     }
     return 'pending';
@@ -633,25 +624,25 @@ export function ResolutionWorkspacePage() {
     {
       num: 1,
       title: 'TICKET INTAKE',
-      desc: 'Authorizes ticket & resolves repository mapping',
+      desc: 'Authorizes ticket & resolves GitHub repository mapping',
       status: getCodeStepStatus(1)
     },
     {
       num: 2,
-      title: 'CODE REASONER',
-      desc: 'AST code analysis, root cause & staged plan',
+      title: 'REPO INSPECTION',
+      desc: 'Checks LWC, Apex & metadata files in GitHub (read-only)',
       status: getCodeStepStatus(2)
     },
     {
       num: 3,
-      title: 'SANDBOX WORKER',
-      desc: 'Isolated sandbox code execution & test suite',
+      title: 'ROOT CAUSE ANALYSIS',
+      desc: 'Correlates ticket issue with source code & permissions',
       status: getCodeStepStatus(3)
     },
     {
       num: 4,
-      title: 'GITHUB & JIRA SYNC',
-      desc: 'Pull request generated & milestones synchronized',
+      title: 'SOLUTION GUIDE',
+      desc: 'Generates step-by-step remediation guide for the admin',
       status: getCodeStepStatus(4)
     }
   ] : [
@@ -763,16 +754,6 @@ export function ResolutionWorkspacePage() {
 
           {isCodeEngineeringTicket ? (
             <div className="flex items-center gap-2">
-              {(!codeTask || !codeTask.has_task) && (
-                <button
-                  onClick={handleInvestigateCode}
-                  disabled={isInvestigatingCode}
-                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-sm">{isInvestigatingCode ? 'sync' : 'search_check'}</span>
-                  <span>{isInvestigatingCode ? "Investigating..." : "Investigate Code"}</span>
-                </button>
-              )}
               {codeTask?.status === 'PENDING_APPROVAL' && (
                 <button
                   onClick={handleApproveCodePlan}
@@ -1016,7 +997,7 @@ export function ResolutionWorkspacePage() {
               ticket={ticket} 
               loading={guidanceLoading} 
               onClose={() => setIsGuidanceOpen(false)}
-              onExecuteAgent={isPendingApproval ? handleApprovePlan : handleExecuteAgent}
+              onExecuteAgent={isCodeEngineeringTicket ? null : (isPendingApproval ? handleApprovePlan : handleExecuteAgent)}
               onOpenPasswordModal={() => setIsPasswordModalOpen(true)}
               isExecuting={isExecuting}
             />

@@ -634,6 +634,13 @@ class SandboxExecutionService:
             test_res = self.run_sandbox_tests(workspace, test_command)
             task.test_results = test_res
 
+            if test_res.get("skipped"):
+                task.audit_events = (task.audit_events or []) + [{
+                    "event": "TESTS_SKIPPED_NO_SUITE",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "note": "No runnable test suite in sandbox workspace; only diff/scope checks ran."
+                }]
+
             if not test_res.get("passed"):
                 task.status = "FAILED"
                 task.error_details = f"Sandbox verification tests failed: {test_res.get('stderr') or test_res.get('stdout')}"

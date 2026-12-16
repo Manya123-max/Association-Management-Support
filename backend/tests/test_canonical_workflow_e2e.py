@@ -234,7 +234,8 @@ def test_policy_engine_mandatory_execution_gateway():
 # ==============================================================================
 def test_readback_verification_and_jira_lifecycle():
     """Verifies that Jira transition to Resolved requires explicit readback verification."""
-    issue_key = "E2E-TEST-202"
+    import uuid
+    issue_key = f"E2E-TEST-{uuid.uuid4().hex[:6].upper()}"
     plan_data = {
         "issue_key": issue_key,
         "operations": [{"op": "ASSIGN_PERM_SET", "username_or_email": "user@company.com"}]

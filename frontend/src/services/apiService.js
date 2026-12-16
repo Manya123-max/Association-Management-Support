@@ -243,7 +243,7 @@ export const apiService = {
 
     const params = new URLSearchParams();
     if (projKey && projKey !== 'ALL') params.append('project_key', projKey);
-    if (filters.status && filters.status !== 'ALL') params.append('status', filters.status);
+    if (filters.status && filters.status !== 'ALL') params.append('status_filter', filters.status);
     if (filters.search) params.append('search', filters.search);
     if (isForce) params.append('force_refresh', 'true');
 

@@ -15,15 +15,29 @@ export function ResolutionGuidanceCard({
   const [feedbackGiven, setFeedbackGiven] = useState(null); // 'yes' | 'no' | null
   const [showEvidence, setShowEvidence] = useState(false);
 
-  // Check if current ticket is password reset / account unlock
-  const isPasswordReset = useMemo(() => {
+  const isCodeEngineering = useMemo(() => {
     if (!ticket) return false;
     if (
       ticket.cluster === 6 ||
       ['repo_software_bug_fix', 'repo_feature_development', 'salesforce_app_diagnostics'].includes(ticket.subtype)
     ) {
-      return false;
+      return true;
     }
+    const fullText = `${ticket.title || ''} ${ticket.summary || ''} ${ticket.description || ''}`.toLowerCase();
+    return (
+      fullText.includes('github') ||
+      fullText.includes('repository') ||
+      fullText.includes('git repo') ||
+      fullText.includes('pull request') ||
+      fullText.includes('lwc') ||
+      fullText.includes('lightning web component') ||
+      fullText.includes('apex')
+    );
+  }, [ticket]);
+
+  // Check if current ticket is password reset / account unlock
+  const isPasswordReset = useMemo(() => {
+    if (!ticket || isCodeEngineering) return false;
     if (['password_reset', 'user_password_reset', 'account_unlock'].includes(ticket.subtype)) {
       return true;
     }
@@ -525,7 +539,8 @@ export function ResolutionGuidanceCard({
         </div>
       )}
 
-      {/* 6. Would you rather not do it by hand? Box */}
+      {/* 6. Would you rather not do it by hand? Box (hidden for code engineering tickets) */}
+      {!isCodeEngineering && onExecuteAgent && (
       <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h4 className="text-sm font-bold text-gray-900">
@@ -537,24 +552,23 @@ export function ResolutionGuidanceCard({
               : "The agent can do these steps for you. It takes about 20 seconds once an administrator approves."}
           </p>
         </div>
-        {onExecuteAgent && (
-          <button
-            type="button"
-            onClick={() => {
-              if (isPasswordReset && onOpenPasswordModal) {
-                onOpenPasswordModal();
-              } else {
-                onExecuteAgent();
-              }
-            }}
-            disabled={isExecuting}
-            className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0 cursor-pointer flex items-center gap-1.5"
-          >
-            {isPasswordReset && <span className="material-symbols-outlined text-sm">vpn_key</span>}
-            <span>{isExecuting ? 'Agent Running...' : isPasswordReset ? 'Enter Password & Reset via Agent' : 'Let the agent do it'}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            if (isPasswordReset && onOpenPasswordModal) {
+              onOpenPasswordModal();
+            } else {
+              onExecuteAgent();
+            }
+          }}
+          disabled={isExecuting}
+          className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 shrink-0 cursor-pointer flex items-center gap-1.5"
+        >
+          {isPasswordReset && <span className="material-symbols-outlined text-sm">vpn_key</span>}
+          <span>{isExecuting ? 'Agent Running...' : isPasswordReset ? 'Enter Password & Reset via Agent' : 'Let the agent do it'}</span>
+        </button>
       </div>
+      )}
 
       {/* 7. Bottom Line: See similar tickets + Was this helpful */}
       <div className="flex flex-wrap items-center justify-between gap-4 pt-2 text-xs border-t border-gray-100">

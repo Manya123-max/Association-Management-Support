@@ -10,7 +10,7 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-JWT_SECRET = getattr(settings, "jwt_secret", "nexusops_secure_jwt_secret_key_2026")
+JWT_SECRET = getattr(settings, "jwt_secret", "") or ""
 JWT_ALGORITHM = "HS256"
 
 security_bearer = HTTPBearer(auto_error=False)
@@ -67,6 +67,12 @@ def _is_dev_auth_allowed() -> bool:
         or bool(getattr(settings, "allow_dev_auth_fallback", False))
     )
 
+def _require_jwt_secret() -> str:
+    """Refuse to sign/verify JWTs with an empty or trivially short secret (tokens would be forgeable)."""
+    if len(JWT_SECRET) < 16:
+        raise HTTPException(status_code=401, detail="Bearer authentication is not configured on this server.")
+    return JWT_SECRET
+
 def create_jwt_token(user_id: str, username: str, email: str, role: str, tenant_id: str = "tenant_default", expires_in: int = 3600) -> str:
     payload = {
         "sub": user_id,
@@ -77,11 +83,11 @@ def create_jwt_token(user_id: str, username: str, email: str, role: str, tenant_
         "iat": int(time.time()),
         "exp": int(time.time()) + expires_in
     }
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    return jwt.encode(payload, _require_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 def decode_jwt_token(token: str) -> Dict[str, Any]:
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(token, _require_jwt_secret(), algorithms=[JWT_ALGORITHM], options={"require": ["exp", "sub"]})
         return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token has expired")

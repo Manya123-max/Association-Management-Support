@@ -94,10 +94,11 @@ app = FastAPI(
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """
     In-memory sliding-window rate limiter per client IP.
-    Skips /health and bounds the tracked IP table to prevent unbounded memory growth.
+    Skips /health, /api/v1/events/stream, and GET /api/v1/notifications*,
+    and bounds the tracked IP table to prevent unbounded memory growth.
     """
 
-    def __init__(self, app, max_requests: int = 120, window_seconds: int = 60, max_ips: int = 10000):
+    def __init__(self, app, max_requests: int = 600, window_seconds: int = 60, max_ips: int = 10000):
         super().__init__(app)
         self.max_requests = max_requests
         self.window_seconds = window_seconds
@@ -106,12 +107,20 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._lock = threading.Lock()
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path == "/health":
+        path = request.url.path
+        if (
+            path == "/health"
+            or path == "/api/v1/events/stream"
+            or (request.method == "GET" and path.startswith("/api/v1/notifications"))
+        ):
             return await call_next(request)
 
         forwarded_for = request.headers.get("x-forwarded-for")
-        if forwarded_for:
+        real_ip = request.headers.get("x-real-ip")
+        if forwarded_for and forwarded_for.split(",")[0].strip():
             client_ip = forwarded_for.split(",")[0].strip()
+        elif real_ip and real_ip.strip():
+            client_ip = real_ip.strip()
         elif request.client and request.client.host:
             client_ip = request.client.host
         else:
@@ -156,7 +165,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(RateLimitMiddleware, max_requests=120, window_seconds=60, max_ips=10000)
+app.add_middleware(RateLimitMiddleware, max_requests=600, window_seconds=60, max_ips=10000)
 
 # Generic Exception Handler (Preserves standard HTTPExceptions while masking raw unhandled errors)
 @app.exception_handler(Exception)

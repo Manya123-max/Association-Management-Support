@@ -95,10 +95,20 @@ class EngineeringPlannerService:
         # Determine version number
         version = 1
         if parent_plan_id:
-            async with AsyncSessionLocal() as session:
-                parent = await session.get(EngineeringPlanRecord, parent_plan_id)
-                if parent:
-                    version = parent.version + 1
+            parent_version = None
+            try:
+                async with AsyncSessionLocal() as session:
+                    parent = await session.get(EngineeringPlanRecord, parent_plan_id)
+                    if parent:
+                        parent_version = parent.version
+            except Exception as ex:
+                logger.warning(f"[Planner] Could not read parent plan version from DB: {ex}")
+            if parent_version is None:
+                mem_parent = self._in_memory_plans.get(parent_plan_id)
+                if mem_parent:
+                    parent_version = mem_parent.metadata.plan_version
+            if parent_version is not None:
+                version = parent_version + 1
 
         plan_id = f"eng_plan_{clean_ticket_id}_{uuid.uuid4().hex[:8]}"
 
@@ -168,9 +178,26 @@ class EngineeringPlannerService:
         await self._persist_plan_record(plan)
 
         # 8. Stage in ApprovalStore for human review tracking
+        staged = plan.model_dump()
+        steps = (staged.get("proposed_solution") or {}).get("implementation_steps") or staged.get("implementation_steps") or []
+        staged["proposed_plan"] = [
+            {
+                "step_number": st.get("step_number") or (i + 1),
+                "target_system": "GitHub",
+                "action": "ENGINEERING_STEP",
+                "object_name": ", ".join(st.get("target_files") or []) or "plan",
+                "description": st.get("description") or st.get("title") or "",
+                "risk_level": "MEDIUM",
+            }
+            for i, st in enumerate(steps)
+        ]
+        if not staged["proposed_plan"]:
+            # A plan with no actionable steps cannot be staged for approval; keep it as a DRAFT.
+            plan.metadata.plan_status = PlanStatus.DRAFT
+            return plan
         approval_store.stage_pending_plan(
             issue_key=clean_ticket_id,
-            plan_data=plan.model_dump()
+            plan_data=staged
         )
 
         return plan
@@ -529,7 +556,6 @@ class EngineeringPlannerService:
         resp = await client.messages.create(
             model=model,
             max_tokens=4096,
-            temperature=0.2,
             system=system_prompt,
             messages=[{"role": "user", "content": user_content}]
         )

@@ -1076,8 +1076,14 @@ class FederatedMCPToolRegistry:
         from app.services.sheet_parser_service import SheetParserService
 
         raw_bytes: bytes
-        if os.path.exists(file_path_or_base64):
-            with open(file_path_or_base64, "rb") as f:
+        # Local paths are only readable from the sandboxed upload/data directory (no arbitrary server file reads).
+        _allowed_root = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "data", "uploads"))
+        _candidate = os.path.realpath(file_path_or_base64) if len(file_path_or_base64) < 1024 else ""
+        if _candidate and os.path.isfile(_candidate):
+            if os.path.commonpath([_candidate, _allowed_root]) != _allowed_root or \
+                    not _candidate.lower().endswith((".csv", ".tsv", ".xlsx", ".xls")):
+                return {"success": False, "error": "Path not permitted. Upload the file content instead.", "code": "PATH_NOT_ALLOWED"}
+            with open(_candidate, "rb") as f:
                 raw_bytes = f.read()
         else:
             try:

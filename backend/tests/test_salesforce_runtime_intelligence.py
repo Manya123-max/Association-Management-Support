@@ -55,12 +55,18 @@ from app.services.code_engineering.apex_diagnosis_engine import (
 
 def run_coro(coro):
     """Runs a coroutine synchronously without socketpair initialization in sandbox."""
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
     import asyncio
-    return asyncio.run(coro)
+
+    async def _run_isolated():
+        try:
+            return await coro
+        finally:
+            try:  # pooled asyncpg connections are bound to this loop; drop them before it closes
+                from app.db.session import async_engine
+                await async_engine.dispose()
+            except Exception:
+                pass
+    return asyncio.run(_run_isolated())
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +213,15 @@ def test_empty_and_truncated_log_handling():
 # ---------------------------------------------------------------------------
 # 2. Retrieval Service & Tenant Scoping Tests
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _offline_salesforce(monkeypatch):
+    """Keep these tests on the in-memory mock logs even when .env contains real Salesforce credentials."""
+    from app.services.salesforce_service import salesforce_service as _sf
+    monkeypatch.setattr(_sf, "sf", None, raising=False)
+    monkeypatch.setattr(_sf, "_connected", False, raising=False)
+    monkeypatch.setattr(_sf, "is_configured", lambda: False)
+
 
 def test_salesforce_debug_log_service_mock_retrieval():
     """Verify listing and retrieving mock debug logs for authorized projects."""
@@ -517,10 +532,10 @@ def test_phase_3_strictly_read_only_code_inspection():
     }
 
     files_to_check = [
-        Path("backend/app/services/code_engineering/salesforce_debug_log_service.py"),
-        Path("backend/app/services/code_engineering/salesforce_runtime_log_parser.py"),
-        Path("backend/app/services/code_engineering/apex_evidence_correlator.py"),
-        Path("backend/app/services/code_engineering/apex_diagnosis_engine.py"),
+        (Path(__file__).resolve().parents[1] / "app/services/code_engineering/salesforce_debug_log_service.py"),
+        (Path(__file__).resolve().parents[1] / "app/services/code_engineering/salesforce_runtime_log_parser.py"),
+        (Path(__file__).resolve().parents[1] / "app/services/code_engineering/apex_evidence_correlator.py"),
+        (Path(__file__).resolve().parents[1] / "app/services/code_engineering/apex_diagnosis_engine.py"),
     ]
 
     for file_path in files_to_check:

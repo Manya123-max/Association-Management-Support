@@ -565,13 +565,17 @@ class ImplementationAgentService:
         try:
             resp = await client.messages.create(
                 model=model,
-                max_tokens=4096,
-                temperature=0.1,
+                max_tokens=16000,
                 system=system_prompt,
                 messages=[{"role": "user", "content": user_prompt}]
             )
         except Exception as e:
             raise ValueError(f"LLM scoped edit generation failed for '{file_path}': {e}") from e
+
+        if getattr(resp, "stop_reason", None) == "max_tokens":
+            raise ValueError(
+                f"LLM output for '{file_path}' was truncated (max_tokens); refusing to write a partial file."
+            )
 
         raw_text = ""
         for block in getattr(resp, "content", []) or []:

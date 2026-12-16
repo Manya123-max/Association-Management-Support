@@ -22,7 +22,22 @@ from app.models.effort_benchmark_models import (
     PredictionConfidenceLevel,
 )
 from app.services.prediction_feature_extractor import PredictionFeatureExtractor, FEATURE_SCHEMA
-from app.services.prediction_engine_service import PredictionEngineService
+from app.services.prediction_engine_service import PredictionEngineService, prediction_engine_service
+
+
+@pytest.fixture(autouse=True)
+def _cold_start_prediction_engine(monkeypatch):
+    """These tests assert cold-start / corpus-only behaviour; the bundled GBDT artifact would change results."""
+    monkeypatch.setattr(prediction_engine_service, "_gbdt_human_model", None)
+    monkeypatch.setattr(prediction_engine_service, "_gbdt_agent_model", None)
+    orig_init = PredictionEngineService.__init__
+
+    def _init_without_gbdt(self, *a, **kw):
+        orig_init(self, *a, **kw)
+        self._gbdt_human_model = None
+        self._gbdt_agent_model = None
+
+    monkeypatch.setattr(PredictionEngineService, "__init__", _init_without_gbdt)
 from app.services.benchmark_capability_engine import benchmark_capability_engine
 from app.services import agent_run_store as run_store
 from app.api.v1.effort_analysis import (
@@ -36,11 +51,18 @@ from app.api.v1.effort_analysis import (
 
 
 def run_coro(coro):
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
-    return asyncio.run(coro)
+    import asyncio
+
+    async def _run_isolated():
+        try:
+            return await coro
+        finally:
+            try:  # pooled asyncpg connections are bound to this loop; drop them before it closes
+                from app.db.session import async_engine
+                await async_engine.dispose()
+            except Exception:
+                pass
+    return asyncio.run(_run_isolated())
 
 
 class FakeUploadFile:

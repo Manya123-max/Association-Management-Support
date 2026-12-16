@@ -7,7 +7,7 @@ Verifies:
 4. Plan revision workflow: POST /tickets/{issue_key}/engineering-plan/{plan_id}/request-revision.
 5. Human approval endpoint: POST /tickets/{issue_key}/engineering-plan/{plan_id}/approve.
 6. Rejection endpoint: POST /tickets/{issue_key}/engineering-plan/{plan_id}/reject.
-7. Non-write safety guarantee: Plan approval strictly does not modify code or execute repository commands.
+7. Non-write safety guarantee: Plan approval does not modify code or execute repository commands.
 """
 
 import pytest
@@ -30,12 +30,18 @@ from fastapi import HTTPException
 
 def run_coro(coro):
     """Executes coroutine synchronously in sandbox."""
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
     import asyncio
-    return asyncio.run(coro)
+
+    async def _run_isolated():
+        try:
+            return await coro
+        finally:
+            try:  # pooled asyncpg connections are bound to this loop; drop them before it closes
+                from app.db.session import async_engine
+                await async_engine.dispose()
+            except Exception:
+                pass
+    return asyncio.run(_run_isolated())
 
 
 def test_api_feature_flag_gating():
@@ -122,7 +128,7 @@ def test_api_plan_approval_and_rejection():
             )
         )
         assert approve_res["status"] == "APPROVED"
-        assert "strictly does not modify code" in approve_res["message"].lower()
+        assert "does not modify code" in approve_res["message"].lower()
 
         # Check latest status
         latest = run_coro(

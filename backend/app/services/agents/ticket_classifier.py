@@ -7,6 +7,11 @@ from app.services.project_context_service import project_context_service
 logger = logging.getLogger("ticket_classifier")
 logger.setLevel(logging.INFO)
 
+def _any_word(text: str, words) -> bool:
+    """Whole-word/phrase match (so 'repo' does not match 'report', 'fix' not 'prefix')."""
+    return any(re.search(r"(?<![a-z0-9_])" + re.escape(w) + r"(?![a-z0-9_])", text) for w in words)
+
+
 class ResolutionStep(BaseModel):
     step_number: int
     target_system: str  # "Salesforce" | "Veeva" | "Jira"
@@ -145,8 +150,21 @@ class TicketClassifier:
             c_id = 3
         elif any(w in text_lower for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_lower and "field" not in text_lower):
             c_id = 6
-        elif any(w in text_lower for w in ["repo", "repository", "github", "codebase", "branch", "pull request"]) and any(w in text_lower for w in ["feature", "endpoint", "implement", "develop", "code", "service", "apex", "class", "trigger", "validation", "unit test"]):
+        elif any(w in text_lower for w in ["github", "github.com/", "repo", "repository", "git repo", "codebase", "pull request"]) or (
+            any(w in text_lower for w in ["lwc", "lightning web component", "apex"])
+            and any(w in text_lower for w in [
+                "github", "github.com/", "repo", "repository", "git repo",
+                "code", "component", "feature", "endpoint", "implement",
+                "develop", "service", "class", "trigger", "validation", "unit test"
+            ])
+        ):
             c_id = 6
+        elif any(w in text_lower for w in [
+            "create a new salesforce user", "create salesforce user", "create new user",
+            "provision user", "new user", "deactivate", "reactivate",
+            "password reset", "unlock user", "permission set", "perm set",
+        ]):
+            c_id = 1
         elif any(w in text_lower for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
             c_id = 2
         elif any(w in text_lower for w in ["user", "permission", "perm set", "password", "login", "access", "profile", "role"]):
@@ -241,27 +259,31 @@ class TicketClassifier:
             # - 6.1 Salesforce application diagnostics -> Existing AppFeatureAgent
             # - 6.2 Repository-based software bug fix -> CodeEngineeringAgent
             # - 6.3 Repository-based feature development -> CodeEngineeringAgent
-            is_sfdc = any(w in text_lower for w in [
+            is_sfdc = _any_word(text_lower, [
                 "apex", "apex class", "trigger", "flow", "soql", "visualforce", "lwc",
-                "salesforce", "sfdc", "apexlog"
+                "lightning web component", "salesforce", "sfdc", "apexlog"
             ])
-            is_repo_explicit = any(w in text_lower for w in [
-                "repo", "repository", "github", "git repo", "codebase", "pull request"
+            is_repo_explicit = _any_word(text_lower, [
+                "repo", "repository", "github", "github.com/", "git repo", "codebase", "pull request"
             ]) or (
                 bool(re.search(r"\b[a-zA-Z0-9_\-]+\.(py|js|ts|jsx|tsx|json|yml|yaml|java|go)\b", combined_text))
                 and not is_sfdc
             )
+            is_sfdc_code_engineering = _any_word(text_lower, ["lwc", "lightning web component", "apex"]) and _any_word(text_lower, [
+                "github", "github.com/", "repo", "repository", "git repo",
+                "feature", "implement", "develop", "unit test", "pull request", "source code"
+            ])
 
-            if is_repo_explicit and any(w in text_lower for w in ["feature", "implement", "add endpoint", "enhancement", "new capability", "new route", "develop"]):
+            if (is_repo_explicit or is_sfdc_code_engineering) and _any_word(text_lower, ["feature", "implement", "add endpoint", "enhancement", "new capability", "new route", "develop", "grant", "access"]):
                 subtype = "repo_feature_development"
                 sub_name = "6.3 Repository-Based Feature Development"
                 specialist_agent = "CodeEngineeringAgent"
-            elif is_repo_explicit or (not is_sfdc and any(w in text_lower for w in ["bug", "fix", "defect", "broken", "patch", "traceback", "pytest", "jest", "crash"])):
+            elif is_repo_explicit or is_sfdc_code_engineering or (not is_sfdc and _any_word(text_lower, ["bug", "fix", "defect", "broken", "patch", "traceback", "pytest", "jest", "crash"])):
                 subtype = "repo_software_bug_fix"
                 sub_name = "6.2 Repository-Based Software Bug Fix"
                 specialist_agent = "CodeEngineeringAgent"
             else:
-                if any(w in text_lower for w in ["apex", "log", "trace", "nullpointer"]):
+                if _any_word(text_lower, ["apex", "log", "trace", "nullpointer"]):
                     subtype = "apex_log_diagnostic"
                     sub_name = "6.1 Apex Runtime Diagnostics & Trace"
                 else:
@@ -323,6 +345,14 @@ class TicketClassifier:
         result.sop_playbook_ref = cluster_info["sop_playbook_ref"]
         result.recommended_tools = cluster_info["recommended_tools"]
         result.in_situ_documents = kb_matches
+
+        if result.cluster_id == 6 and result.specialist_agent == "CodeEngineeringAgent" and result.tier != "L3":
+            result.tier = "L3"
+            result.execution_mode = "HUMAN_ESCALATE_L3"
+            result.is_complex = True
+            result.complexity_reason = (
+                "Repository/Code Engineering task detected. Requires CodeEngineeringAgent analysis & human engineer review."
+            )
 
         # Generate Reliable, Explainable 3-Basis Decision Rationale
         if not result.decision_explanation:
@@ -487,8 +517,11 @@ class TicketClassifier:
         # Explicit check for Application Defects / Production Errors / Repo Tasks (Cluster 6 Break-Fix & Code Engineering)
         has_defect_error = any(k in text_lower for k in ["defect", "bug", "incident", "rca", "payment failed", "already exists error", "entity already exists", "trigger failure", "system.assert", "broken"]) or ("error" in text_lower and not any(k in text_lower for k in ["custom field", "add field", "password", "reset"]))
         has_repo_task = (
-            any(k in text_lower for k in ["repo", "repository", "github", "codebase", "branch", "pull request"])
-            and any(k in text_lower for k in ["feature", "endpoint", "implement", "bug", "fix", "code", "service", "develop", "apex", "class", "trigger", "validation", "unit test"])
+            any(k in text_lower for k in ["github", "github.com/", "repo", "repository", "git repo", "codebase", "pull request"])
+            or (
+                any(k in text_lower for k in ["lwc", "lightning web component", "apex"])
+                and any(k in text_lower for k in ["github", "github.com/", "repo", "repository", "git repo", "code", "component", "feature", "endpoint", "implement", "develop", "service", "class", "trigger", "validation", "unit test"])
+            )
         )
         if has_defect_error or has_repo_task:
             is_feature = any(k in text_lower for k in ["feature", "implement", "add endpoint", "develop"]) and not any(k in text_lower for k in ["bug", "defect", "broken", "fix"])
@@ -840,6 +873,32 @@ class TicketClassifier:
             detected_objs = self.extract_target_salesforce_objects(combined_text, project_config)
             if detected_objs:
                 target_obj = detected_objs[0]
+                # "Grant ... Edit Access" is a permissions request, NOT an update to an existing record.
+                # Never let it fall through to PATCH/CREATE_RECORD; hand it to a human with a clear reason.
+                if _any_word(text_lower, ["grant", "permission", "permissions", "field access", "edit access", "read access", "required access", "field level security", "fls"]):
+                    return TicketClassificationResult(
+                        tier="L3",
+                        execution_mode="HUMAN_ESCALATE_L3",
+                        is_complex=True,
+                        complexity_reason=f"Access / field-permission request on {target_obj}; this is changed through Profile or Permission Set settings by an administrator, not by editing a record.",
+                        confidence_score=0.8,
+                        target_objects=[target_obj],
+                        project_id=project_id,
+                        security_eval=SecurityEvaluation(
+                            security_risk_score=5,
+                            is_privilege_escalation=False,
+                            is_ddl_mutation=False,
+                            prohibited_actions_detected=[],
+                            security_warning_notes="Access change requires administrator review."
+                        ),
+                        agent_effort_eval=AgentEffortEvaluation(
+                            agent_effort_score=3,
+                            step_count=1,
+                            requires_sandbox_dry_run=False,
+                            requires_log_diagnostics=False
+                        ),
+                        proposed_plan=[]
+                    )
                 is_update = any(w in text_lower for w in ["update", "edit", "change", "modify", "patch"])
                 if is_update:
                     update_fields = {}

@@ -545,7 +545,18 @@ async def approve_and_execute_plan(
         }
     else:
         # Failure / Unverified path: Transition ticket to Needs Human
-        err_reason = exec_result.get("error") or "Post-load readback verification failed count/link checks."
+        mismatches = exec_result.get("mismatches")
+        mismatch_str = (
+            "; ".join(str(m) for m in mismatches)
+            if isinstance(mismatches, list)
+            else str(mismatches)
+        ) if mismatches else ""
+        err_reason = (
+            exec_result.get("error")
+            or (f"Readback mismatch: {mismatch_str}" if mismatch_str else "")
+            or (f"Execution status: {exec_result.get('status')}" if exec_result.get("status") else "")
+            or "Execution verification failed."
+        )
         try:
             await jira_service.update_status(clean_key, "Needs Human")
         except Exception:
@@ -698,6 +709,7 @@ def _extract_jira_text(node: Any) -> str:
 @router.get("/{issue_key}/manual-guide", response_model=Dict[str, Any])
 async def get_ticket_manual_guide(
     issue_key: str,
+    tenant_id: str = Depends(get_current_tenant_id),
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
     """
@@ -769,7 +781,7 @@ async def get_ticket_manual_guide(
     if ticket_data:
         ticket_data["comments"] = normalized_comments
 
-    manual_guide = await plain_guidance_service.get_manual_guide(clean_key, ticket_data)
+    manual_guide = await plain_guidance_service.get_manual_guide(clean_key, ticket_data, tenant_id=tenant_id)
     return manual_guide
 
 

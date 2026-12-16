@@ -179,28 +179,16 @@ export function CodeEngineeringSection({
           </div>
         </div>
 
-        {/* Trigger Investigation if no task exists yet */}
+        {/* Read-only repository inspection notice */}
         {!codeTask?.has_task && (
-          <div className="mt-2 p-4 rounded-xl bg-purple-50 border border-purple-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span className="material-symbols-outlined text-purple-700 text-2xl">auto_fix_high</span>
-              <div>
-                <h4 className="text-xs font-bold text-purple-950">Code Engineering Task Ready</h4>
-                <p className="text-[11px] text-purple-800">
-                  Analyze repository code, identify root cause, and stage an approval-gated implementation plan.
-                </p>
-              </div>
+          <div className="mt-2 p-4 rounded-xl bg-purple-50 border border-purple-200 flex items-center gap-3">
+            <span className="material-symbols-outlined text-purple-700 text-2xl">menu_book</span>
+            <div>
+              <h4 className="text-xs font-bold text-purple-950">Read-Only Repository Inspection</h4>
+              <p className="text-[11px] text-purple-800">
+                The connected GitHub repository is inspected in read-only mode to power the step-by-step Solution Guide.
+              </p>
             </div>
-            <button
-              onClick={onInvestigate}
-              disabled={isInvestigating}
-              className="h-9 px-4 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold shadow-xs flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              <span className="material-symbols-outlined text-sm">
-                {isInvestigating ? 'sync' : 'search_check'}
-              </span>
-              <span>{isInvestigating ? 'Investigating Repository...' : 'Investigate Repository Code'}</span>
-            </button>
           </div>
         )}
       </div>

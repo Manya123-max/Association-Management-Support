@@ -254,6 +254,14 @@ def test_code_engineering_analysis_structured_output_schema():
              patch.object(code_engineering_agent, "inspect_dependencies", return_value={"requirements.txt": {"packages": ["fastapi", "pydantic"]}}), \
              patch.object(code_engineering_agent, "discover_tests", return_value=["tests/test_auth.py"]), \
              patch.object(code_engineering_agent, "inspect_git_history", return_value=[{"sha": "abcdef1", "message": "Initial auth setup"}]), \
+             patch.object(code_engineering_agent, "_generate_llm_analysis", return_value={
+                 "root_cause": "verify_token calls token.is_valid() without guarding a null expiry.",
+                 "proposed_changes": [{"file_path": "backend/app/auth.py", "action": "MODIFY_LOGIC",
+                                       "description": "Guard null expiry", "target": "return token.is_valid()",
+                                       "replacement": "return bool(token.expiry) and token.is_valid()"}],
+                 "risks": ["Behavior change for tokens without expiry"],
+                 "test_recommendations": ["Add a null-expiry test"],
+                 "confidence": 0.8}), \
              patch("app.services.github_service.github_service.get_file_content", return_value={
                  "type": "file",
                  "path": "backend/app/auth.py",

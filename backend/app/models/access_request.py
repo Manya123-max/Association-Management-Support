@@ -10,6 +10,7 @@ class AccessRequest(BaseModel):
         "remove_permission_set",
         "change_profile",
         "change_role",
+        "field_access",
         "password_help",
         "other"
     ] = Field(default="other", description="Classified ticket request family")
@@ -22,6 +23,9 @@ class AccessRequest(BaseModel):
     role: Optional[str] = Field(default=None, description="Requested Salesforce role name")
     permission_sets_add: List[str] = Field(default_factory=list, description="List of permission set names/labels to assign")
     permission_sets_remove: List[str] = Field(default_factory=list, description="List of permission set names/labels to remove")
+    object_name: Optional[str] = Field(default=None, description="Salesforce object for a field-level access request, e.g. Account")
+    field_name: Optional[str] = Field(default=None, description="Field for a field-level access request, e.g. Rating")
+    field_access_level: Optional[str] = Field(default=None, description="Requested field access: Read or Edit")
     copy_access_from: Optional[str] = Field(default=None, description="Reference user email/username to copy access from")
     environment: Optional[str] = Field(default="sandbox", description="Target environment e.g. sandbox or production")
     approver_email: Optional[str] = Field(default=None, description="Email of authorized approver")

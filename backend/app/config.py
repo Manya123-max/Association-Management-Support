@@ -103,11 +103,19 @@ class Settings(BaseSettings):
             "cms_redis_password"
         ]
 
-        if str(self.environment).lower() == "production":
-            if not self.jwt_secret or self.jwt_secret in known_insecure_defaults:
-                raise ValueError("SECURITY BLOCKER: JWT_SECRET must be set to a custom secure secret in production.")
+        known_insecure_defaults += [
+            "cms_webhook_secret_secure_2026", "cms_postgres_password_secure_2026",
+            "cms_redis_password_secure_2026", "your_jwt_secret_key_change_in_production",
+            "your_jwt_signing_secret_min_32_chars",
+        ]
+        # Every environment except local development is treated as production-like.
+        if str(self.environment).lower() != "development":
+            if not self.jwt_secret or len(self.jwt_secret) < 32 or self.jwt_secret in known_insecure_defaults:
+                raise ValueError("SECURITY BLOCKER: JWT_SECRET must be a custom secret of at least 32 characters outside development.")
             if not self.jira_webhook_secret or self.jira_webhook_secret in known_insecure_defaults:
-                raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET must be configured in production.")
+                raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET must be configured outside development.")
+            if self.allow_dev_auth_fallback or self.allow_unsigned_webhooks or self.allow_mocks:
+                raise ValueError("SECURITY BLOCKER: ALLOW_DEV_AUTH_FALLBACK / ALLOW_UNSIGNED_WEBHOOKS / ALLOW_MOCKS must be false outside development.")
 
     @property
     def allowed_origins_list(self) -> List[str]:

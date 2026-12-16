@@ -37,11 +37,18 @@ from app.api.v1.effort_analysis import (
 
 
 def run_coro(coro):
-    try:
-        coro.send(None)
-    except StopIteration as e:
-        return e.value
-    return asyncio.run(coro)
+    import asyncio
+
+    async def _run_isolated():
+        try:
+            return await coro
+        finally:
+            try:  # pooled asyncpg connections are bound to this loop; drop them before it closes
+                from app.db.session import async_engine
+                await async_engine.dispose()
+            except Exception:
+                pass
+    return asyncio.run(_run_isolated())
 
 
 class FakeUploadFile:

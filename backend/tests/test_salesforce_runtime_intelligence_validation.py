@@ -423,8 +423,8 @@ def test_mock_evidence_does_not_receive_live_org_confirmation():
 def test_ast_inspection_of_phase_3_components():
     """Verifies that all Phase 3 classes contain zero mutation endpoints or code executions."""
     target_files = [
-        "backend/app/services/code_engineering/salesforce_debug_log_service.py",
-        "backend/app/services/code_engineering/salesforce_runtime_log_parser.py",
+        str(__import__("pathlib").Path(__file__).resolve().parents[1] / "app/services/code_engineering/salesforce_debug_log_service.py"),
+        str(__import__("pathlib").Path(__file__).resolve().parents[1] / "app/services/code_engineering/salesforce_runtime_log_parser.py"),
     ]
     forbidden_terms = [
         "executeAnonymous",

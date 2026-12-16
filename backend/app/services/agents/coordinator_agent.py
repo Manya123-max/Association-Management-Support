@@ -57,6 +57,15 @@ class CoordinatorAgent:
             await jira_service.transition_issue(issue_key, "Needs Info")
             return {"success": False, "status": "needs_info", "missing_fields": req.missing_fields, "error": f"Missing required fields: {', '.join(req.missing_fields)}"}
 
+        if req.family == "field_access":
+            msg = (
+                f"This is a field-level access request ({req.field_access_level} on {req.object_name}.{req.field_name}). "
+                "It is changed on the user's Profile (Setup -> Profiles -> Object Settings -> Field Permissions), "
+                "which the agent does not automate. Open the Solution Guide for the exact steps."
+            )
+            agent_run_store.fail_run(run_id, msg)
+            return {"success": False, "status": "manual_required", "family": req.family, "issue_key": issue_key, "message": msg}
+
         agent_run_store.update_step(run_id, 1, "completed", f"Extracted {req.family} request")
 
         # 4. Resolve Live Org Records
@@ -294,29 +303,33 @@ class CoordinatorAgent:
         session_id = f"sess_{issue_key}"
         
         try:
-            # Check if Access Control / User Management ticket first
+            # Check if Access Control / User Management ticket first (unless it requires code/repo engineering)
             try:
-                req = access_extractor_service.extract(ticket)
-                if req and req.family and req.family != "other":
-                    logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
-                    if req.missing_fields:
-                        missing_str = ", ".join(req.missing_fields)
-                        err_msg = f"⚠️ **[NexusOps] Access Ticket Incomplete**\n\nMissing required fields: `{missing_str}`. Please update ticket with details."
-                        await jira_service.add_comment(issue_key, err_msg)
-                        try:
-                            await jira_service.transition_issue(issue_key, "Needs Info")
-                        except Exception:
-                            pass
-                        return {
-                            "status": "needs_info",
-                            "issue_key": issue_key,
-                            "family": req.family,
-                            "missing_fields": req.missing_fields,
-                            "message": f"Access ticket incomplete: missing {missing_str}"
-                        }
-                    return await self.coordinate_access_ticket(issue_key)
+                from app.services.agents.code_engineering_agent import code_engineering_agent
+                if code_engineering_agent.is_code_engineering_task(ticket):
+                    logger.info(f"[Coordinator] Ticket {issue_key} identified as code/repo-dependent task; bypassing Access Control short-circuit.")
+                else:
+                    req = access_extractor_service.extract(ticket)
+                    if req and req.family and req.family != "other":
+                        logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
+                        if req.missing_fields:
+                            missing_str = ", ".join(req.missing_fields)
+                            err_msg = f"⚠️ **[NexusOps] Access Ticket Incomplete**\n\nMissing required fields: `{missing_str}`. Please update ticket with details."
+                            await jira_service.add_comment(issue_key, err_msg)
+                            try:
+                                await jira_service.transition_issue(issue_key, "Needs Info")
+                            except Exception:
+                                pass
+                            return {
+                                "status": "needs_info",
+                                "issue_key": issue_key,
+                                "family": req.family,
+                                "missing_fields": req.missing_fields,
+                                "message": f"Access ticket incomplete: missing {missing_str}"
+                            }
+                        return await self.coordinate_access_ticket(issue_key)
             except Exception as e:
-                logger.warning(f"[Coordinator] Access extraction check failed for {issue_key}: {e}")
+                logger.error(f"[Coordinator] Access extraction check failed for {issue_key}; falling back to generic classification: {e}", exc_info=True)
 
             # 2. Resolve Project Context & Security Policies
             project_id = project_context_service.resolve_project_id(issue_key)

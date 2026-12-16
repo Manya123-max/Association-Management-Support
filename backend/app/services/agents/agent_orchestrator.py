@@ -227,12 +227,19 @@ class AgentOrchestrator:
                 }
             else:
                 await jira_service.transition_issue(issue_key, "Needs Human")
+                mismatches = verification.get("mismatches") or []
+                error_msg = (
+                    f"Access verification mismatch: {'; '.join(str(m) for m in mismatches)}"
+                    if mismatches
+                    else "Access verification readback mismatch."
+                )
                 return {
                     "success": False,
                     "status": "readback_mismatch",
                     "issue_key": issue_key,
                     "verified": False,
-                    "mismatches": verification.get("mismatches"),
+                    "error": error_msg,
+                    "mismatches": mismatches,
                     "approver": approver
                 }
 
