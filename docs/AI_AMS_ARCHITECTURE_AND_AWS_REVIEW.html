@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ResolveNow AI (AI AMS) — Architecture &amp; Infrastructure Review</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --warn-text: #92400e;
+      --code-bg: #f1f5f9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 32px 16px;
+    }
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+    }
+    header {
+      background: linear-gradient(135deg, #312e81 0%, #4f46e5 100%);
+      color: #ffffff;
+      padding: 32px 36px;
+      border-radius: 14px;
+      margin-bottom: 24px;
+      box-shadow: 0 10px 25px rgba(49, 46, 129, 0.15);
+    }
+    header h1 {
+      margin: 0 0 8px 0;
+      font-size: 1.75rem;
+      font-weight: 700;
+    }
+    header p {
+      margin: 0;
+      opacity: 0.9;
+      font-size: 0.95rem;
+    }
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+    nav.toc {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 24px;
+      margin-bottom: 24px;
+    }
+    nav.toc h2 {
+      margin: 0 0 10px 0;
+      font-size: 0.95rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    nav.toc ul {
+      margin: 0;
+      padding-left: 18px;
+      columns: 2;
+      gap: 24px;
+    }
+    nav.toc li {
+      margin-bottom: 4px;
+      font-size: 0.9rem;
+    }
+    nav.toc a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    nav.toc a:hover { text-decoration: underline; }
+    section.card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 28px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    section.card h2 {
+      margin: 0 0 14px 0;
+      font-size: 1.2rem;
+      color: #1e1b4b;
+      border-bottom: 2px solid var(--accent-soft);
+      padding-bottom: 8px;
+    }
+    section.card h3 {
+      margin: 16px 0 8px 0;
+      font-size: 1rem;
+      color: #1e293b;
+    }
+    p { margin: 0 0 12px 0; }
+    ul, ol { margin: 0 0 12px 0; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #0f172a;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0;
+      font-size: 0.9rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: #f8fafc;
+      font-weight: 600;
+      color: #334155;
+    }
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .flow-step {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .flow-step strong {
+      display: block;
+      font-size: 0.88rem;
+      color: #1e1b4b;
+      margin-bottom: 4px;
+    }
+    .flow-step span {
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+    .callout-warn {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      border-radius: 8px;
+      padding: 12px 16px;
+      font-size: 0.9rem;
+      margin-top: 10px;
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin-top: 28px;
+    }
+    @media (max-width: 640px) {
+      nav.toc ul { columns: 1; }
+      header { padding: 24px 20px; }
+      section.card { padding: 18px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>ResolveNow AI (AI AMS) — Architecture &amp; Technical Overview</h1>
+      <p>Implementation reference prepared for Agent Evaluation and AWS Deployment planning</p>
+      <div class="meta-bar">
+        <span class="badge">Branch: Agentic_Ops_Test</span>
+        <span class="badge">Multi-Agent + MCP</span>
+        <span class="badge">FastAPI + React/Vite</span>
+        <span class="badge">PostgreSQL + Redis + Qdrant</span>
+      </div>
+    </header>
+
+    <nav class="toc">
+      <h2>Contents</h2>
+      <ul>
+        <li><a href="#overview">1. Project Overview</a></li>
+        <li><a href="#capabilities">2. Agent Capabilities</a></li>
+        <li><a href="#architecture">3. Agent Architecture</a></li>
+        <li><a href="#workflow">4. End-to-End Execution Workflow</a></li>
+        <li><a href="#llm">5. LLM &amp; Resilience</a></li>
+        <li><a href="#framework">6. Agent Framework &amp; Protocols</a></li>
+        <li><a href="#stack">7. Backend &amp; Frontend Stack</a></li>
+        <li><a href="#database">8. Database &amp; Storage Approach</a></li>
+        <li><a href="#rag">9. RAG &amp; Knowledge Base</a></li>
+        <li><a href="#memory">10. Memory &amp; Context Management</a></li>
+        <li><a href="#docker">11. Current Docker Services &amp; Image Sizes</a></li>
+        <li><a href="#integrations">12. External Integrations</a></li>
+      </ul>
+    </nav>
+
+    <section id="overview" class="card">
+      <h2>1. Project Overview</h2>
+      <p>
+        <strong>ResolveNow AI</strong> (Association Management Support / AI Managed Services Console) is an enterprise
+        incident triage, root-cause diagnostics, and approval-gated remediation platform for Salesforce and engineering
+        support operations.
+      </p>
+      <p><strong>Business Problem Solved:</strong></p>
+      <ul>
+        <li>Reduces L1/L2 support resolution time by automating Jira ticket classification, context gathering, and step-by-step Solution Guide generation.</li>
+        <li>Eliminates unsafe autonomous production changes through deterministic policy guardrails and hierarchy-based human approval routing.</li>
+        <li>Bridges functional support tickets and code-level issues (Salesforce Apex/LWC/Metadata in GitHub) without requiring manual repository hunting.</li>
+        <li>Provides effort benchmarking (human vs. AI execution duration) to quantify operational ROI.</li>
+      </ul>
+    </section>
+
+    <section id="capabilities" class="card">
+      <h2>2. Agent Capabilities</h2>
+      <ul>
+        <li><strong>Ticket Triage &amp; Classification:</strong> Categorizes incoming Jira tickets by domain, operational priority, risk tier, and whether code-repository inspection is required (<code>CodeEngineeringTicket</code> detection).</li>
+        <li><strong>Solution Guide Generation &amp; Verification:</strong> Produces grounded, step-by-step remediation guides verified by <code>GuideVerifier</code> and persisted in <code>GuideCache</code>.</li>
+        <li><strong>Salesforce Administration &amp; Operations:</strong> User provisioning/deactivation, permission set &amp; license assignment, password resets, SOQL queries, schema/custom field operations, and bulk/relational data operations.</li>
+        <li><strong>Read-Only Code &amp; Metadata Inspection:</strong> Inspects connected GitHub repositories (Apex classes, LWC components, permissions/metadata) to pinpoint root causes for code-related tickets.</li>
+        <li><strong>Approval Routing &amp; Governance:</strong> Evaluates actions against <code>PolicyEngine</code>, routes restricted actions to designated approvers/admins, sends email/in-app notifications, and executes only after single-use approval verification.</li>
+        <li><strong>Effort Benchmark 2.0:</strong> Parses uploaded ticket sheets and predicts expected human vs. AI agent resolution effort.</li>
+        <li><strong>Workspace &amp; Connector Management:</strong> Role-based console access (<code>viewer</code>, <code>operator</code>, <code>approver</code>, <code>admin</code>), Profile Settings, and encrypted OAuth2/API-token platform connectors.</li>
+      </ul>
+    </section>
+
+    <section id="architecture" class="card">
+      <h2>3. Agent Architecture</h2>
+      <p>
+        The system uses a <strong>hierarchical multi-agent architecture</strong> rather than a single monolithic agent.
+        A central orchestrator/coordinator classifies the ticket, enforces security policies, and delegates work to
+        domain-specialized agents and MCP tool services.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Layer / Component</th>
+            <th>Role in Architecture</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>AgentOrchestrator</code> &amp; <code>CoordinatorAgent</code></td>
+            <td>Top-level planning, ambiguity detection, policy gating, approval staging, and post-execution verification.</td>
+          </tr>
+          <tr>
+            <td><code>TicketClassifier</code></td>
+            <td>Maps ticket summary/description to operational categories, runbooks, and specialist agents.</td>
+          </tr>
+          <tr>
+            <td><code>IdentityAccessAgent</code></td>
+            <td>Handles user lifecycle, permission sets, permission set licenses, and password resets.</td>
+          </tr>
+          <tr>
+            <td><code>SchemaAdminAgent</code> &amp; <code>DataOpsAgent</code> / <code>DataLoaderAgent</code></td>
+            <td>Executes Salesforce metadata/schema changes, SOQL diagnostics, and relational/bulk data loads.</td>
+          </tr>
+          <tr>
+            <td><code>CodeEngineeringAgent</code></td>
+            <td>Inspects GitHub repository files (Python/JS/LWC/Apex) and generates root-cause diagnostics.</td>
+          </tr>
+          <tr>
+            <td><code>SFDCyncAgent</code>, <code>ReportingAgent</code>, <code>InfraCertAgent</code>, <code>AppFeatureAgent</code>, <code>LogSanitizerAgent</code></td>
+            <td>Specialized domain handlers for Salesforce/Jira synchronization, reporting, infrastructure/cert checks, and log sanitization.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="workflow" class="card">
+      <h2>4. End-to-End Execution Workflow</h2>
+      <div class="flow-steps">
+        <div class="flow-step">
+          <strong>1. Ticket Ingestion</strong>
+          <span>Tickets arrive via Jira webhooks, scheduled/live Jira sync, or the Raise Incident UI.</span>
+        </div>
+        <div class="flow-step">
+          <strong>2. Classification &amp; Context</strong>
+          <span><code>TicketClassifier</code> identifies intent and risk; <code>GoldenKBService</code> and <code>PlaybookService</code> retrieve matching playbooks/prior tickets. For code tickets, GitHub files are inspected read-only.</span>
+        </div>
+        <div class="flow-step">
+          <strong>3. Solution Guide &amp; Verification</strong>
+          <span><code>PlainGuidanceService</code> generates a plain-language Solution Guide, validated by <code>GuideVerifier</code> and cached in <code>GuideCache</code>.</span>
+        </div>
+        <div class="flow-step">
+          <strong>4. Policy &amp; Approval Gate</strong>
+          <span><code>PolicyEngine</code> evaluates tool calls and restricted objects. High-risk/restricted actions create an <code>ApprovalRequest</code> and dispatch email + in-app notifications to the approver.</span>
+        </div>
+        <div class="flow-step">
+          <strong>5. Execution &amp; Readback</strong>
+          <span>Once approved (or for Tier 1 allowed actions), specialist agents execute via Salesforce/Jira/Ops MCP tools and run post-load readback verification.</span>
+        </div>
+        <div class="flow-step">
+          <strong>6. Sync &amp; Telemetry</strong>
+          <span>Results are commented/transitioned back to Jira, pushed to the UI via SSE (<code>/api/v1/events/stream</code>), and logged for audit &amp; effort benchmarking.</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="llm" class="card">
+      <h2>5. LLM &amp; Resilience</h2>
+      <ul>
+        <li><strong>Provider:</strong> Anthropic (official <code>anthropic==0.34.0</code> Python SDK).</li>
+        <li><strong>Model Configuration:</strong> Driven via environment variables in <code>backend/app/config.py</code>:
+          <code>ANTHROPIC_MODEL</code>, <code>MODEL_AGENT</code>, <code>MODEL_FAST</code>, and optional <code>LLM_FALLBACK_MODEL</code>.
+          (Code defaults reference <code>claude-sonnet-5-5</code> / <code>claude-haiku-5-5</code> and can be overridden per environment via <code>.env</code>.)</li>
+        <li><strong>Resilience Layer (<code>llm_resilience.py</code>):</strong> Implements configurable retries (<code>LLM_MAX_RETRIES</code>), exponential backoff, request timeouts (<code>LLM_REQUEST_TIMEOUT_SECONDS</code>), circuit breaker cooldowns, and automatic fallback to <code>MODEL_FAST</code>.</li>
+      </ul>
+    </section>
+
+    <section id="framework" class="card">
+      <h2>6. Agent Framework &amp; Protocols</h2>
+      <ul>
+        <li><strong>Orchestration Framework:</strong> Custom Python async multi-agent orchestration built directly on FastAPI, Pydantic v2, and the Anthropic SDK (no LangChain/LangGraph dependency).</li>
+        <li><strong>Tool Protocol:</strong> Model Context Protocol (<code>mcp==1.1.2</code>) with dedicated internal MCP services (<code>salesforce_mcp_service.py</code>, <code>jira_mcp_service.py</code>, <code>ops_mcp_service.py</code>, <code>federated_mcp_service.py</code>).</li>
+        <li><strong>Safety &amp; Governance:</strong> Deterministic <code>PolicyEngine</code> (<code>policy.py</code>) enforcing role/object DML boundaries, Tier 1–3 approval gates, and prompt-injection keyword blocking.</li>
+      </ul>
+    </section>
+
+    <section id="stack" class="card">
+      <h2>7. Backend &amp; Frontend Stack</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Tier</th>
+            <th>Technologies &amp; Key Versions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Backend</strong></td>
+            <td>
+              Python <code>3.11-slim</code>, FastAPI <code>0.115.0</code>, Uvicorn <code>0.30.6</code>,
+              Pydantic <code>2.8.2</code> / <code>pydantic-settings 2.4.0</code>, SQLAlchemy <code>2.0.35</code>,
+              Alembic <code>1.13.2</code>, <code>httpx 0.27.2</code>, <code>pandas 2.2.2</code>,
+              <code>pyjwt 2.9.0</code>, <code>bcrypt 4.2.1</code>, <code>cryptography &gt;= 42.0.0</code>.
+            </td>
+          </tr>
+          <tr>
+            <td><strong>Frontend</strong></td>
+            <td>
+              React <code>18.3.1</code>, Vite <code>5.4.x</code>, React Router DOM <code>6.26.1</code>,
+              Tailwind CSS <code>3.4.10</code>, Lucide React <code>1.67.0</code>, served in production via Nginx (<code>nginx:alpine</code>).
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="database" class="card">
+      <h2>8. Database &amp; Storage Approach</h2>
+      <ul>
+        <li><strong>PostgreSQL 16.4 (<code>postgres:16.4-alpine</code>):</strong> Primary relational database (via <code>asyncpg</code> + <code>psycopg2-binary</code>, managed with Alembic migrations). Stores tenants, tickets/analyses, <code>guide_cache</code>, <code>approval_requests</code>, <code>users</code> &amp; identities, <code>email_outbox</code>, <code>user_profile_settings</code>, encrypted <code>platform_connections</code>, <code>code_execution_tasks</code>, and effort benchmark tables.</li>
+        <li><strong>Redis 7.2 (<code>redis:7.2-alpine</code>):</strong> Password-protected cache and background job queue backend (<code>job_queue_service.py</code>).</li>
+        <li><strong>Qdrant v1.11.1 (<code>qdrant/qdrant:v1.11.1</code>):</strong> Vector database service configured for semantic retrieval (<code>qdrant-client==1.11.1</code>).</li>
+        <li><strong>Local / Persistent Volume Storage (<code>/app/data</code>):</strong> Stores JSON/YAML artifacts, ML model/dataset files for Effort Benchmark, and fallback operational stores (<code>notifications.json</code>, <code>approval_store.json</code>).</li>
+      </ul>
+    </section>
+
+    <section id="rag" class="card">
+      <h2>9. RAG &amp; Knowledge Base</h2>
+      <ul>
+        <li><strong>Golden Knowledge Base (<code>golden_kb_service.py</code>):</strong> Indexes ~4,340 canonical twin tickets and 7 specialist cluster playbooks from <code>ingested_kb_fallback.json</code> (~15 MB), lazy-loaded in RAM for fast hybrid search and strictly scoped by <code>project_id</code> namespace.</li>
+        <li><strong>Operational Playbooks (<code>playbook_service.py</code>):</strong> 15 versioned YAML playbooks under <code>backend/app/kb/playbooks/</code> (user provisioning, permission sets, licenses, schema, data ops, legal), validated via Pydantic schemas.</li>
+        <li><strong>Domain Knowledge &amp; Federated Retrieval:</strong> Markdown access-model references (<code>backend/app/kb/guide_knowledge/salesforce_access_model.md</code>), <code>FederatedMCPService</code> for external docs, and <code>qdrant-client</code> integration with Qdrant.</li>
+      </ul>
+    </section>
+
+    <section id="memory" class="card">
+      <h2>10. Memory &amp; Context Management</h2>
+      <ul>
+        <li><strong>Ticket-Centric Context (No Multi-Turn Chat Memory):</strong> The system is workflow/ticket-driven rather than a freeform conversational chatbot, so it does not maintain multi-turn chat conversation history.</li>
+        <li><strong>Request-Scoped Execution Context:</strong> Uses Python <code>contextvars.ContextVar</code> (<code>_execution_context</code> in <code>policy.py</code>) to propagate actor, environment (<code>sandbox</code>/<code>production</code>), and approver identity per execution.</li>
+        <li><strong>Persisted Operational State:</strong> Solution Guides are cached in PostgreSQL (<code>guide_cache</code>) keyed by ticket content hash; approval state, agent runs, and email outbox records are persisted in PostgreSQL/JSON stores across restarts.</li>
+      </ul>
+    </section>
+
+    <section id="docker" class="card">
+      <h2>11. Current Docker Services &amp; Image Sizes</h2>
+      <p>The application is defined in <code>docker-compose.yml</code> as <strong>5 containerized services</strong>:</p>
+      <table>
+        <thead>
+          <tr>
+            <th>Service / Container</th>
+            <th>Base / Image</th>
+            <th>Role</th>
+            <th>Current Local Image Size</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>cms-backend</code> (<code>cms_backend</code>)</td>
+            <td>Built from <code>./backend/Dockerfile</code> (<code>python:3.11-slim</code>)</td>
+            <td>FastAPI API, agents, workers</td>
+            <td><em>Unavailable (see note below)</em></td>
+          </tr>
+          <tr>
+            <td><code>cms-frontend</code> (<code>cms_frontend</code>)</td>
+            <td>Built from <code>./frontend/Dockerfile</code> (<code>node:20-alpine</code> &rarr; <code>nginx:alpine</code>)</td>
+            <td>React SPA + Nginx reverse proxy</td>
+            <td><em>Unavailable (see note below)</em></td>
+          </tr>
+          <tr>
+            <td><code>cms-db</code> (<code>cms_postgres</code>)</td>
+            <td><code>postgres:16.4-alpine</code></td>
+            <td>Primary relational database</td>
+            <td><em>Unavailable (see note below)</em></td>
+          </tr>
+          <tr>
+            <td><code>redis</code> (<code>cms_redis</code>)</td>
+            <td><code>redis:7.2-alpine</code></td>
+            <td>Queue &amp; cache</td>
+            <td><em>Unavailable (see note below)</em></td>
+          </tr>
+          <tr>
+            <td><code>qdrant</code> (<code>cms_qdrant</code>)</td>
+            <td><code>qdrant/qdrant:v1.11.1</code></td>
+            <td>Vector database</td>
+            <td><em>Unavailable (see note below)</em></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout-warn">
+        <strong>Unavailable Detail Notice:</strong> Exact local Docker image sizes (from <code>docker images</code>) could not be captured at the time of generating this document because the Docker Desktop daemon was not running on this machine. Once Docker Desktop is started, running <code>docker images</code> will provide the exact built sizes for all 5 images.
+      </div>
+    </section>
+
+    <section id="integrations" class="card">
+      <h2>12. External Integrations</h2>
+      <ul>
+        <li><strong>Atlassian Jira:</strong> REST API, webhooks, OAuth2 platform connector, and MCP tools for issue retrieval, search, comments, attachments, and status transitions.</li>
+        <li><strong>Salesforce:</strong> <code>simple-salesforce</code>, REST/SOQL/Metadata APIs, OAuth2 connector (sandbox &amp; production), and MCP tools for user, permission set, license, schema, and record operations.</li>
+        <li><strong>GitHub:</strong> GitHub App / REST API, webhooks, OAuth/connector support, and read-only repository inspection (LWC, Apex, metadata) plus branch/PR tooling.</li>
+        <li><strong>Anthropic Claude API:</strong> LLM reasoning, classification, and Solution Guide generation.</li>
+        <li><strong>Email / SMTP:</strong> Outgoing approval request and decision notification emails via <code>email_service.py</code> and <code>email_outbox</code>.</li>
+        <li><strong>Confluence &amp; SharePoint (Configured / Federated):</strong> Referenced in <code>config.py</code> and <code>federated_mcp_service.py</code> for federated enterprise knowledge lookups.</li>
+      </ul>
+    </section>
+
+    <footer>
+      Generated from verified repository configuration and source files in <code>e:\Association-Management-Support</code>.
+    </footer>
+  </div>
+</body>
+</html>
