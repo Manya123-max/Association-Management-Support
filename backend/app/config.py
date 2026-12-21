@@ -98,6 +98,11 @@ class Settings(BaseSettings):
     github_app_private_key_path: str = Field(default="", env="GITHUB_APP_PRIVATE_KEY_PATH")
     github_webhook_secret: str = Field(default="", env="GITHUB_WEBHOOK_SECRET")
     ams_public_url: str = Field(default="http://localhost:3001", env="AMS_PUBLIC_URL")
+    connector_encryption_key: str = Field(default="", env="CONNECTOR_ENCRYPTION_KEY")
+    sf_redirect_uri: str = Field(default="", env="SF_REDIRECT_URI")
+    atlassian_client_id: str = Field(default="", env="ATLASSIAN_CLIENT_ID")
+    atlassian_client_secret: str = Field(default="", env="ATLASSIAN_CLIENT_SECRET")
+    jira_redirect_uri: str = Field(default="", env="JIRA_REDIRECT_URI")
     gitlab_token: str = Field(default="", env="GITLAB_TOKEN")
     git_repo_path: str = Field(default="", env="GIT_REPO_PATH")
 

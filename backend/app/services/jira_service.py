@@ -16,6 +16,104 @@ class JiraService:
         self._issue_cache: Dict[str, Dict[str, Any]] = {}
         self._cache_ttl_search = 30.0  # 30s TTL for searches
         self._cache_ttl_issue = 45.0   # 45s TTL for issue detail
+        self._override_base_url: Optional[str] = None
+        self._override_email: Optional[str] = None
+        self._override_token: Optional[str] = None
+        self._override_refresh_token: Optional[str] = None
+        self._override_auth_type: str = "basic"
+        self._override_tenant_id: str = "tenant_default"
+
+    def set_runtime_credentials(
+        self,
+        base_url: str,
+        token: str,
+        email: Optional[str] = None,
+        auth_type: str = "basic",
+        refresh_token: Optional[str] = None,
+        tenant_id: str = "tenant_default",
+    ) -> None:
+        """Configure dynamic Jira Cloud credentials (API token or OAuth2 bearer) from PlatformConnection."""
+        self._override_base_url = base_url.rstrip("/") if base_url else None
+        self._override_token = token
+        self._override_email = email
+        self._override_auth_type = auth_type or "basic"
+        if refresh_token:
+            self._override_refresh_token = refresh_token
+        self._override_tenant_id = tenant_id or "tenant_default"
+        self.invalidate_cache()
+
+    def clear_runtime_credentials(self) -> None:
+        """Clear runtime Jira credential overrides and fall back to .env settings."""
+        self._override_base_url = None
+        self._override_token = None
+        self._override_email = None
+        self._override_refresh_token = None
+        self._override_auth_type = "basic"
+        self.invalidate_cache()
+
+    async def refresh_oauth_token(self) -> bool:
+        """
+        Renews an expired Atlassian 3LO OAuth access token using refresh_token
+        and updates the encrypted credential row in platform_connections.
+        """
+        if (
+            self._override_auth_type != "bearer"
+            or not self._override_refresh_token
+            or not getattr(settings, "atlassian_client_id", "")
+            or not getattr(settings, "atlassian_client_secret", "")
+        ):
+            return False
+
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                res = await client.post(
+                    "https://auth.atlassian.com/oauth/token",
+                    json={
+                        "grant_type": "refresh_token",
+                        "client_id": settings.atlassian_client_id.strip(),
+                        "client_secret": settings.atlassian_client_secret.strip(),
+                        "refresh_token": self._override_refresh_token,
+                    },
+                )
+            if res.status_code != 200:
+                logger.warning(f"Jira OAuth refresh failed (HTTP {res.status_code}): {res.text}")
+                return False
+
+            body = res.json()
+            new_access = body.get("access_token")
+            new_refresh = body.get("refresh_token") or self._override_refresh_token
+            if not new_access:
+                return False
+
+            self._override_token = new_access
+            self._override_refresh_token = new_refresh
+
+            try:
+                from sqlalchemy import select
+                from app.db.session import AsyncSessionLocal
+                from app.models.db_models import PlatformConnection, utc_now
+                from app.core.crypto import encrypt_secret
+
+                async with AsyncSessionLocal() as session:
+                    stmt = select(PlatformConnection).where(
+                        PlatformConnection.tenant_id == self._override_tenant_id,
+                        PlatformConnection.provider == "jira",
+                    )
+                    row = (await session.execute(stmt)).scalar_one_or_none()
+                    if row:
+                        row.encrypted_access_token = encrypt_secret(new_access)
+                        row.encrypted_refresh_token = encrypt_secret(new_refresh)
+                        row.last_verified_at = utc_now()
+                        row.updated_at = utc_now()
+                        await session.commit()
+            except Exception as db_err:
+                logger.warning(f"Jira token refreshed in memory, DB update skipped: {db_err}")
+
+            logger.info("Successfully refreshed Jira Atlassian OAuth access token.")
+            return True
+        except Exception as e:
+            logger.error(f"Jira OAuth refresh exception: {e}")
+            return False
 
     def invalidate_cache(self, issue_key: Optional[str] = None):
         """Flushes cached searches and specific/all issue details."""
@@ -28,15 +126,15 @@ class JiraService:
 
     @property
     def base_url(self) -> str:
-        return settings.jira_base_url.rstrip("/")
+        return (self._override_base_url or settings.jira_base_url).rstrip("/")
 
     @property
     def user_email(self) -> str:
-        return settings.jira_user_email
+        return self._override_email or settings.jira_user_email
 
     @property
     def api_token(self) -> str:
-        return settings.jira_api_token
+        return self._override_token or settings.jira_api_token
 
     @property
     def project_key(self) -> str:
@@ -49,7 +147,13 @@ class JiraService:
         return settings.jira_project_keys_list
         
     def _get_headers(self) -> Dict[str, str]:
-        """Construct basic auth header using email and API token."""
+        """Construct auth header using either OAuth2 Bearer or Basic email + API token."""
+        if self._override_token and self._override_auth_type == "bearer":
+            return {
+                "Authorization": f"Bearer {self._override_token}",
+                "Accept": "application/json",
+                "Content-Type": "application/json"
+            }
         if not self.api_token:
             auth_str = "demo_mode:demo_token"
         else:
@@ -132,6 +236,9 @@ class JiraService:
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 response = await client.get(url, headers=self._get_headers())
+                if response.status_code == 401 and self._override_auth_type == "bearer":
+                    if await self.refresh_oauth_token():
+                        response = await client.get(url, headers=self._get_headers())
                 if response.status_code == 200:
                     data = response.json()
                     return {

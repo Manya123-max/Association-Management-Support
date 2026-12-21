@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, approvals, auth
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, approvals, auth, profile, connectors
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 from app.services.email_service import email_service
@@ -96,6 +96,7 @@ async def lifespan(app: FastAPI):
             from app.services.tenant_repository_service import tenant_repository_service
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
+            await connectors.restore_active_runtime_connectors("tenant_default")
     except Exception as e:
         # Without a schema nothing can be stored, so make this impossible to miss in the logs.
         logger.error(
@@ -105,6 +106,13 @@ async def lifespan(app: FastAPI):
         )
 
     if "pytest" not in sys.modules:
+        try:
+            async with async_engine.begin() as conn:
+                await conn.run_sync(app.models.db_models.UserProfileSetting.__table__.create, checkfirst=True)
+                await conn.run_sync(app.models.db_models.PlatformConnection.__table__.create, checkfirst=True)
+        except Exception as tbl_err:
+            logger.debug(f"[Database] Profile/Connector table check notice: {tbl_err}")
+
         # The queue only carries out work someone explicitly asked for, such as a plan that has
         # just been approved, so it must run even when mock mode is on. The scheduler is
         # different: it starts work by itself, so it stays off in mock mode.
@@ -239,6 +247,8 @@ app.include_router(code_implementation.router, prefix="/api/v1")
 app.include_router(effort_analysis.router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(approvals.router, prefix="/api/v1")
+app.include_router(profile.router, prefix="/api/v1")
+app.include_router(connectors.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():

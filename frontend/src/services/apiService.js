@@ -1085,6 +1085,49 @@ export const apiService = {
 
   async evaluatePredictionModels() {
     return await api('/effort-analysis/predictions/evaluate', { method: 'POST' });
+  },
+
+  // Profile Settings & Platform Connectors
+  async getMyProfile() {
+    return await api('/profile/me');
+  },
+
+  async updateMyProfile(payload) {
+    return await api('/profile/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getPlatformConnectors() {
+    return await api('/connectors');
+  },
+
+  async getSalesforceAuthorizeUrl(env = 'sandbox') {
+    return await api(`/connectors/salesforce/authorize?env=${encodeURIComponent(env)}`);
+  },
+
+  async getJiraAuthorizeUrl() {
+    return await api('/connectors/jira/authorize');
+  },
+
+  async connectJiraWithToken(payload) {
+    return await api('/connectors/jira/token', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async testPlatformConnector(provider) {
+    return await api(`/connectors/${encodeURIComponent(provider)}/test`, {
+      method: 'POST'
+    });
+  },
+
+  async disconnectPlatformConnector(provider) {
+    return await api(`/connectors/${encodeURIComponent(provider)}`, {
+      method: 'DELETE'
+    });
   }
 };
 

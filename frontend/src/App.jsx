@@ -13,6 +13,7 @@ import { NotificationCenterPage } from './pages/NotificationCenterPage';
 import { RaiseIncidentPage } from './pages/RaiseIncidentPage';
 import { ResolutionHistoryPage } from './pages/ResolutionHistoryPage';
 import { SpecialistProfilePage } from './pages/SpecialistProfilePage';
+import { ProfileSettingsPage } from './pages/ProfileSettingsPage';
 import { GitHubIntegrationPage } from './pages/GitHubIntegrationPage';
 import { EffortBenchmarkPage } from './pages/EffortBenchmarkPage';
 import { ApprovalsPage } from './pages/ApprovalsPage';
@@ -79,8 +80,9 @@ export function App() {
                 <Route path="/notifications" element={<NotificationCenterPage />} />
                 <Route path="/raise-incident" element={<RaiseIncidentPage />} />
                 <Route path="/history" element={<ResolutionHistoryPage />} />
-                <Route path="/profile" element={<SpecialistProfilePage />} />
-                <Route path="/governance" element={<SpecialistProfilePage />} />
+                <Route path="/profile" element={<ProfileSettingsPage />} />
+                <Route path="/settings/profile" element={<ProfileSettingsPage />} />
+                <Route path="/specialist-profile" element={<SpecialistProfilePage />} />
                 <Route path="/integrations" element={<GitHubIntegrationPage />} />
                 <Route path="/effort-benchmark" element={<EffortBenchmarkPage />} />
                 <Route path="/approvals" element={<ApprovalsPage />} />

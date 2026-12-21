@@ -514,6 +514,58 @@ class GuideCache(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, index=True)
 
 
+class UserProfileSetting(Base):
+    """Stores user basic/general information, role display context, and workspace preferences."""
+    __tablename__ = "user_profile_settings"
+
+    id = Column(String(64), primary_key=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
+    username = Column(String(128), nullable=False)
+    email = Column(String(255), nullable=False, index=True)
+    full_name = Column(String(255), nullable=False)
+    job_title = Column(String(128), nullable=True)
+    department = Column(String(128), nullable=True)
+    timezone = Column(String(64), default="UTC", nullable=False)
+    avatar_url = Column(Text, nullable=True)
+    role = Column(String(32), default="operator", nullable=False)
+    salesforce_profile_name = Column(String(128), nullable=True)
+    preferences = Column(JSON, default=dict)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    tenant = relationship("Tenant", lazy="selectin")
+
+
+class PlatformConnection(Base):
+    """Stores encrypted OAuth2 / API token credentials and metadata for connected external platforms."""
+    __tablename__ = "platform_connections"
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
+    user_id = Column(String(64), nullable=False, index=True)
+    provider = Column(String(32), nullable=False, index=True)  # salesforce, jira, github
+    auth_method = Column(String(32), default="oauth2", nullable=False)  # oauth2, api_token
+    environment = Column(String(32), default="sandbox", nullable=False)  # sandbox, production, cloud
+    instance_url = Column(String(512), nullable=True)
+    external_org_id = Column(String(128), nullable=True)
+    external_org_name = Column(String(255), nullable=True)
+    external_account_email = Column(String(255), nullable=True)
+    encrypted_access_token = Column(Text, nullable=True)
+    encrypted_refresh_token = Column(Text, nullable=True)
+    token_expires_at = Column(DateTime(timezone=True), nullable=True)
+    scopes = Column(JSON, default=list)
+    status = Column(String(32), default="connected", nullable=False)  # connected, expired, error, disconnected
+    last_error = Column(Text, nullable=True)
+    last_verified_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    tenant = relationship("Tenant", lazy="selectin")
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "provider", name="uq_platform_conn_tenant_provider"),
+    )
+
+
 class ApprovalRequest(Base):
     """
     A request for human approval that was addressed to specific people.

@@ -14,6 +14,7 @@ import {
   LogOut,
   UserCog,
   Plug,
+  Settings,
   ChevronLeft,
   ChevronRight,
   Sparkles
@@ -29,6 +30,28 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   // Approval requests addressed to the signed-in user, so the badge is personal rather than global.
   const [approvalCount, setApprovalCount] = useState(0);
+  const [userProfile, setUserProfile] = useState(null);
+
+  useEffect(() => {
+    let isMounted = true;
+    const fetchProfile = async () => {
+      try {
+        const data = await apiService.getMyProfile();
+        if (isMounted && data) setUserProfile(data);
+      } catch (err) {}
+    };
+    fetchProfile();
+
+    const handleProfileUpdated = (e) => {
+      if (e?.detail) setUserProfile(e.detail);
+      else fetchProfile();
+    };
+    window.addEventListener('profileUpdated', handleProfileUpdated);
+    return () => {
+      isMounted = false;
+      window.removeEventListener('profileUpdated', handleProfileUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -75,7 +98,8 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
     { to: "/effort-benchmark", label: "Effort Benchmark", icon: BarChart3 },
     { to: "/users", label: "Console Accounts", icon: UserCog, adminOnly: true },
     { to: "/governance", label: "Governance", icon: ShieldCheck },
-    { to: "/integrations", label: "GitHub Integrations", icon: Plug }
+    { to: "/integrations", label: "GitHub Integrations", icon: Plug },
+    { to: "/profile", label: "Profile Settings", icon: Settings }
   ];
 
   return (
@@ -186,18 +210,28 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 pt-1 border-t border-slate-200/50">
-          <div className="w-7 h-7 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center text-[11px] font-bold ring-1 ring-purple-500/20 shrink-0">
-            {(user?.username || user?.email || '?').trim().charAt(0).toUpperCase()}
-          </div>
-          <div className="flex flex-col min-w-0 flex-1">
-            <span className="text-xs font-semibold text-slate-800 truncate">
-              {user?.username || user?.email || 'Not signed in'}
-            </span>
-            <span className="text-[10px] text-slate-400 truncate capitalize">
-              {user?.role ? user.role.replace('_', ' ') : 'No role'}
-            </span>
-          </div>
+        <div className="flex items-center gap-2 pt-1 border-t border-slate-200/50">
+          <NavLink
+            to="/profile"
+            className={({ isActive }) =>
+              `flex items-center gap-2.5 py-1 px-1.5 -mx-1.5 rounded-lg flex-1 min-w-0 transition-colors ${
+                isActive ? 'bg-purple-50 text-purple-800' : 'hover:bg-slate-100/80'
+              }`
+            }
+            title="Open Profile Settings & Platform Connectors"
+          >
+            <div className="w-7 h-7 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center text-[11px] font-bold ring-1 ring-purple-500/20 shrink-0">
+              {(userProfile?.full_name || user?.username || user?.email || '?').trim().charAt(0).toUpperCase()}
+            </div>
+            <div className="flex flex-col min-w-0 flex-1">
+              <span className="text-xs font-semibold text-slate-800 truncate">
+                {userProfile?.full_name || user?.username || user?.email || 'Not signed in'}
+              </span>
+              <span className="text-[10px] text-slate-400 truncate capitalize">
+                {userProfile?.job_title || (user?.role ? user.role.replace('_', ' ') : 'No role')}
+              </span>
+            </div>
+          </NavLink>
           {user && (
             <button
               type="button"
