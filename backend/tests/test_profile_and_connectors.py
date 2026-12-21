@@ -2,8 +2,29 @@ import pytest
 from unittest.mock import patch, AsyncMock
 from fastapi.testclient import TestClient
 
+from app.core.auth import get_current_user
 from app.core.crypto import encrypt_secret, decrypt_secret
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _clear_dependency_overrides():
+    yield
+    app.dependency_overrides.clear()
+
+
+def _override_user(role: str, user_id: str, email: str):
+    async def _fake_user():
+        return {
+            "id": user_id,
+            "username": f"{role}_user",
+            "email": email,
+            "role": role,
+            "tenant_id": "tenant_default",
+            "must_change_password": False,
+        }
+
+    app.dependency_overrides[get_current_user] = _fake_user
 
 
 def test_crypto_round_trip():
@@ -53,17 +74,9 @@ def test_profile_get_and_patch_blocks_role_escalation(monkeypatch):
     async def _fake_get_or_create(session, current_user, tenant_id):
         return fake_record
 
-    from app.core.auth import get_current_user
-
     monkeypatch.setattr(profile_router, "AsyncSessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(profile_router, "_get_or_create_profile", _fake_get_or_create)
-    app.dependency_overrides[get_current_user] = lambda: {
-        "id": "usr_operator_01",
-        "username": "operator_user",
-        "email": "operator@company.com",
-        "role": "operator",
-        "tenant_id": "tenant_default",
-    }
+    _override_user("operator", "usr_operator_01", "operator@company.com")
 
     try:
         client = TestClient(app)
@@ -98,19 +111,11 @@ def test_profile_get_and_patch_blocks_role_escalation(monkeypatch):
 def test_salesforce_authorize_url_and_invalid_callback_state(monkeypatch):
     from app.config import settings
 
-    from app.core.auth import get_current_user
-
     monkeypatch.setattr(settings, "environment", "development")
     monkeypatch.setattr(settings, "sf_client_id", "test_client_id_123")
     monkeypatch.setattr(settings, "sf_client_secret", "test_client_secret_456")
 
-    app.dependency_overrides[get_current_user] = lambda: {
-        "id": "usr_admin_01",
-        "username": "admin_user",
-        "email": "admin@company.com",
-        "role": "admin",
-        "tenant_id": "tenant_default",
-    }
+    _override_user("admin", "usr_admin_01", "admin@company.com")
 
     try:
         client = TestClient(app)
@@ -211,18 +216,10 @@ def test_valid_salesforce_oauth_callback_stores_encrypted_tokens(monkeypatch):
                 },
             )
 
-    from app.core.auth import get_current_user
-
     monkeypatch.setattr(conn_router, "AsyncSessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(conn_router.httpx, "AsyncClient", _FakeAsyncClient)
     monkeypatch.setattr(salesforce_service, "set_runtime_oauth", lambda *a, **kw: True)
-    app.dependency_overrides[get_current_user] = lambda: {
-        "id": "usr_admin_01",
-        "username": "admin_user",
-        "email": "admin@company.com",
-        "role": "admin",
-        "tenant_id": "tenant_default",
-    }
+    _override_user("admin", "usr_admin_01", "admin@company.com")
 
     try:
         client = TestClient(app)
@@ -323,18 +320,11 @@ def test_valid_jira_oauth_callback_and_refresh(monkeypatch):
                 return _FakeResp(200, {"displayName": "Jira Admin", "emailAddress": "jira.admin@acme.com", "accountId": "acc1"})
             return _FakeResp(401, {"message": "Unauthorized"})
 
-    from app.core.auth import get_current_user
     from app.services import jira_service as jira_svc_mod
     monkeypatch.setattr(conn_router, "AsyncSessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(conn_router.httpx, "AsyncClient", _FakeAsyncClient)
     monkeypatch.setattr(jira_svc_mod.httpx, "AsyncClient", _FakeAsyncClient)
-    app.dependency_overrides[get_current_user] = lambda: {
-        "id": "usr_admin_01",
-        "username": "admin_user",
-        "email": "admin@company.com",
-        "role": "admin",
-        "tenant_id": "tenant_default",
-    }
+    _override_user("admin", "usr_admin_01", "admin@company.com")
 
     try:
         client = TestClient(app)

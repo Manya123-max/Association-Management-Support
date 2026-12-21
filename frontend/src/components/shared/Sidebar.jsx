@@ -1,11 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
   Bot,
   Ticket,
-  Cpu,
-  Activity,
   BarChart3,
   Bell,
   History,
@@ -15,7 +13,6 @@ import {
   Plug,
   Settings,
   ChevronLeft,
-  ChevronRight,
   Sparkles
 } from 'lucide-react';
 import { useTickets } from '../../hooks/useTickets';
@@ -25,11 +22,10 @@ import { useAuth } from '../../context/AuthContext';
 export function Sidebar({ isOpen = true, onToggle, onClose }) {
   const { tickets } = useTickets();
   const { user, logout } = useAuth();
-  const location = useLocation();
   const [unreadNotifs, setUnreadNotifs] = useState(0);
-  const [userProfile, setUserProfile] = useState(null);
   // Approval requests addressed to the signed-in user, so the badge is personal rather than global.
   const [approvalCount, setApprovalCount] = useState(0);
+  const [userProfile, setUserProfile] = useState(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -37,7 +33,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
       try {
         const data = await apiService.getMyProfile();
         if (isMounted && data) setUserProfile(data);
-      } catch (err) {}
+      } catch (err) { }
     };
     fetchProfile();
 
@@ -58,13 +54,13 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
       try {
         const count = await apiService.getUnreadNotificationCount();
         if (isMounted) setUnreadNotifs(count);
-      } catch (err) {}
+      } catch (err) { }
     };
     const fetchApprovals = async () => {
       try {
         const mine = await apiService.getMyApprovals();
         if (isMounted) setApprovalCount(Array.isArray(mine) ? mine.length : 0);
-      } catch (err) {}
+      } catch (err) { }
     };
     fetchUnread();
     fetchApprovals();
@@ -85,10 +81,10 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
     { to: "/", label: "Dashboard", icon: LayoutDashboard },
     { to: "/agent-operations", label: "Agent Operations", icon: Bot },
     { to: "/tickets", label: "Tickets Queue", icon: Ticket, badge: tickets?.length ? String(tickets.length) : null },
-    { 
-      to: "/notifications", 
-      label: "Notifications", 
-      icon: Bell, 
+    {
+      to: "/notifications",
+      label: "Notifications",
+      icon: Bell,
       badge: hasAlerts ? String(totalAlerts) : null,
       badgeAlert: hasAlerts
     },
@@ -101,10 +97,9 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
   ];
 
   return (
-    <aside 
-      className={`fixed left-0 top-0 h-full w-64 bg-white z-50 flex flex-col justify-between border-r border-slate-200/80 shadow-[1px_0_10px_rgba(0,0,0,0.03)] transition-transform duration-300 ease-in-out font-sans ${
-        isOpen ? 'translate-x-0' : '-translate-x-full'
-      }`}
+    <aside
+      className={`fixed left-0 top-0 h-full w-64 bg-white z-50 flex flex-col justify-between border-r border-slate-200/80 shadow-[1px_0_10px_rgba(0,0,0,0.03)] transition-transform duration-300 ease-in-out font-sans ${isOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
     >
       <div className="flex flex-col flex-1 min-h-0">
         {/* Brand Header */}
@@ -157,30 +152,27 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
                   to={item.to}
                   end={item.to === "/"}
                   className={({ isActive }) =>
-                    `group flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all ${
-                      isActive
-                        ? "bg-purple-50/80 text-purple-700 font-semibold shadow-xs"
-                        : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                    `group flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all ${isActive
+                      ? "bg-purple-50/80 text-purple-700 font-semibold shadow-xs"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                     }`
                   }
                 >
                   {({ isActive }) => (
                     <>
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <Icon className={`w-4 h-4 shrink-0 transition-colors ${
-                          isActive ? "text-purple-600" : "text-slate-400 group-hover:text-slate-600"
-                        }`} />
+                        <Icon className={`w-4 h-4 shrink-0 transition-colors ${isActive ? "text-purple-600" : "text-slate-400 group-hover:text-slate-600"
+                          }`} />
                         <span className="truncate">{item.label}</span>
                       </div>
 
                       {item.badge && (
-                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${
-                          item.badgeAlert
+                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${item.badgeAlert
                             ? "bg-red-100 text-red-700 animate-pulse"
                             : isActive
-                            ? "bg-purple-100 text-purple-800"
-                            : "bg-slate-100 text-slate-600"
-                        }`}>
+                              ? "bg-purple-100 text-purple-800"
+                              : "bg-slate-100 text-slate-600"
+                          }`}>
                           {item.badge}
                         </span>
                       )}
@@ -212,8 +204,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
           <NavLink
             to="/profile"
             className={({ isActive }) =>
-              `flex items-center gap-2.5 py-1 px-1.5 -ml-1.5 rounded-lg min-w-0 flex-1 transition-colors ${
-                isActive ? 'bg-purple-50 text-purple-800' : 'hover:bg-slate-100/80'
+              `flex items-center gap-2.5 py-1 px-1.5 -mx-1.5 rounded-lg flex-1 min-w-0 transition-colors ${isActive ? 'bg-purple-50 text-purple-800' : 'hover:bg-slate-100/80'
               }`
             }
             title="Open Profile Settings & Platform Connectors"
@@ -226,7 +217,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
                 {userProfile?.full_name || user?.username || user?.email || 'Not signed in'}
               </span>
               <span className="text-[10px] text-slate-400 truncate capitalize">
-                {userProfile?.job_title || (user?.role ? user.role.replace('_', ' ') : 'L1 Support Engineer')}
+                {userProfile?.job_title || (user?.role ? user.role.replace('_', ' ') : 'No role')}
               </span>
             </div>
           </NavLink>

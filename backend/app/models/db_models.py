@@ -566,6 +566,7 @@ class GuideCache(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, index=True)
 
 
+
 class ApprovalRequest(Base):
     """
     A request for human approval that was addressed to specific people.
