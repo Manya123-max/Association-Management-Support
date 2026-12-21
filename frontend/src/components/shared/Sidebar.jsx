@@ -168,10 +168,10 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
 
                       {item.badge && (
                         <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${item.badgeAlert
-                            ? "bg-red-100 text-red-700 animate-pulse"
-                            : isActive
-                              ? "bg-purple-100 text-purple-800"
-                              : "bg-slate-100 text-slate-600"
+                          ? "bg-red-100 text-red-700 animate-pulse"
+                          : isActive
+                            ? "bg-purple-100 text-purple-800"
+                            : "bg-slate-100 text-slate-600"
                           }`}>
                           {item.badge}
                         </span>
