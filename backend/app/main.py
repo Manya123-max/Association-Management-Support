@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, profile, connectors
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 
@@ -71,8 +71,17 @@ async def lifespan(app: FastAPI):
             from app.services.tenant_repository_service import tenant_repository_service
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
+            await connectors.restore_active_runtime_connectors("tenant_default")
     except Exception as e:
         logger.warning(f"[Database] Notice: Table auto-creation or default tenant seed check skipped: {e}")
+
+    if "pytest" not in sys.modules:
+        try:
+            async with async_engine.begin() as conn:
+                await conn.run_sync(app.models.db_models.UserProfileSetting.__table__.create, checkfirst=True)
+                await conn.run_sync(app.models.db_models.PlatformConnection.__table__.create, checkfirst=True)
+        except Exception as tbl_err:
+            logger.debug(f"[Database] Profile/Connector table check notice: {tbl_err}")
 
     if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
         job_queue_service.start_worker()
@@ -198,6 +207,8 @@ app.include_router(code_execution.router, prefix="/api/v1")
 app.include_router(engineering_plans.router, prefix="/api/v1")
 app.include_router(code_implementation.router, prefix="/api/v1")
 app.include_router(effort_analysis.router, prefix="/api/v1")
+app.include_router(profile.router, prefix="/api/v1")
+app.include_router(connectors.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():

@@ -24,12 +24,119 @@ class SalesforceService:
         self.sf = None
         self._connected = False
         self._last_oauth_error: Dict = {}   # Stores the real Salesforce error from the last failed token request
+        self._runtime_instance_url: Optional[str] = None
+        self._runtime_access_token: Optional[str] = None
+        self._runtime_refresh_token: Optional[str] = None
+        self._runtime_env: str = "sandbox"
+        self._runtime_tenant_id: str = "tenant_default"
+
+    def set_runtime_oauth(
+        self,
+        instance_url: str,
+        access_token: str,
+        refresh_token: Optional[str] = None,
+        env: str = "sandbox",
+        tenant_id: str = "tenant_default",
+    ) -> bool:
+        """Bind active OAuth Web Server session credentials for Salesforce API calls."""
+        from simple_salesforce import Salesforce
+        self._runtime_instance_url = instance_url
+        self._runtime_access_token = access_token
+        if refresh_token:
+            self._runtime_refresh_token = refresh_token
+        self._runtime_env = env or "sandbox"
+        self._runtime_tenant_id = tenant_id or "tenant_default"
+        self.sf = Salesforce(
+            instance_url=instance_url,
+            session_id=access_token,
+            version="60.0"
+        )
+        self._connected = True
+        self._last_oauth_error = {}
+        return True
+
+    def clear_runtime_oauth(self) -> None:
+        """Reset cached OAuth session so subsequent calls re-evaluate DB or .env credentials."""
+        self._runtime_instance_url = None
+        self._runtime_access_token = None
+        self._runtime_refresh_token = None
+        self.sf = None
+        self._connected = False
+
+    def refresh_runtime_oauth(self) -> bool:
+        """
+        Exchanges the stored OAuth refresh_token for a new access_token and persists
+        the encrypted refreshed token back to platform_connections.
+        """
+        if not self._runtime_refresh_token or not settings.sf_client_id or not settings.sf_client_secret:
+            return False
+
+        import httpx
+        from simple_salesforce import Salesforce
+
+        token_host = "test.salesforce.com" if self._runtime_env == "sandbox" else "login.salesforce.com"
+        token_url = f"https://{token_host}/services/oauth2/token"
+        try:
+            with httpx.Client(timeout=12.0) as client:
+                res = client.post(
+                    token_url,
+                    data={
+                        "grant_type": "refresh_token",
+                        "client_id": settings.sf_client_id.strip(),
+                        "client_secret": settings.sf_client_secret.strip(),
+                        "refresh_token": self._runtime_refresh_token,
+                    },
+                )
+            if res.status_code != 200:
+                logger.warning(f"Salesforce refresh_token renewal failed (HTTP {res.status_code}): {res.text}")
+                return False
+
+            body = res.json()
+            new_token = body.get("access_token")
+            new_instance = body.get("instance_url") or self._runtime_instance_url
+            if not new_token or not new_instance:
+                return False
+
+            self._runtime_access_token = new_token
+            self._runtime_instance_url = new_instance
+            self.sf = Salesforce(instance_url=new_instance, session_id=new_token, version="60.0")
+            self._connected = True
+            self._last_oauth_error = {}
+
+            # Persist encrypted refreshed token to Postgres
+            try:
+                from sqlalchemy import select
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import PlatformConnection, utc_now
+                from app.core.crypto import encrypt_secret
+
+                with SyncSessionLocal() as session:
+                    stmt = select(PlatformConnection).where(
+                        PlatformConnection.tenant_id == self._runtime_tenant_id,
+                        PlatformConnection.provider == "salesforce",
+                    )
+                    conn = session.execute(stmt).scalar_one_or_none()
+                    if conn:
+                        conn.encrypted_access_token = encrypt_secret(new_token)
+                        conn.instance_url = new_instance
+                        conn.last_verified_at = utc_now()
+                        conn.updated_at = utc_now()
+                        session.commit()
+            except Exception as db_err:
+                logger.warning(f"Salesforce token refreshed in memory, DB update skipped: {db_err}")
+
+            logger.info("Successfully refreshed Salesforce OAuth access token.")
+            return True
+        except Exception as e:
+            logger.error(f"Salesforce refresh_token exception: {e}")
+            return False
 
     def is_configured(self) -> bool:
         """Check if Salesforce credentials are configured."""
+        has_runtime = bool(self._runtime_instance_url and self._runtime_access_token)
         has_client = bool(settings.sf_client_id and settings.sf_client_secret)
         has_user_pass = bool(settings.sf_username and settings.sf_password)
-        return has_client or has_user_pass
+        return has_runtime or has_client or has_user_pass
 
     @property
     def base_lightning_url(self) -> str:
@@ -209,6 +316,20 @@ class SalesforceService:
         try:
             from simple_salesforce import Salesforce
             import httpx
+
+            if force and self._runtime_refresh_token:
+                if self.refresh_runtime_oauth():
+                    return True
+
+            if self._runtime_instance_url and self._runtime_access_token:
+                self.sf = Salesforce(
+                    instance_url=self._runtime_instance_url,
+                    session_id=self._runtime_access_token,
+                    version="60.0"
+                )
+                self._connected = True
+                self._last_oauth_error = {}
+                return True
 
             # ── Method 1: OAuth 2.0 Client Credentials Flow ──────────────────────────
             if settings.sf_client_id and settings.sf_client_secret:

@@ -9,8 +9,8 @@ import {
   BarChart3,
   Bell,
   History,
-  ShieldCheck,
   Plug,
+  Settings,
   ChevronLeft,
   ChevronRight,
   Sparkles
@@ -22,6 +22,28 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
   const { tickets } = useTickets();
   const location = useLocation();
   const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [userProfile, setUserProfile] = useState(null);
+
+  useEffect(() => {
+    let isMounted = true;
+    const fetchProfile = async () => {
+      try {
+        const data = await apiService.getMyProfile();
+        if (isMounted && data) setUserProfile(data);
+      } catch (err) {}
+    };
+    fetchProfile();
+
+    const handleProfileUpdated = (e) => {
+      if (e?.detail) setUserProfile(e.detail);
+      else fetchProfile();
+    };
+    window.addEventListener('profileUpdated', handleProfileUpdated);
+    return () => {
+      isMounted = false;
+      window.removeEventListener('profileUpdated', handleProfileUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -56,8 +78,8 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
     },
     { to: "/history", label: "Audit History", icon: History },
     { to: "/effort-benchmark", label: "Effort Benchmark", icon: BarChart3 },
-    { to: "/governance", label: "Governance", icon: ShieldCheck },
-    { to: "/integrations", label: "GitHub Integrations", icon: Plug }
+    { to: "/integrations", label: "GitHub Integrations", icon: Plug },
+    { to: "/profile", label: "Profile Settings", icon: Settings }
   ];
 
   return (
@@ -168,9 +190,17 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 pt-1 border-t border-slate-200/50">
+        <NavLink
+          to="/profile"
+          className={({ isActive }) =>
+            `flex items-center gap-2.5 pt-2 pb-1 px-1.5 -mx-1.5 rounded-lg border-t border-slate-200/50 transition-colors ${
+              isActive ? 'bg-purple-50 text-purple-800' : 'hover:bg-slate-100/80'
+            }`
+          }
+          title="Open Profile Settings & Platform Connectors"
+        >
           <img
-            alt="Alex Chen"
+            alt={userProfile?.full_name || 'Alex Chen'}
             className="w-7 h-7 rounded-full object-cover ring-1 ring-purple-500/20"
             src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80"
             onError={(e) => {
@@ -179,10 +209,14 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
             }}
           />
           <div className="flex flex-col min-w-0">
-            <span className="text-xs font-semibold text-slate-800 truncate">Alex Chen</span>
-            <span className="text-[10px] text-slate-400 truncate">L1 Support Engineer</span>
+            <span className="text-xs font-semibold text-slate-800 truncate">
+              {userProfile?.full_name || 'Alex Chen'}
+            </span>
+            <span className="text-[10px] text-slate-400 truncate">
+              {userProfile?.job_title || userProfile?.role_label || 'L1 Support Engineer'}
+            </span>
           </div>
-        </div>
+        </NavLink>
       </div>
     </aside>
   );
