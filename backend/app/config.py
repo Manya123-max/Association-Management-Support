@@ -1,5 +1,5 @@
 import os
-from typing import List
+from typing import List, Optional
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -7,7 +7,10 @@ class Settings(BaseSettings):
     jira_base_url: str = Field(default="https://your-company.atlassian.net", env="JIRA_BASE_URL")
     jira_user_email: str = Field(default="admin@your-company.com", env="JIRA_USER_EMAIL")
     jira_api_token: str = Field(default="", env="JIRA_API_TOKEN")
+    # The single project new issues are created in.
     jira_project_key: str = Field(default="JIRA", env="JIRA_PROJECT_KEY")
+    # The projects the ticket queue searches. Comma separated; falls back to JIRA_PROJECT_KEY.
+    jira_project_keys: str = Field(default="", env="JIRA_PROJECT_KEYS")
     jira_webhook_secret: str = Field(default="", env="JIRA_WEBHOOK_SECRET")
     jira_rovo_mcp_url: str = Field(default="https://mcp.atlassian.com/v1", env="JIRA_ROVO_MCP_URL")
     
@@ -16,6 +19,61 @@ class Settings(BaseSettings):
     anthropic_model: str = Field(default="claude-sonnet-5-5", env="ANTHROPIC_MODEL")
     model_agent: str = Field(default="claude-sonnet-5-5", env="MODEL_AGENT")
     model_fast: str = Field(default="claude-haiku-5-5", env="MODEL_FAST")
+
+    # LLM resilience (retry / fallback model / circuit breaker). All values are tunable per environment.
+    llm_max_retries: int = Field(default=2, env="LLM_MAX_RETRIES")
+    llm_retry_base_delay_seconds: float = Field(default=1.0, env="LLM_RETRY_BASE_DELAY_SECONDS")
+    llm_request_timeout_seconds: float = Field(default=25.0, env="LLM_REQUEST_TIMEOUT_SECONDS")
+    llm_circuit_failure_threshold: int = Field(default=5, env="LLM_CIRCUIT_FAILURE_THRESHOLD")
+    llm_circuit_cooldown_seconds: float = Field(default=60.0, env="LLM_CIRCUIT_COOLDOWN_SECONDS")
+    llm_fallback_model: str = Field(default="", env="LLM_FALLBACK_MODEL")  # empty -> use MODEL_FAST
+
+    # Guide verifier: checks a generated guide against the ticket (fail-open, bounded cost)
+    guide_verifier_enabled: bool = Field(default=True, env="GUIDE_VERIFIER_ENABLED")
+    guide_verifier_max_retries: int = Field(default=1, env="GUIDE_VERIFIER_MAX_RETRIES")
+    guide_unverified_cache_seconds: int = Field(default=300, env="GUIDE_UNVERIFIED_CACHE_SECONDS")
+
+    # Below this extraction confidence (or if the model lists ambiguities) the agent asks the requester instead of acting
+    access_min_confidence: float = Field(default=0.6, env="ACCESS_MIN_CONFIDENCE")
+
+    # Human approval routing (approvers are resolved from the connected org/Jira, never hardcoded)
+    approval_request_expiry_hours: int = Field(default=48, env="APPROVAL_REQUEST_EXPIRY_HOURS")
+    approval_console_base_url: str = Field(default="", env="APPROVAL_CONSOLE_BASE_URL")
+    approver_directory_timeout_seconds: float = Field(default=20.0, env="APPROVER_DIRECTORY_TIMEOUT_SECONDS")
+
+    # Outgoing email (approval requests and their outcomes)
+    email_enabled: bool = Field(default=False, env="EMAIL_ENABLED")
+    smtp_host: str = Field(default="", env="SMTP_HOST")
+    smtp_port: int = Field(default=587, env="SMTP_PORT")
+    smtp_username: str = Field(default="", env="SMTP_USERNAME")
+    smtp_password: str = Field(default="", env="SMTP_PASSWORD")
+    smtp_use_starttls: bool = Field(default=True, env="SMTP_USE_STARTTLS")
+    smtp_use_ssl: bool = Field(default=False, env="SMTP_USE_SSL")
+    smtp_timeout_seconds: float = Field(default=20.0, env="SMTP_TIMEOUT_SECONDS")
+    smtp_from_email: str = Field(default="", env="SMTP_FROM_EMAIL")
+    smtp_from_name: str = Field(default="ResolveNow AI", env="SMTP_FROM_NAME")
+    email_worker_interval_seconds: float = Field(default=20.0, env="EMAIL_WORKER_INTERVAL_SECONDS")
+    email_max_attempts: int = Field(default=5, env="EMAIL_MAX_ATTEMPTS")
+    email_batch_size: int = Field(default=20, env="EMAIL_BATCH_SIZE")
+    # How long an emailed approval link stays usable. Capped by the request's own expiry.
+    approval_link_ttl_hours: int = Field(default=48, env="APPROVAL_LINK_TTL_HOURS")
+
+    # Console sign-in
+    auth_access_token_minutes: int = Field(default=480, env="AUTH_ACCESS_TOKEN_MINUTES")
+    auth_cookie_name: str = Field(default="nexus_session", env="AUTH_COOKIE_NAME")
+    auth_cookie_secure: Optional[bool] = Field(default=None, env="AUTH_COOKIE_SECURE")
+    auth_allow_self_signup: bool = Field(default=False, env="AUTH_ALLOW_SELF_SIGNUP")
+    auth_allowed_email_domains: str = Field(default="", env="AUTH_ALLOWED_EMAIL_DOMAINS")
+    auth_min_password_length: int = Field(default=12, env="AUTH_MIN_PASSWORD_LENGTH")
+    auth_max_login_attempts: int = Field(default=8, env="AUTH_MAX_LOGIN_ATTEMPTS")
+    auth_login_lockout_seconds: int = Field(default=300, env="AUTH_LOGIN_LOCKOUT_SECONDS")
+
+    # Sign in with Salesforce (OAuth 2.0 authorization code + PKCE)
+    sf_oauth_enabled: bool = Field(default=False, env="SF_OAUTH_ENABLED")
+    sf_oauth_client_id: str = Field(default="", env="SF_OAUTH_CLIENT_ID")
+    sf_oauth_client_secret: str = Field(default="", env="SF_OAUTH_CLIENT_SECRET")
+    sf_oauth_redirect_uri: str = Field(default="", env="SF_OAUTH_REDIRECT_URI")
+    sf_oauth_login_url: str = Field(default="https://login.salesforce.com", env="SF_OAUTH_LOGIN_URL")
 
     # Salesforce Connection
     sf_username: str = Field(default="", env="SF_USERNAME")
@@ -121,6 +179,52 @@ class Settings(BaseSettings):
                 raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET must be configured outside development.")
             if self.allow_dev_auth_fallback or self.allow_unsigned_webhooks or self.allow_mocks:
                 raise ValueError("SECURITY BLOCKER: ALLOW_DEV_AUTH_FALLBACK / ALLOW_UNSIGNED_WEBHOOKS / ALLOW_MOCKS must be false outside development.")
+
+    @property
+    def email_ready(self) -> bool:
+        """Email can only be sent once a server and a sender address are configured."""
+        return bool(self.email_enabled and self.smtp_host and self.smtp_from_email)
+
+    @property
+    def jira_project_keys_list(self) -> List[str]:
+        """Every project the queue should search."""
+        raw = self.jira_project_keys or self.jira_project_key or ""
+        return [k.strip().upper() for k in raw.split(",") if k.strip()]
+
+    @property
+    def jira_default_project_key(self) -> str:
+        """
+        The one project new issues go into. JIRA_PROJECT_KEY used to hold a comma separated list,
+        so take the first entry rather than a string Jira would reject.
+        """
+        keys = [k.strip().upper() for k in (self.jira_project_key or "").split(",") if k.strip()]
+        if keys:
+            return keys[0]
+        searched = self.jira_project_keys_list
+        return searched[0] if searched else ""
+
+    @property
+    def cookie_is_secure(self) -> bool:
+        """HTTPS-only cookies everywhere except local development, where there is no TLS."""
+        if self.auth_cookie_secure is not None:
+            return bool(self.auth_cookie_secure)
+        return str(self.environment).lower() != "development"
+
+    @property
+    def allowed_email_domains_list(self) -> List[str]:
+        return [d.strip().lower().lstrip("@") for d in self.auth_allowed_email_domains.split(",") if d.strip()]
+
+    @property
+    def salesforce_oauth_client_id(self) -> str:
+        return self.sf_oauth_client_id or self.sf_client_id
+
+    @property
+    def salesforce_oauth_client_secret(self) -> str:
+        return self.sf_oauth_client_secret or self.sf_client_secret
+
+    @property
+    def salesforce_oauth_ready(self) -> bool:
+        return bool(self.sf_oauth_enabled and self.salesforce_oauth_client_id and self.sf_oauth_redirect_uri)
 
     @property
     def allowed_origins_list(self) -> List[str]:

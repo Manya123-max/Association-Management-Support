@@ -353,6 +353,12 @@ export function normaliseManualGuide(raw, ticket = {}) {
       calloutNote,
       needsApproval: Boolean(raw.needs_approval),
       noManual: Boolean(raw.no_manual),
+      status: raw.status || 'ok',
+      openQuestions: Array.isArray(raw.open_questions) ? raw.open_questions : [],
+      verificationStatus: raw.verification_status || 'unverified',
+      verificationIssues: Array.isArray(raw.verification_issues) ? raw.verification_issues : [],
+      unavailableReason: raw.unavailable_reason || null,
+      retryAfterSeconds: raw.retry_after_seconds || null,
       beforeYouStart: {
         accessNeeded: raw.before_you_start?.access_needed || 'Salesforce administrator access',
         askIfMissing: raw.before_you_start?.ask_if_missing || 'a Salesforce administrator on this project',

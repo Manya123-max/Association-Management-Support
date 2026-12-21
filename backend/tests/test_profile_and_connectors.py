@@ -53,67 +53,89 @@ def test_profile_get_and_patch_blocks_role_escalation(monkeypatch):
     async def _fake_get_or_create(session, current_user, tenant_id):
         return fake_record
 
+    from app.core.auth import get_current_user
+
     monkeypatch.setattr(profile_router, "AsyncSessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(profile_router, "_get_or_create_profile", _fake_get_or_create)
+    app.dependency_overrides[get_current_user] = lambda: {
+        "id": "usr_operator_01",
+        "username": "operator_user",
+        "email": "operator@company.com",
+        "role": "operator",
+        "tenant_id": "tenant_default",
+    }
 
-    client = TestClient(app)
-    headers = {"X-API-Key": "nexus_operator_key_2026"}
+    try:
+        client = TestClient(app)
 
-    res = client.get("/api/v1/profile/me", headers=headers)
-    assert res.status_code == 200
-    body = res.json()
-    assert body["role"] == "operator"
-    assert body["permissions"]["approve_l2_l3"] is False
+        res = client.get("/api/v1/profile/me")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["role"] == "operator"
+        assert body["permissions"]["approve_l2_l3"] is False
 
-    # Attempt PATCH with disallowed role field + valid field updates
-    patch_res = client.patch(
-        "/api/v1/profile/me",
-        headers=headers,
-        json={
-            "full_name": "Alex Chen Updated",
-            "timezone": "Asia/Kolkata",
-            "role": "admin",
-            "preferences": {"default_env": "production", "sse_alerts": False},
-        },
-    )
-    assert patch_res.status_code == 200
-    patched = patch_res.json()
-    assert patched["full_name"] == "Alex Chen Updated"
-    assert patched["timezone"] == "Asia/Kolkata"
-    assert patched["role"] == "operator"
-    assert patched["preferences"]["default_env"] == "production"
-    assert patched["preferences"]["sse_alerts"] is False
+        # Attempt PATCH with disallowed role field + valid field updates
+        patch_res = client.patch(
+            "/api/v1/profile/me",
+            json={
+                "full_name": "Alex Chen Updated",
+                "timezone": "Asia/Kolkata",
+                "role": "admin",
+                "preferences": {"default_env": "production", "sse_alerts": False},
+            },
+        )
+        assert patch_res.status_code == 200
+        patched = patch_res.json()
+        assert patched["full_name"] == "Alex Chen Updated"
+        assert patched["timezone"] == "Asia/Kolkata"
+        assert patched["role"] == "operator"
+        assert patched["preferences"]["default_env"] == "production"
+        assert patched["preferences"]["sse_alerts"] is False
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_salesforce_authorize_url_and_invalid_callback_state(monkeypatch):
     from app.config import settings
 
+    from app.core.auth import get_current_user
+
     monkeypatch.setattr(settings, "environment", "development")
     monkeypatch.setattr(settings, "sf_client_id", "test_client_id_123")
     monkeypatch.setattr(settings, "sf_client_secret", "test_client_secret_456")
 
-    client = TestClient(app)
-    headers = {"X-API-Key": "nexus_admin_key_2026"}
+    app.dependency_overrides[get_current_user] = lambda: {
+        "id": "usr_admin_01",
+        "username": "admin_user",
+        "email": "admin@company.com",
+        "role": "admin",
+        "tenant_id": "tenant_default",
+    }
 
-    res_sb = client.get("/api/v1/connectors/salesforce/authorize?env=sandbox", headers=headers)
-    assert res_sb.status_code == 200
-    url_sb = res_sb.json()["authorize_url"]
-    assert url_sb.startswith("https://test.salesforce.com/services/oauth2/authorize?")
-    assert "client_id=test_client_id_123" in url_sb
+    try:
+        client = TestClient(app)
 
-    res_prod = client.get("/api/v1/connectors/salesforce/authorize?env=production", headers=headers)
-    assert res_prod.status_code == 200
-    url_prod = res_prod.json()["authorize_url"]
-    assert url_prod.startswith("https://login.salesforce.com/services/oauth2/authorize?")
+        res_sb = client.get("/api/v1/connectors/salesforce/authorize?env=sandbox")
+        assert res_sb.status_code == 200
+        url_sb = res_sb.json()["authorize_url"]
+        assert url_sb.startswith("https://test.salesforce.com/services/oauth2/authorize?")
+        assert "client_id=test_client_id_123" in url_sb
 
-    # Invalid state on callback redirects cleanly with status=error instead of 500
-    cb_res = client.get(
-        "/api/v1/connectors/salesforce/callback?code=fake&state=invalid_state",
-        follow_redirects=False,
-    )
-    assert cb_res.status_code == 302
-    assert "connected=salesforce" in cb_res.headers["location"]
-    assert "status=error" in cb_res.headers["location"]
+        res_prod = client.get("/api/v1/connectors/salesforce/authorize?env=production")
+        assert res_prod.status_code == 200
+        url_prod = res_prod.json()["authorize_url"]
+        assert url_prod.startswith("https://login.salesforce.com/services/oauth2/authorize?")
+
+        # Invalid state on callback redirects cleanly with status=error instead of 500
+        cb_res = client.get(
+            "/api/v1/connectors/salesforce/callback?code=fake&state=invalid_state",
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        assert "connected=salesforce" in cb_res.headers["location"]
+        assert "status=error" in cb_res.headers["location"]
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_valid_salesforce_oauth_callback_stores_encrypted_tokens(monkeypatch):
@@ -189,30 +211,41 @@ def test_valid_salesforce_oauth_callback_stores_encrypted_tokens(monkeypatch):
                 },
             )
 
+    from app.core.auth import get_current_user
+
     monkeypatch.setattr(conn_router, "AsyncSessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(conn_router.httpx, "AsyncClient", _FakeAsyncClient)
     monkeypatch.setattr(salesforce_service, "set_runtime_oauth", lambda *a, **kw: True)
+    app.dependency_overrides[get_current_user] = lambda: {
+        "id": "usr_admin_01",
+        "username": "admin_user",
+        "email": "admin@company.com",
+        "role": "admin",
+        "tenant_id": "tenant_default",
+    }
 
-    client = TestClient(app)
-    headers = {"X-API-Key": "nexus_admin_key_2026"}
-    auth_res = client.get("/api/v1/connectors/salesforce/authorize?env=sandbox", headers=headers)
-    assert auth_res.status_code == 200
-    state = parse_qs(urlparse(auth_res.json()["authorize_url"]).query)["state"][0]
+    try:
+        client = TestClient(app)
+        auth_res = client.get("/api/v1/connectors/salesforce/authorize?env=sandbox")
+        assert auth_res.status_code == 200
+        state = parse_qs(urlparse(auth_res.json()["authorize_url"]).query)["state"][0]
 
-    cb_res = client.get(
-        f"/api/v1/connectors/salesforce/callback?code=auth_code_999&state={state}",
-        follow_redirects=False,
-    )
-    assert cb_res.status_code == 302
-    assert "connected=salesforce" in cb_res.headers["location"]
-    assert "status=success" in cb_res.headers["location"]
-    assert len(saved_records) == 1
-    rec = saved_records[0]
-    assert rec.provider == "salesforce"
-    assert rec.external_org_id == "00DXX0000001234"
-    assert rec.encrypted_access_token != "sf_live_access_tok"
-    assert decrypt_secret(rec.encrypted_access_token) == "sf_live_access_tok"
-    assert decrypt_secret(rec.encrypted_refresh_token) == "sf_live_refresh_tok"
+        cb_res = client.get(
+            f"/api/v1/connectors/salesforce/callback?code=auth_code_999&state={state}",
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        assert "connected=salesforce" in cb_res.headers["location"]
+        assert "status=success" in cb_res.headers["location"]
+        assert len(saved_records) == 1
+        rec = saved_records[0]
+        assert rec.provider == "salesforce"
+        assert rec.external_org_id == "00DXX0000001234"
+        assert rec.encrypted_access_token != "sf_live_access_tok"
+        assert decrypt_secret(rec.encrypted_access_token) == "sf_live_access_tok"
+        assert decrypt_secret(rec.encrypted_refresh_token) == "sf_live_refresh_tok"
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_valid_jira_oauth_callback_and_refresh(monkeypatch):
@@ -290,36 +323,46 @@ def test_valid_jira_oauth_callback_and_refresh(monkeypatch):
                 return _FakeResp(200, {"displayName": "Jira Admin", "emailAddress": "jira.admin@acme.com", "accountId": "acc1"})
             return _FakeResp(401, {"message": "Unauthorized"})
 
+    from app.core.auth import get_current_user
     from app.services import jira_service as jira_svc_mod
     monkeypatch.setattr(conn_router, "AsyncSessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(conn_router.httpx, "AsyncClient", _FakeAsyncClient)
     monkeypatch.setattr(jira_svc_mod.httpx, "AsyncClient", _FakeAsyncClient)
+    app.dependency_overrides[get_current_user] = lambda: {
+        "id": "usr_admin_01",
+        "username": "admin_user",
+        "email": "admin@company.com",
+        "role": "admin",
+        "tenant_id": "tenant_default",
+    }
 
-    client = TestClient(app)
-    headers = {"X-API-Key": "nexus_admin_key_2026"}
-    auth_res = client.get("/api/v1/connectors/jira/authorize", headers=headers)
-    assert auth_res.status_code == 200
-    state = parse_qs(urlparse(auth_res.json()["authorize_url"]).query)["state"][0]
+    try:
+        client = TestClient(app)
+        auth_res = client.get("/api/v1/connectors/jira/authorize")
+        assert auth_res.status_code == 200
+        state = parse_qs(urlparse(auth_res.json()["authorize_url"]).query)["state"][0]
 
-    cb_res = client.get(
-        f"/api/v1/connectors/jira/callback?code=atl_code_111&state={state}",
-        follow_redirects=False,
-    )
-    assert cb_res.status_code == 302
-    assert "connected=jira" in cb_res.headers["location"]
-    assert "status=success" in cb_res.headers["location"]
-    assert len(saved_records) == 1
-    assert decrypt_secret(saved_records[0].encrypted_access_token) == "jira_live_tok"
-    assert jira_service._override_token == "jira_live_tok"
+        cb_res = client.get(
+            f"/api/v1/connectors/jira/callback?code=atl_code_111&state={state}",
+            follow_redirects=False,
+        )
+        assert cb_res.status_code == 302
+        assert "connected=jira" in cb_res.headers["location"]
+        assert "status=success" in cb_res.headers["location"]
+        assert len(saved_records) == 1
+        assert decrypt_secret(saved_records[0].encrypted_access_token) == "jira_live_tok"
+        assert jira_service._override_token == "jira_live_tok"
 
-    # Simulate expired bearer token -> test_connection triggers 401 refresh_oauth_token
-    jira_service._override_token = "expired_tok"
-    import asyncio
-    health = asyncio.run(jira_service.test_connection())
-    assert health["connected"] is True
-    assert jira_service._override_token == "jira_refreshed_tok"
-    assert jira_service._override_refresh_token == "jira_rotated_refresh"
-    jira_service.clear_runtime_credentials()
+        # Simulate expired bearer token -> test_connection triggers 401 refresh_oauth_token
+        jira_service._override_token = "expired_tok"
+        import asyncio
+        health = asyncio.run(jira_service.test_connection())
+        assert health["connected"] is True
+        assert jira_service._override_token == "jira_refreshed_tok"
+        assert jira_service._override_refresh_token == "jira_rotated_refresh"
+    finally:
+        jira_service.clear_runtime_credentials()
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_salesforce_refresh_runtime_oauth(monkeypatch):

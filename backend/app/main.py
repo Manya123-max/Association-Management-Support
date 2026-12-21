@@ -16,15 +16,19 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import settings
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, profile, connectors
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, profile, connectors, approvals, auth
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
+from app.services.email_service import email_service
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 )
 logger = logging.getLogger("nexusops")
+
+from sqlalchemy import text
+import asyncio
 
 from app.db.session import async_engine, Base
 import app.models.db_models
@@ -38,12 +42,28 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
 
     # Auto-initialize database tables and column additions if not existing
+    # The schema must exist whatever ALLOW_MOCKS says: mock mode is about external APIs
+    # (Jira, Salesforce), not about this application's own database. Gating schema creation on
+    # it left a fresh database permanently empty, and every write then failed at runtime.
     try:
         import sys
-        if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+        if "pytest" not in sys.modules:
+            last_error = None
+            for attempt in range(5):
+                try:
+                    async with async_engine.connect() as probe:
+                        await probe.execute(text("SELECT 1"))
+                    last_error = None
+                    break
+                except Exception as wait_err:          # the database may still be starting
+                    last_error = wait_err
+                    logger.info(f"[Database] Not ready yet (attempt {attempt + 1}/5): {wait_err}")
+                    await asyncio.sleep(2)
+            if last_error is not None:
+                raise last_error
+
             async with async_engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
-                from sqlalchemy import text
                 alter_statements = [
                     "ALTER TABLE projects ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64) NOT NULL DEFAULT 'tenant_default';",
                     "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 1;",
@@ -57,14 +77,19 @@ async def lifespan(app: FastAPI):
                     "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_number INTEGER;",
                     "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_url VARCHAR(512);",
                     "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_status VARCHAR(32);",
-                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS ci_status JSON DEFAULT '{}'::json;"
+                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS ci_status JSON DEFAULT '{}'::json;",
+                    "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_hash VARCHAR(64);",
+                    "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_expires_at TIMESTAMP WITH TIME ZONE;",
+                    "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_used_at TIMESTAMP WITH TIME ZONE;",
+                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS from_name VARCHAR(255);",
+                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS reply_to VARCHAR(255);"
                 ]
                 for stmt in alter_statements:
                     try:
                         await conn.execute(text(stmt))
                     except Exception as ex:
                         logger.debug(f"[Database] Schema auto-patch notice: {ex}")
-            logger.info("[Database] Auto-verified PostgreSQL schema tables and columns.")
+            logger.info("[Database] Verified PostgreSQL schema tables and columns.")
 
             # Ensure canonical default tenant exists
             from app.db.session import AsyncSessionLocal
@@ -73,7 +98,12 @@ async def lifespan(app: FastAPI):
                 await tenant_repository_service.ensure_default_tenant(session)
             await connectors.restore_active_runtime_connectors("tenant_default")
     except Exception as e:
-        logger.warning(f"[Database] Notice: Table auto-creation or default tenant seed check skipped: {e}")
+        # Without a schema nothing can be stored, so make this impossible to miss in the logs.
+        logger.error(
+            "[Database] Could not verify or create the schema: %s. "
+            "The API will start, but anything that stores data will fail until this is fixed.",
+            e, exc_info=True,
+        )
 
     if "pytest" not in sys.modules:
         try:
@@ -83,13 +113,21 @@ async def lifespan(app: FastAPI):
         except Exception as tbl_err:
             logger.debug(f"[Database] Profile/Connector table check notice: {tbl_err}")
 
-    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+        # The queue only carries out work someone explicitly asked for, such as a plan that has
+        # just been approved, so it must run even when mock mode is on. The scheduler is
+        # different: it starts work by itself, so it stays off in mock mode.
         job_queue_service.start_worker()
+    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.start()
+    if "pytest" not in sys.modules:
+        # Delivery depends only on a mail server being configured.
+        email_service.start_worker()
     yield
     if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.stop()
+    if "pytest" not in sys.modules:
         job_queue_service.stop_worker()
+        email_service.stop_worker()
 
 app = FastAPI(
     title="NexusOps Managed Services Platform",
@@ -209,6 +247,8 @@ app.include_router(code_implementation.router, prefix="/api/v1")
 app.include_router(effort_analysis.router, prefix="/api/v1")
 app.include_router(profile.router, prefix="/api/v1")
 app.include_router(connectors.router, prefix="/api/v1")
+app.include_router(auth.router, prefix="/api/v1")
+app.include_router(approvals.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():

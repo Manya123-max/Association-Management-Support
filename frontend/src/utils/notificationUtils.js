@@ -70,6 +70,25 @@ export function cleanTitleText(rawTitle) {
   return cleaned.trim();
 }
 
+
+/**
+ * Salesforce reports failures as a list of objects, e.g.
+ *   [{'message': "Bello can't be assigned ...", 'errorCode': 'FIELD_INTEGRITY_EXCEPTION'}]
+ * Only the message is worth showing. Returns the text unchanged when there is no payload.
+ */
+function surfaceSalesforceMessage(text) {
+  const messages = [];
+  const pattern = /['"]message['"]\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/g;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const found = (match[1] ?? match[2] ?? '').replace(/\\(.)/g, '$1').trim();
+    if (found && !messages.includes(found)) messages.push(found);
+  }
+  if (!messages.length) return text;
+  // Replace the whole bracketed payload with the sentences it contained.
+  return text.replace(/\[\s*\{[\s\S]*\}\s*\]/, messages.join(' '));
+}
+
 /**
  * Translates technical Salesforce / platform error codes and phrases into plain English.
  */
@@ -91,8 +110,23 @@ export function translateErrorCodes(text) {
   str = str.replace(/STORAGE_LIMIT_EXCEEDED/gi, 'storage capacity was reached');
   str = str.replace(/UNABLE_TO_LOCK_ROW/gi, 'the record was temporarily locked');
 
-  // Remove bracketed tags inside text
-  str = str.replace(/\[[^\]]+\]/g, '');
+  // Salesforce returns the useful sentence inside an error payload. Pull it out and show it,
+  // rather than stripping the brackets and leaving the reader with punctuation.
+  str = surfaceSalesforceMessage(str);
+
+  // A failed REST call reads as noise; what matters is that Salesforce refused and why.
+  str = str.replace(/Malformed request\s+\S+?\.\s*Response content:\s*/i, 'Salesforce rejected the change: ');
+
+  // Protect links before any word-level rewriting. Without this, "my.salesforce.com" became
+  // "the agent's.salesforce.com" and the address was useless.
+  const links = [];
+  str = str.replace(/https?:\/\/\S+/g, (match) => {
+    links.push(match);
+    return `\u0000LINK${links.length - 1}\u0000`;
+  });
+
+  // Remove short bracketed tags such as [Coordinator], never whole payloads.
+  str = str.replace(/\[[A-Za-z][A-Za-z0-9 _-]{0,30}\]/g, '');
 
   // Remove raw 15-18 character Salesforce IDs e.g. (01IXX00000033581OBJ) or bare IDs
   str = str.replace(/\s*\([0-9a-zA-Z]{15,18}\)/g, '');
@@ -105,7 +139,9 @@ export function translateErrorCodes(text) {
   str = str.replace(/\bI\s+am\b/gi, 'the agent is');
   str = str.replace(/\bmy\b/gi, "the agent's");
 
-  return str.trim();
+  str = str.replace(/\u0000LINK(\d+)\u0000/g, (_m, i) => links[Number(i)]);
+
+  return str.replace(/\s{2,}/g, ' ').trim();
 }
 
 /**

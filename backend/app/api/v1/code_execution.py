@@ -150,7 +150,7 @@ async def stage_code_plan(
     and stages the task in PENDING_APPROVAL status.
     """
     async with AsyncSessionLocal() as session:
-        clean_key = (payload.jira_project_key or settings.jira_project_key).upper().strip()
+        clean_key = (payload.jira_project_key or settings.jira_default_project_key).upper().strip()
         # Resolve repository
         stmt = (
             select(GitHubRepository)

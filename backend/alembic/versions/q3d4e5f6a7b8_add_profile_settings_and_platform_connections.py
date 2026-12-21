@@ -1,7 +1,7 @@
 """add user_profile_settings and platform_connections tables
 
-Revision ID: i7d8e9f0a1b2
-Revises: h6c7d8e9f0a1
+Revision ID: q3d4e5f6a7b8
+Revises: p2c3d4e5f6a7
 Create Date: 2026-12-16 15:55:00.000000
 """
 
@@ -9,8 +9,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "i7d8e9f0a1b2"
-down_revision = "h6c7d8e9f0a1"
+revision = "q3d4e5f6a7b8"
+down_revision = "p2c3d4e5f6a7"
 branch_labels = None
 depends_on = None
 

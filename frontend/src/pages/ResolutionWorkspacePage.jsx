@@ -116,15 +116,7 @@ export function ResolutionWorkspacePage() {
   );
 
   // On-demand guidance retrieval handler
-  const handleToggleGuidance = useCallback(async () => {
-    if (isGuidanceOpen) {
-      setIsGuidanceOpen(false);
-      return;
-    }
-
-    setIsGuidanceOpen(true);
-    if (guidanceData) return;
-
+  const fetchGuidance = useCallback(async () => {
     setGuidanceLoading(true);
     try {
       let data;
@@ -149,7 +141,18 @@ export function ResolutionWorkspacePage() {
     } finally {
       setGuidanceLoading(false);
     }
-  }, [isGuidanceOpen, guidanceData, targetId, isCodeEngineeringTicket]);
+  }, [targetId, isCodeEngineeringTicket]);
+
+  const handleToggleGuidance = useCallback(async () => {
+    if (isGuidanceOpen) {
+      setIsGuidanceOpen(false);
+      return;
+    }
+    setIsGuidanceOpen(true);
+    // An "unavailable" guide is never reused: reopening (or Try again) asks the server again.
+    if (guidanceData && !['unavailable', 'stale'].includes(guidanceData.status)) return;
+    await fetchGuidance();
+  }, [isGuidanceOpen, guidanceData, fetchGuidance]);
 
   // Subscribe to Real-Time SSE Events for target ticket
   useEffect(() => {
@@ -997,6 +1000,7 @@ export function ResolutionWorkspacePage() {
               ticket={ticket} 
               loading={guidanceLoading} 
               onClose={() => setIsGuidanceOpen(false)}
+              onRetry={fetchGuidance}
               onExecuteAgent={isCodeEngineeringTicket ? null : (isPendingApproval ? handleApprovePlan : handleExecuteAgent)}
               onOpenPasswordModal={() => setIsPasswordModalOpen(true)}
               isExecuting={isExecuting}
