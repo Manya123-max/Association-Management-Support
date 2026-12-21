@@ -16,6 +16,9 @@ pandas==2.2.2
 openpyxl==3.1.5
 qdrant-client==1.11.1
 pyjwt==2.9.0
+bcrypt==4.2.1
+# Used to encrypt stored credentials and for OAuth helpers; previously only a transitive dependency.
+cryptography>=42.0.0
 python-docx==1.2.0
 redis==5.0.8
 python-multipart==0.0.12

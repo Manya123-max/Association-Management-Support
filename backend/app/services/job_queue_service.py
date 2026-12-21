@@ -233,12 +233,32 @@ class JobQueueService:
             from app.services.agents.agent_orchestrator import agent_orchestrator
             from app.core.agent_limits import run_with_limits
 
-            # Run with execution timeout limits
-            result = await run_with_limits(
-                agent_orchestrator.process_ticket(clean_key),
-                timeout_seconds=120.0,
-                ticket_id=clean_key
-            )
+            task_kind = task_data.get("task_type") or "TICKET_RESOLUTION"
+            if task_kind == "APPROVED_EXECUTION":
+                # Someone has approved; carry the plan out rather than classifying the ticket again.
+                from app.services.approval_execution_service import approval_execution_service
+                payload = task_data.get("payload") or {}
+                result = await run_with_limits(
+                    approval_execution_service.execute_after_approval(
+                        clean_key,
+                        payload.get("approver_email") or "unknown",
+                        requester_email=payload.get("requester_email"),
+                        approval_request_id=payload.get("approval_request_id"),
+                    ),
+                    timeout_seconds=180.0,
+                    ticket_id=clean_key,
+                )
+            else:
+                # Run with execution timeout limits
+                result = await run_with_limits(
+                    agent_orchestrator.process_ticket(clean_key),
+                    timeout_seconds=120.0,
+                    ticket_id=clean_key
+                )
+
+            if isinstance(result, dict) and result.get("status") == "retry_later":
+                # Transient LLM outage: reuse the normal retry/backoff path instead of marking the task done.
+                raise RuntimeError(result.get("message") or "LLM temporarily unavailable")
 
             duration_ms = int((time.time() - start_time) * 1000)
             task_data["status"] = "completed"

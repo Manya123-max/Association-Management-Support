@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from app.services.agents.ticket_classifier import ticket_classifier, TicketClassificationResult, ResolutionStep
 from app.services.project_context_service import project_context_service
 from app.services.agent_run_store import agent_run_store
@@ -18,6 +18,8 @@ from app.services.kb.federated_mcp_service import ephemeral_cache
 logger = logging.getLogger("coordinator_agent")
 logger.setLevel(logging.INFO)
 
+from app.services.llm_resilience import LLM_UNAVAILABLE_FLAG
+
 class CoordinatorAgent:
     """
     Claude SDK Coordinator Agent:
@@ -26,6 +28,147 @@ class CoordinatorAgent:
     - Project Context & Tenant Isolation
     - Pop-Up Warning Triggering & Human Approval Gating
     """
+
+    @staticmethod
+    def _describe_operations(plan: Dict[str, Any]) -> str:
+        """Plain-language summary of what the plan would actually do, built from its own operations."""
+        lines = []
+        for op in plan.get("operations") or []:
+            if op.get("status") == "already_done":
+                continue
+            action = str(op.get("op") or "step").replace("_", " ")
+            target = (
+                op.get("permission_set_label") or op.get("permission_set_name")
+                or op.get("license_developer_name") or op.get("profile_name") or op.get("role_name")
+            )
+            who = op.get("username_or_email") or plan.get("target_user_id")
+            piece = action
+            if target:
+                piece += f" '{target}'"
+            if who:
+                piece += f" for {who}"
+            lines.append(piece)
+        if not lines:
+            return plan.get("plan_summary") or "Review the plan on the ticket before anything is changed."
+        return "In Salesforce: " + "; ".join(lines) + "."
+
+    @staticmethod
+    def _reporter(ticket: Dict[str, Any]) -> Dict[str, Optional[str]]:
+        """Who raised the ticket, so approval mail can be sent on their behalf."""
+        fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
+        reporter = fields.get("reporter") or ticket.get("reporter") or {}
+        if not isinstance(reporter, dict):
+            return {"email": None, "name": None}
+        return {
+            "email": reporter.get("emailAddress") or reporter.get("email"),
+            "name": reporter.get("displayName") or reporter.get("name"),
+        }
+
+    @staticmethod
+    def _reporter_email(ticket: Dict[str, Any]) -> Optional[str]:
+        return CoordinatorAgent._reporter(ticket)["email"]
+
+    async def _route_approval_request(
+        self,
+        issue_key: str,
+        ticket: Dict[str, Any],
+        plan_hash: str,
+        title: str,
+        action_summary: Optional[str] = None,
+        risk_notes: Optional[List[str]] = None,
+        required_level: int = 1,
+        project_key: Optional[str] = None,
+        fallback_comment: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Asks the people who can actually approve this, resolved from the connected Salesforce org and
+        Jira account. Never raises: a routing failure must not stop the ticket being gated.
+        """
+        from app.services.approval_request_service import ApprovalRoutingError, approval_request_service
+
+        try:
+            routed = await approval_request_service.request_approval(
+                issue_key=issue_key,
+                plan_hash=plan_hash,
+                title=title,
+                jira_project_key=project_key,
+                requester_email=self._reporter(ticket)["email"],
+                requester_name=self._reporter(ticket)["name"],
+                action_summary=action_summary,
+                risk_notes=risk_notes or [],
+                required_level=required_level,
+            )
+            logger.info(
+                "[Coordinator] Approval for %s sent to %s", issue_key,
+                ", ".join(a["name"] for a in routed["approvers"]) or "nobody",
+            )
+            return {"routed": True, **routed}
+        except ApprovalRoutingError as e:
+            logger.error(f"[Coordinator] No approver could be found for {issue_key}: {e}")
+            message = (
+                f"{fallback_comment or 'This ticket needs human approval before anything is changed.'}\n\n"
+                f"**No approver could be found automatically.** {e}\n\n"
+                "Add an administrator to the Jira project, or record one in the connected Salesforce org, "
+                "then run this ticket again. Nothing has been changed."
+            )
+            try:
+                await jira_service.add_comment(issue_key, message)
+            except Exception as comment_err:
+                logger.warning(f"[Coordinator] Could not post the no-approver notice for {issue_key}: {comment_err}")
+            return {"routed": False, "error": str(e)}
+        except Exception as e:
+            logger.error(f"[Coordinator] Approval routing failed for {issue_key}: {e}", exc_info=True)
+            if fallback_comment:
+                try:
+                    await jira_service.add_comment(issue_key, fallback_comment)
+                except Exception:
+                    pass
+            return {"routed": False, "error": str(e)}
+
+    async def _licence_already_refused(self, res: Any, req: Any, issue_key: str) -> Optional[str]:
+        """
+        Salesforce publishes no mapping between user licences and permission set licences, so
+        this relies on what the connected org has already demonstrated. Returns a plain reason
+        when it has refused this pairing before, otherwise None.
+        """
+        from app.services.approver_directory_service import approver_directory_service
+        from app.services.license_compatibility_service import license_compatibility_service
+
+        user_licence = (res.user_data or {}).get("UserLicenseName")
+        required = [lic.get("DeveloperName") for lic in (res.required_licenses or []) if lic.get("DeveloperName")]
+        if not user_licence or not required:
+            return None
+
+        identity = await approver_directory_service.get_connection_identity()
+        org_id = identity.salesforce_org_id
+        if not org_id:
+            return None
+
+        person = (res.user_data or {}).get("Username") or req.user_email or "This user"
+        for psl in required:
+            reason = await license_compatibility_service.blocking_reason(org_id, user_licence, psl, person=person)
+            if reason:
+                logger.info(f"[Coordinator] {issue_key} blocked before approval: {reason}")
+                return reason
+        return None
+
+    async def _request_clarification(self, issue_key: str, reasons: List[str], family: Optional[str] = None) -> Dict[str, Any]:
+        """Ask the requester to resolve ambiguity BEFORE any plan, approval or write. Zero changes are made."""
+        comment = access_comment_service.format_needs_info_comment([], reasons)
+        await jira_service.add_comment(issue_key, comment)
+        try:
+            set_execution_context(actor="coordinator")
+            await jira_service.transition_issue(issue_key, "Needs Info")
+        except Exception as ex:
+            logger.warning(f"[Coordinator] Could not transition {issue_key} to Needs Info: {ex}")
+        return {
+            "success": False,
+            "status": "needs_info",
+            "issue_key": issue_key,
+            "family": family,
+            "ambiguities": reasons,
+            "message": "The ticket is unclear, so nothing was changed. Questions sent to the requester: " + " ".join(reasons),
+        }
 
     async def coordinate_access_ticket(self, issue_key: str) -> Dict[str, Any]:
         """
@@ -45,7 +188,11 @@ class CoordinatorAgent:
 
         # 2. Extract AccessRequest
         agent_run_store.update_step(run_id, 1, "running", "Extracting Access Control parameters...")
-        req = access_extractor_service.extract(ticket)
+        req = await access_extractor_service.extract_async(ticket)
+        if LLM_UNAVAILABLE_FLAG in (req.missing_fields or []):
+            msg = "The AI service is temporarily unavailable, so this ticket was not processed. It will be retried; nothing was changed."
+            agent_run_store.fail_run(run_id, msg)
+            return {"success": False, "status": "retry_later", "retryable": True, "issue_key": issue_key, "message": msg}
         logger.info(f"[Coordinator] Extracted AccessRequest: Family={req.family}, Missing={req.missing_fields}")
 
         # 3. Check for missing required fields
@@ -56,6 +203,11 @@ class CoordinatorAgent:
             set_execution_context(actor="coordinator")
             await jira_service.transition_issue(issue_key, "Needs Info")
             return {"success": False, "status": "needs_info", "missing_fields": req.missing_fields, "error": f"Missing required fields: {', '.join(req.missing_fields)}"}
+
+        reasons = access_extractor_service.clarification_reasons(req)
+        if reasons:
+            agent_run_store.fail_run(run_id, "Needs clarification from the requester: " + " ".join(reasons))
+            return await self._request_clarification(issue_key, reasons, req.family)
 
         if req.family == "field_access":
             msg = (
@@ -74,6 +226,29 @@ class CoordinatorAgent:
         logger.info(f"[Coordinator] Resolution Result: Success={res.success}, Ambiguities={res.ambiguity_errors}, Missing={res.missing_records}")
         agent_run_store.update_step(run_id, 2, "completed", f"Org Resolution: UserFound={res.user_found}, Ambiguities={len(res.ambiguity_errors)}")
 
+        # 4b. Stop here if this org has already shown that this licence pairing cannot work.
+        # Asking someone to approve a change that is certain to be refused wastes their time.
+        licence_block = await self._licence_already_refused(res, req, issue_key)
+        if licence_block:
+            agent_run_store.fail_run(run_id, licence_block)
+            await jira_service.add_comment(
+                issue_key,
+                f"**[NexusOps] This cannot be done as asked**\n\n{licence_block}\n\n"
+                "Nothing has been changed, and no approval was requested. "
+                "A different permission set, or a licence change for this user, is needed first."
+            )
+            try:
+                set_execution_context(actor="coordinator")
+                await jira_service.transition_issue(issue_key, "Needs Human")
+            except Exception as ex:
+                logger.warning(f"[Coordinator] Could not transition {issue_key}: {ex}")
+            return {
+                "success": False,
+                "status": "blocked_by_license",
+                "issue_key": issue_key,
+                "message": licence_block,
+            }
+
         # 5. Build Execution Plan
         agent_run_store.update_step(run_id, 3, "running", "Synthesizing execution plan & evaluating governance rules...")
         plan = access_plan_builder_service.build_plan(issue_key, req, res, project_config)
@@ -91,7 +266,7 @@ class CoordinatorAgent:
             await agent_run_store.save_pending_plan(issue_key, plan)
             await agent_run_store.save_pending_plan(plan_id, plan)
             from app.services.approval_store import approval_store
-            approval_store.stage_pending_plan(issue_key, plan)
+            plan["plan_hash"] = approval_store.stage_pending_plan(issue_key, plan)
             tier_num = plan.get("tier", 2)
             tier_str = f"Tier {tier_num}"
             agent_run_store.approval_run(run_id, effort="Medium" if tier_num <= 2 else "High", risk=f"{tier_str} Approval Gated")
@@ -100,6 +275,17 @@ class CoordinatorAgent:
 
             raw_fields = ticket.get("fields", {}) if isinstance(ticket, dict) else {}
             t_summary = raw_fields.get("summary") or ticket.get("summary") or f"Ticket {issue_key}"
+
+            routing = await self._route_approval_request(
+                issue_key=issue_key,
+                ticket=ticket,
+                plan_hash=plan.get("plan_hash") or "",
+                title=t_summary,
+                action_summary=self._describe_operations(plan),
+                risk_notes=plan.get("approval_reasons") or ([plan.get("plan_summary")] if plan.get("plan_summary") else []),
+                required_level=2 if (str(plan.get("env", "")).lower().startswith("prod") or tier_num >= 3) else 1,
+                project_key=project_id if isinstance(project_id, str) else None,
+            )
             t_priority = (raw_fields.get("priority", {}).get("name") if isinstance(raw_fields.get("priority"), dict) else ticket.get("priority")) or "P1"
 
             try:
@@ -122,6 +308,7 @@ class CoordinatorAgent:
                 "status": "requires_approval",
                 "plan": plan,
                 "requires_approval": True,
+                "approval_routing": routing,
                 "error": plan.get("plan_summary")
             }
 
@@ -309,7 +496,16 @@ class CoordinatorAgent:
                 if code_engineering_agent.is_code_engineering_task(ticket):
                     logger.info(f"[Coordinator] Ticket {issue_key} identified as code/repo-dependent task; bypassing Access Control short-circuit.")
                 else:
-                    req = access_extractor_service.extract(ticket)
+                    req = await access_extractor_service.extract_async(ticket)
+                    if req and LLM_UNAVAILABLE_FLAG in (req.missing_fields or []):
+                        # Could not ask the model: do NOT classify, post to Jira, or transition. Retry later.
+                        msg = "The AI service is temporarily unavailable, so this ticket was not processed. It will be retried; nothing was changed."
+                        logger.error(f"[Coordinator] LLM unavailable while interpreting {issue_key}; deferring (no routing, no Jira changes).")
+                        return {"status": "retry_later", "retryable": True, "issue_key": issue_key, "message": msg}
+                    reasons = access_extractor_service.clarification_reasons(req) if req and req.family != "other" else []
+                    if reasons:
+                        logger.info(f"[Coordinator] {issue_key} is ambiguous; asking requester before acting: {reasons}")
+                        return await self._request_clarification(issue_key, reasons, req.family)
                     if req and req.family and req.family != "other":
                         logger.info(f"[Coordinator] Routing ticket {issue_key} to Access Control Pipeline (Family: {req.family})")
                         if req.missing_fields:
@@ -574,8 +770,11 @@ class CoordinatorAgent:
         # Notify Jira
         set_execution_context(actor="coordinator", env="sandbox")
         await jira_service.update_status(issue_key, "Pending Approval")
-        await jira_service.add_comment(
-            issue_key,
+
+        raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
+        summary = raw_fields.get("summary") or ticket.get("summary") or f"Incident {issue_key}"
+
+        legacy_comment = (
             f"⚠️ **TIER 2 (L2) HUMAN PERMISSION REQUIRED**\n\n"
             f"**Project Context:** `{project_id}`\n"
             f"**Security Risk Score:** `{classification.security_eval.security_risk_score}/10` (Medium/High)\n"
@@ -584,9 +783,27 @@ class CoordinatorAgent:
             f"{sheet_breakdown_md}\n"
             f"👉 *Action Required: Review warning details and grant permission in the Resolution Workspace Pop-Up Modal to initiate Salesforce execution.*"
         )
-
-        raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
-        summary = raw_fields.get("summary") or ticket.get("summary") or f"Incident {issue_key}"
+        approval_routing = await self._route_approval_request(
+            issue_key=issue_key,
+            ticket=ticket,
+            plan_hash=plan_hash,
+            title=summary,
+            action_summary=(
+                f"{len(proposed_steps_dict)} step(s) in Salesforce for project {project_id}."
+                + (sheet_breakdown_md or "")
+            ),
+            risk_notes=[
+                classification.security_eval.security_warning_notes or "Elevated change requiring human review.",
+                f"Security risk score {classification.security_eval.security_risk_score}/10, "
+                f"agent effort score {classification.agent_effort_eval.agent_effort_score}/10.",
+            ],
+            required_level=2 if (
+                classification.security_eval.is_privilege_escalation
+                or classification.security_eval.security_risk_score >= 8
+            ) else 1,
+            project_key=project_id if isinstance(project_id, str) else None,
+            fallback_comment=legacy_comment,
+        )
 
         notification_service.add_notification(
             ticket_id=issue_key,
@@ -613,6 +830,7 @@ class CoordinatorAgent:
             "specialist_agent": classification.specialist_agent,
             "twin_ticket_id": classification.twin_ticket_id,
             "security_warning": classification.security_eval.security_warning_notes,
+            "approval_routing": approval_routing,
             "operations": proposed_steps_dict,
             "proposed_plan": proposed_steps_dict,
             "classification": classification_dict

@@ -18,13 +18,13 @@ export class ApiError extends Error {
 }
 
 function getAuthHeaders() {
+  // The session is an httpOnly cookie sent automatically with every request. A Bearer token is
+  // still accepted for API clients. The old X-API-Key path is gone: those keys were hardcoded
+  // in the backend and have been removed.
   const headers = {};
-  const apiKey = import.meta.env?.VITE_API_KEY || localStorage.getItem('ams_api_key') || null;
   const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
-  } else if (apiKey) {
-    headers['X-API-Key'] = apiKey;
   }
   return headers;
 }
@@ -37,6 +37,7 @@ async function api(path, opts = {}) {
     ...opts.headers
   };
   const res = await fetch(`${BACKEND_API_URL}${path}`, {
+    credentials: 'include',
     ...opts,
     headers
   });
@@ -463,6 +464,103 @@ export const apiService = {
 
   formatSalesforceUrl(id, rawUrl) {
     return formatSalesforceUrl(id, rawUrl);
+  },
+
+  // ---------------------------------------------------------------- Console sign-in
+
+  async getSignInMethods() {
+    return await api('/auth/providers').catch(() => ({ local: true, salesforce: false }));
+  },
+
+  async getCurrentUser() {
+    return await api('/auth/me');
+  },
+
+  async login(email, password) {
+    return await api('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    });
+  },
+
+  async logout() {
+    return await api('/auth/logout', { method: 'POST' }).catch(() => ({ status: 'signed_out' }));
+  },
+
+  async changePassword(currentPassword, newPassword) {
+    return await api('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
+    });
+  },
+
+  salesforceSignInUrl(nextPath = '/') {
+    return `${BACKEND_API_URL}/auth/salesforce/start?next=${encodeURIComponent(nextPath)}`;
+  },
+
+  async listConsoleUsers() {
+    return await api('/auth/users');
+  },
+
+  async createConsoleUser(payload) {
+    return await api('/auth/users', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async setConsoleUserRole(userId, roleOverride) {
+    return await api(`/auth/users/${userId}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role_override: roleOverride })
+    });
+  },
+
+  async setConsoleUserActive(userId, isActive) {
+    return await api(`/auth/users/${userId}/active`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive })
+    });
+  },
+
+  async resyncConsoleUserRole(userId) {
+    return await api(`/auth/users/${userId}/resync-role`, { method: 'POST' });
+  },
+
+  // ---------------------------------------------------------------- Human approval routing
+  // Approvers are resolved by the backend from the connected Salesforce org and Jira account.
+
+  async openApprovalFromLink(requestId, token) {
+    return await api('/approvals/link/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ request_id: requestId, token })
+    });
+  },
+
+  async getMyApprovals() {
+    return await api('/approvals/mine').catch(() => []);
+  },
+
+  async getApproverDirectory({ projectKey = null, requesterEmail = null, refresh = false } = {}) {
+    const params = new URLSearchParams();
+    if (projectKey) params.append('project_key', projectKey);
+    if (requesterEmail) params.append('requester_email', requesterEmail);
+    if (refresh) params.append('refresh', 'true');
+    const qs = params.toString();
+    return await api(`/approvals/directory${qs ? `?${qs}` : ''}`);
+  },
+
+  async refreshApproverDirectory() {
+    return await api('/approvals/directory/refresh', { method: 'POST' });
+  },
+
+  async decideApproval(requestId, { decision, comments = null, expectedPlanHash = null }) {
+    if (!requestId) throw new Error('requestId is required');
+    return await api(`/approvals/${requestId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({
+        decision,
+        comments,
+        expected_plan_hash: expectedPlanHash
+      })
+    });
   },
 
   async getTicketGuidance(issueKey) {

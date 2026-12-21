@@ -10,6 +10,9 @@ import {
   Bell,
   History,
   ShieldCheck,
+  ClipboardCheck,
+  LogOut,
+  UserCog,
   Plug,
   ChevronLeft,
   ChevronRight,
@@ -17,11 +20,15 @@ import {
 } from 'lucide-react';
 import { useTickets } from '../../hooks/useTickets';
 import { apiService } from '../../services/apiService';
+import { useAuth } from '../../context/AuthContext';
 
 export function Sidebar({ isOpen = true, onToggle, onClose }) {
   const { tickets } = useTickets();
+  const { user, logout } = useAuth();
   const location = useLocation();
   const [unreadNotifs, setUnreadNotifs] = useState(0);
+  // Approval requests addressed to the signed-in user, so the badge is personal rather than global.
+  const [approvalCount, setApprovalCount] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -31,11 +38,20 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
         if (isMounted) setUnreadNotifs(count);
       } catch (err) {}
     };
+    const fetchApprovals = async () => {
+      try {
+        const mine = await apiService.getMyApprovals();
+        if (isMounted) setApprovalCount(Array.isArray(mine) ? mine.length : 0);
+      } catch (err) {}
+    };
     fetchUnread();
+    fetchApprovals();
     const interval = setInterval(fetchUnread, 3000);
+    const approvalsInterval = setInterval(fetchApprovals, 30000);
     return () => {
       isMounted = false;
       clearInterval(interval);
+      clearInterval(approvalsInterval);
     };
   }, []);
 
@@ -54,8 +70,10 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
       badge: hasAlerts ? String(totalAlerts) : null,
       badgeAlert: hasAlerts
     },
+    { to: "/approvals", label: "Approvals", icon: ClipboardCheck, badge: approvalCount ? String(approvalCount) : null },
     { to: "/history", label: "Audit History", icon: History },
     { to: "/effort-benchmark", label: "Effort Benchmark", icon: BarChart3 },
+    { to: "/users", label: "Console Accounts", icon: UserCog, adminOnly: true },
     { to: "/governance", label: "Governance", icon: ShieldCheck },
     { to: "/integrations", label: "GitHub Integrations", icon: Plug }
   ];
@@ -109,7 +127,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
         {/* Minimal Navigation List with Lucide Icons */}
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-0.5">
           <nav className="space-y-1">
-            {navItems.map((item) => {
+            {navItems.filter((item) => !item.adminOnly || user?.role === 'admin').map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink
@@ -169,19 +187,28 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
         </div>
 
         <div className="flex items-center gap-2.5 pt-1 border-t border-slate-200/50">
-          <img
-            alt="Alex Chen"
-            className="w-7 h-7 rounded-full object-cover ring-1 ring-purple-500/20"
-            src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80"
-            onError={(e) => {
-              e.target.onerror = null;
-              e.target.src = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80";
-            }}
-          />
-          <div className="flex flex-col min-w-0">
-            <span className="text-xs font-semibold text-slate-800 truncate">Alex Chen</span>
-            <span className="text-[10px] text-slate-400 truncate">L1 Support Engineer</span>
+          <div className="w-7 h-7 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center text-[11px] font-bold ring-1 ring-purple-500/20 shrink-0">
+            {(user?.username || user?.email || '?').trim().charAt(0).toUpperCase()}
           </div>
+          <div className="flex flex-col min-w-0 flex-1">
+            <span className="text-xs font-semibold text-slate-800 truncate">
+              {user?.username || user?.email || 'Not signed in'}
+            </span>
+            <span className="text-[10px] text-slate-400 truncate capitalize">
+              {user?.role ? user.role.replace('_', ' ') : 'No role'}
+            </span>
+          </div>
+          {user && (
+            <button
+              type="button"
+              onClick={logout}
+              title="Sign out"
+              aria-label="Sign out"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
     </aside>

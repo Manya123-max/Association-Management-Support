@@ -503,6 +503,191 @@ class PredictionActualOutcomeRecord(Base):
     tenant = relationship("Tenant", lazy="selectin")
 
 
+class GuideCache(Base):
+    """Persisted Solution Guides (keyed by a hash of the ticket content) so they survive restarts and LLM outages."""
+    __tablename__ = "guide_cache"
+
+    id = Column(String(64), primary_key=True)  # sha256 of ticket content + context signature
+    tenant_id = Column(String(64), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    payload = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, index=True)
 
 
+class ApprovalRequest(Base):
+    """
+    A request for human approval that was addressed to specific people.
+
+    Who was asked is resolved at request time from the connected Salesforce org and Jira account and
+    recorded here, together with the connection fingerprint, so an audit shows which systems the
+    approvers came from.
+    """
+    __tablename__ = "approval_requests"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"appr_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    jira_project_key = Column(String(32), nullable=True, index=True)
+    plan_hash = Column(String(64), nullable=False, index=True)
+    requested_by = Column(String(255), nullable=True)
+    title = Column(String(512), nullable=False)
+    action_summary = Column(Text, nullable=True)
+    risk_notes = Column(JSON, default=list)
+    required_level = Column(Integer, default=1, nullable=False)
+    connection_fingerprint = Column(String(32), nullable=True, index=True)
+    status = Column(String(32), default="PENDING", nullable=False, index=True)
+    decided_by = Column(String(255), nullable=True)
+    decision_comments = Column(Text, nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    audit_events = Column(JSON, default=list)
+    created_at = Column(DateTime(timezone=True), default=utc_now, index=True)
+
+    recipients = relationship(
+        "ApprovalRecipient", back_populates="request", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class ApprovalRecipient(Base):
+    """One person the approval request was sent to, and how that delivery went."""
+    __tablename__ = "approval_recipients"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"arcp_{uuid.uuid4().hex[:12]}")
+    request_id = Column(String(64), ForeignKey("approval_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    email = Column(String(255), nullable=True, index=True)
+    level = Column(Integer, default=1, nullable=False)
+    source = Column(String(64), nullable=False)
+    source_detail = Column(String(512), nullable=True)
+    jira_account_id = Column(String(128), nullable=True)
+    salesforce_user_id = Column(String(32), nullable=True)
+    channels = Column(JSON, default=dict)
+    notified_at = Column(DateTime(timezone=True), nullable=True)
+    # One-time link emailed to this person. Only the hash is stored, so the database never
+    # holds anything that could be used to open the request.
+    link_token_hash = Column(String(64), nullable=True, index=True)
+    link_token_expires_at = Column(DateTime(timezone=True), nullable=True)
+    link_token_used_at = Column(DateTime(timezone=True), nullable=True)
+
+    request = relationship("ApprovalRequest", back_populates="recipients")
+
+
+class User(Base):
+    """
+    A person who can sign in to the console.
+
+    The role is derived from the connected Salesforce org and Jira account (see RoleSyncService)
+    and only ever applied to an address the person has proven they own, so signing up with
+    someone else's email can never inherit their access.
+    """
+    __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),)
+
+    id = Column(String(64), primary_key=True, default=lambda: f"usr_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = Column(String(255), nullable=False, index=True)
+    full_name = Column(String(255), nullable=True)
+    password_hash = Column(String(255), nullable=True)      # null for accounts that only sign in with Salesforce
+    derived_role = Column(String(32), nullable=True)        # worked out from the connected systems
+    role_override = Column(String(32), nullable=True)       # set by an administrator; wins when present
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    email_verified_at = Column(DateTime(timezone=True), nullable=True)
+    must_change_password = Column(Boolean, default=False, nullable=False)
+    # Bumped on password change or deactivation so tokens already issued stop working.
+    session_version = Column(Integer, default=1, nullable=False)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
+    role_synced_at = Column(DateTime(timezone=True), nullable=True)
+    role_sources = Column(JSON, default=list)
+    invited_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    identities = relationship("UserIdentity", back_populates="user", cascade="all, delete-orphan", lazy="selectin")
+
+    @property
+    def role(self) -> str:
+        return self.role_override or self.derived_role or "viewer"
+
+    @property
+    def is_email_verified(self) -> bool:
+        return self.email_verified_at is not None
+
+
+class UserIdentity(Base):
+    """An external identity linked to a console user, e.g. their Salesforce user in a specific org."""
+    __tablename__ = "user_identities"
+    __table_args__ = (UniqueConstraint("provider", "provider_user_id", name="uq_identity_provider_user"),)
+
+    id = Column(String(64), primary_key=True, default=lambda: f"uid_{uuid.uuid4().hex[:12]}")
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider = Column(String(32), nullable=False, index=True)        # salesforce | jira | local
+    provider_user_id = Column(String(128), nullable=False)
+    provider_email = Column(String(255), nullable=True)
+    provider_org_id = Column(String(64), nullable=True, index=True)  # Salesforce organization id
+    details = Column(JSON, default=dict)
+    linked_at = Column(DateTime(timezone=True), default=utc_now)
+
+    user = relationship("User", back_populates="identities")
+
+
+class EmailOutbox(Base):
+    """
+    Mail is written here first and sent by a background worker, so a mail outage can never
+    block ticket processing and nothing is silently lost.
+    """
+    __tablename__ = "email_outbox"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"mail_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), nullable=False, index=True)
+    to_email = Column(String(255), nullable=False, index=True)
+    to_name = Column(String(255), nullable=True)
+    subject = Column(String(512), nullable=False)
+    body_text = Column(Text, nullable=False)
+    body_html = Column(Text, nullable=True)
+    # Shown as the sender's name, e.g. "Manya Vishwakarma (via ResolveNow)". The address stays
+    # the one mailbox we are allowed to send from; only the name and Reply-To change.
+    from_name = Column(String(255), nullable=True)
+    reply_to = Column(String(255), nullable=True)
+    purpose = Column(String(64), nullable=True, index=True)
+    related_type = Column(String(64), nullable=True)
+    related_id = Column(String(64), nullable=True, index=True)
+    # Stops the same message being queued twice for the same event.
+    dedupe_key = Column(String(255), nullable=True, unique=True)
+    status = Column(String(16), default="QUEUED", nullable=False, index=True)
+    attempts = Column(Integer, default=0, nullable=False)
+    last_error = Column(Text, nullable=True)
+    next_attempt_at = Column(DateTime(timezone=True), default=utc_now, index=True)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class LicenseCompatibilityNote(Base):
+    """
+    What this Salesforce org has shown about which user licences can hold which permission set
+    licences.
+
+    Salesforce exposes no queryable link between the two, so the only honest source is the org
+    itself: a refusal proves incompatibility, a successful assignment proves the opposite. Notes
+    are recorded per org, so connecting a different org starts from that org's own evidence
+    rather than inheriting assumptions.
+    """
+    __tablename__ = "license_compatibility_notes"
+    __table_args__ = (
+        UniqueConstraint(
+            "salesforce_org_id", "user_license_name", "permission_set_license",
+            name="uq_license_note_org_user_psl",
+        ),
+    )
+
+    id = Column(String(64), primary_key=True, default=lambda: f"lic_{uuid.uuid4().hex[:12]}")
+    tenant_id = Column(String(64), nullable=False, index=True)
+    salesforce_org_id = Column(String(32), nullable=False, index=True)
+    user_license_name = Column(String(128), nullable=False, index=True)
+    permission_set_license = Column(String(128), nullable=False, index=True)
+    is_compatible = Column(Boolean, nullable=False)
+    evidence = Column(Text, nullable=True)        # what Salesforce actually said
+    learned_from_ticket = Column(String(64), nullable=True)
+    observations = Column(Integer, default=1, nullable=False)
+    learned_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

@@ -26,6 +26,8 @@ from app.services.salesforce_service import salesforce_service
 from app.services.jira_service import jira_service
 from app.services.policy import PolicyEngine, PolicyDecision
 from app.services.access_extractor_service import access_extractor_service
+from app.services.guide_verifier import verify_guide
+from app.services.llm_resilience import call_llm, LLMUnavailableError, LLM_UNAVAILABLE_FLAG
 
 logger = logging.getLogger("plain_guidance_service")
 logger.setLevel(logging.INFO)
@@ -76,6 +78,15 @@ class ManualGuideResponse(BaseModel):
     evidence: ManualEvidence
     no_manual: bool = False
     similar_tickets: List[Dict[str, Any]] = Field(default_factory=list)
+    # "ok" | "unavailable": unavailable means the guide could not be generated right now (retry), not that none applies.
+    status: str = "ok"
+    # "verified" | "needs_review" | "unverified": result of checking the guide against the ticket
+    # Questions to settle with the requester before changing anything (reported by the extractor, not written by the guide model)
+    open_questions: List[str] = Field(default_factory=list)
+    verification_status: str = "unverified"
+    verification_issues: List[str] = Field(default_factory=list)
+    unavailable_reason: Optional[str] = None
+    retry_after_seconds: Optional[int] = None
 
 
 MANUAL_GUIDE_TOOL_SCHEMA = {
@@ -182,6 +193,7 @@ MANUAL_GUIDE_TOOL_SCHEMA = {
 class PlainGuidanceService:
     def __init__(self):
         self._cache: Dict[str, Dict[str, Any]] = {}
+        self._short_cache: Dict[str, Any] = {}
         self._historical_cache: Optional[List[Dict[str, Any]]] = None
         self._fallback_kb_path = Path(__file__).resolve().parent / "kb" / "ingested_kb_fallback.json"
 
@@ -262,6 +274,77 @@ class PlainGuidanceService:
         scored_matches.sort(key=lambda x: x[0], reverse=True)
         return [match[1] for match in scored_matches[:10]]
 
+    @staticmethod
+    def _db_enabled() -> bool:
+        import sys
+        return not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False))
+
+    async def _db_get(self, cache_hash: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+        if not self._db_enabled():
+            return None
+        try:
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import GuideCache
+            async with AsyncSessionLocal() as db:
+                row = await db.get(GuideCache, cache_hash)
+                return row.payload if row and row.tenant_id == tenant_id else None
+        except Exception as e:
+            logger.warning(f"Guide cache read skipped: {e}")
+            return None
+
+    async def _db_latest_for_ticket(self, ticket_id: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+        if not self._db_enabled():
+            return None
+        try:
+            from sqlalchemy import select, desc
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import GuideCache
+            async with AsyncSessionLocal() as db:
+                stmt = (select(GuideCache)
+                        .where(GuideCache.ticket_id == ticket_id, GuideCache.tenant_id == tenant_id)
+                        .order_by(desc(GuideCache.created_at)).limit(1))
+                row = (await db.execute(stmt)).scalars().first()
+                return row.payload if row else None
+        except Exception as e:
+            logger.warning(f"Guide cache fallback read skipped: {e}")
+            return None
+
+    async def _db_put(self, cache_hash: str, ticket_id: str, tenant_id: str, payload: Dict[str, Any]) -> None:
+        if not self._db_enabled():
+            return
+        try:
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import GuideCache
+            async with AsyncSessionLocal() as db:
+                row = await db.get(GuideCache, cache_hash)
+                if row:
+                    row.payload = payload
+                else:
+                    db.add(GuideCache(id=cache_hash, tenant_id=tenant_id, ticket_id=ticket_id, payload=payload))
+                await db.commit()
+        except Exception as e:
+            logger.warning(f"Guide cache write skipped: {e}")
+
+    async def _unavailable_or_stale(self, ticket_id: str, tenant_id: str, reason: str) -> Dict[str, Any]:
+        """Prefer the last saved guide for this ticket (marked stale) over an empty 'unavailable' notice."""
+        prev = await self._db_latest_for_ticket(ticket_id, tenant_id)
+        if prev and prev.get("steps"):
+            return {**prev, "status": "stale", "unavailable_reason": reason}
+        return self._unavailable_response(reason)
+
+    def _unavailable_response(self, reason: str) -> Dict[str, Any]:
+        """Not cached: the next request must try again."""
+        from app.config import settings as _s
+        return ManualGuideResponse(
+            summary="The solution guide is temporarily unavailable.",
+            before_you_start=BeforeYouStart(access_needed="", ask_if_missing=""),
+            evidence=ManualEvidence(similar_count=0),
+            no_manual=True,
+            status="unavailable",
+            unavailable_reason=reason,
+            retry_after_seconds=int(_s.llm_circuit_cooldown_seconds),
+        ).model_dump()
+
     def _load_guidance_knowledge(self) -> str:
         """Editable domain guidance (plain text) injected into the guide prompt; no code change needed to refine it."""
         try:
@@ -289,17 +372,19 @@ class PlainGuidanceService:
         issue_key: str,
         summary: str,
         description: str,
-        priority: str
+        priority: str,
+        access_req: Optional[Any] = None
     ) -> Dict[str, Any]:
         """Extracts deterministic entities, access attributes, and policy impact."""
         setup_links = self._get_setup_links()
         combined_text = f"{summary}\n{description}"
 
         # 1. Access extractor
-        access_req = access_extractor_service.extract({
-            "fields": {"summary": summary, "description": description},
-            "key": issue_key
-        })
+        if access_req is None:
+            access_req = access_extractor_service.extract({
+                "fields": {"summary": summary, "description": description},
+                "key": issue_key
+            })
 
         person_name = None
         access_name = None
@@ -1226,7 +1311,14 @@ class PlainGuidanceService:
         comments = comments if isinstance(comments, list) else []
 
         # 2. Gather Facts
-        facts = self._extract_ticket_facts(clean_key, summary, description, priority)
+        access_req = await access_extractor_service.extract_async({
+            "fields": {"summary": summary, "description": description},
+            "key": clean_key
+        })
+        if LLM_UNAVAILABLE_FLAG in (access_req.missing_fields or []):
+            return await self._unavailable_or_stale(clean_key, tenant_id, "The AI service could not be reached to interpret this ticket.")
+        facts = self._extract_ticket_facts(clean_key, summary, description, priority, access_req=access_req)
+        clarification = access_extractor_service.clarification_reasons(access_req)
         similar_tickets = self._find_similar_tickets(clean_key, summary, description)
         repo_context = await self._fetch_repo_context_for_guide(clean_key, ticket_data, tenant_id)
 
@@ -1238,14 +1330,22 @@ class PlainGuidanceService:
 
         if cache_hash in self._cache:
             return self._cache[cache_hash]
+        import time as _t
+        short = self._short_cache.get(cache_hash)
+        if short and _t.monotonic() - short[0] < settings.guide_unverified_cache_seconds:
+            return short[1]
+        persisted = await self._db_get(cache_hash, tenant_id)
+        if persisted:
+            self._cache[cache_hash] = persisted
+            return persisted
 
         # 4. Check if Anthropic API is available for dynamic LLM generation
         manual_result: Optional[ManualGuideResponse] = None
+        llm_down_reason: Optional[str] = None
+        llm_generated = False
 
         if settings.anthropic_api_key:
             try:
-                import anthropic
-                client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, timeout=25.0)
 
                 prompt_facts = {
                     "issue_key": clean_key,
@@ -1262,6 +1362,7 @@ class PlainGuidanceService:
                     },
                     "needs_approval": facts["needs_approval"],
                     "approver_role": facts["approver_role"],
+                    "open_questions": clarification,
                     "verified_setup_links": facts["setup_links"],
                     "similar_past_tickets": [
                         {
@@ -1292,48 +1393,95 @@ class PlainGuidanceService:
                     "4. If a step involves opening a page, use ONLY the URLs provided in verified_setup_links. Never guess URLs.\n"
                     "5. For standard IT operations (such as user creation, reactivation, deactivation, permission set assignment, or custom field creation), provide the standard verified Salesforce Setup navigation steps using verified_setup_links. When repository_context is provided, ground the steps in the exact repository name, file paths, components, permission sets, custom permissions, Apex classes, or LWC files inspected in repository_context. If the ticket is completely unmapped and has no repository_context, set no_manual: true.\n"
                     "6. FIRST work out exactly what the requester is asking for: who needs it, on which object and field, and read or edit. Every step must achieve exactly that and nothing else. Do NOT create a new permission set, profile, field or any other record unless the ticket explicitly asks for one. Do NOT invent a permission set name from the ticket title.\n"
+                    "6b. If open_questions is not empty, the FIRST step must be to settle those questions with the requester on the ticket before changing anything, and later steps must say which answer changes what to do.\n"
                     "7. Use the Salesforce access guidance below to choose the right mechanism and procedure for the request type. If it conflicts with your own habits, follow the guidance.\n"
                     f"<salesforce_access_guidance>\n{self._load_guidance_knowledge()}\n</salesforce_access_guidance>\n"
                     "8. Respond with ONLY a single valid JSON object (no markdown fences, no commentary, no trailing commas). Escape all double quotes (\\\") and newlines (\\n) inside JSON string values. The JSON must match this schema:\n"
                     f"{schema_json}"
                 )
 
-                response = await client.messages.create(
-                    model=settings.anthropic_model,
-                    max_tokens=4096,
-                    system=system_prompt,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": f"Here are the FACTS for ticket {clean_key}:\n{json.dumps(prompt_facts, indent=2)}"
-                        }
+                async def _generate(feedback: Optional[str] = None) -> Optional[ManualGuideResponse]:
+                    user_msg = f"Here are the FACTS for ticket {clean_key}:\n{json.dumps(prompt_facts, indent=2)}"
+                    if feedback:
+                        user_msg += (
+                            "\n\nA reviewer found these problems in your previous guide. Write the guide again and fix them, "
+                            f"changing nothing else that was correct:\n{feedback}"
+                        )
+                    response = await call_llm(
+                        "execute",
+                        max_tokens=4096,
+                        system=system_prompt,
+                        messages=[{"role": "user", "content": user_msg}]
+                    )
+                    text_parts = [
+                        block.text for block in response.content
+                        if getattr(block, "type", "") == "text" and getattr(block, "text", None)
                     ]
-                )
+                    if not text_parts:
+                        return None
+                    out = ManualGuideResponse.model_validate(self._parse_json_response("\n".join(text_parts)))
+                    out.similar_tickets = similar_tickets[:5]
+                    return out
 
-                text_parts = [
-                    block.text for block in response.content
-                    if getattr(block, "type", "") == "text" and getattr(block, "text", None)
-                ]
-                if text_parts:
-                    raw_payload = self._parse_json_response("\n".join(text_parts))
-                    manual_result = ManualGuideResponse.model_validate(raw_payload)
-                    manual_result.similar_tickets = similar_tickets[:5]
+                manual_result = await _generate()
+                llm_generated = bool(manual_result and manual_result.steps)
+                if manual_result and manual_result.steps and settings.guide_verifier_enabled:
+                    entities = [("object", (facts.get("field_access") or {}).get("object_name")),
+                                ("field", (facts.get("field_access") or {}).get("field_name")),
+                                ("permission set", facts.get("access_name") if not facts.get("field_access") else None)]
+                    ticket_text = f"{summary}\n{description}"
+                    verdict = await verify_guide(ticket_text, entities, manual_result.model_dump())
+                    retries = 0
+                    while verdict.status == "needs_review" and retries < settings.guide_verifier_max_retries:
+                        retries += 1
+                        try:
+                            retry = await _generate("\n".join(f"- {i}" for i in verdict.issues))
+                        except LLMUnavailableError:
+                            break
+                        if not retry or not retry.steps:
+                            break
+                        manual_result = retry
+                        verdict = await verify_guide(ticket_text, entities, manual_result.model_dump())
+                    manual_result.verification_status = verdict.status
+                    manual_result.verification_issues = verdict.issues
 
+            except LLMUnavailableError as e:
+                llm_down_reason = str(e)
+                logger.warning(f"Claude manual generation unavailable: {e}")
             except Exception as e:
                 logger.warning(f"Claude manual generation failed, falling back to deterministic facts: {e}")
+        else:
+            llm_down_reason = "ANTHROPIC_API_KEY is not configured."
+
+        # LLM could not be reached AND no verified deterministic pattern applies -> say so; never emit a guess.
+        has_verified_pattern = bool(
+            facts.get("is_access_action") or facts.get("is_user_creation") or facts.get("is_user_reactivate")
+            or facts.get("is_user_deactivate") or repo_context
+        )
+        if not manual_result and llm_down_reason and not has_verified_pattern:
+            return await self._unavailable_or_stale(clean_key, tenant_id, llm_down_reason)
 
         # 5. Deterministic Fallback if LLM was skipped or failed or returned empty steps for standard action
         if not manual_result or (manual_result.no_manual and len(manual_result.steps) == 0 and (facts.get("is_access_action") or facts.get("is_user_creation") or facts.get("is_user_reactivate") or facts.get("is_user_deactivate") or facts.get("is_schema_action") or repo_context)):
             manual_result = self._build_deterministic_manual(
                 clean_key, summary, description, facts, similar_tickets, repo_context=repo_context
             )
+            llm_generated = False
+            manual_result.verification_status = "not_applicable"  # fixed, pre-verified procedure; nothing to check
 
         # 6. Sanitize links & enforce safety
+        manual_result.open_questions = clarification
         manual_result = self._sanitize_and_validate_links(manual_result)
         result_dict = manual_result.model_dump()
 
         # Cache response
+        if result_dict.get("verification_status") in ("needs_review", "unverified") and llm_generated:
+            # Not yet trustworthy: keep briefly (caps LLM cost) but do not persist, so the next look can improve it.
+            import time as _t
+            self._short_cache[cache_hash] = (_t.monotonic(), result_dict)
+            return result_dict
         self._cache[cache_hash] = result_dict
+        await self._db_put(cache_hash, clean_key, tenant_id, result_dict)
         return result_dict
 
 

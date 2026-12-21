@@ -8,6 +8,7 @@ export function ResolutionGuidanceCard({
   onClose,
   onExecuteAgent,
   onOpenPasswordModal,
+  onRetry,
   isExecuting = false
 }) {
   const [completedSteps, setCompletedSteps] = useState({});
@@ -447,7 +448,52 @@ export function ResolutionGuidanceCard({
           Steps
         </h3>
 
-        {data.noManual ? (
+        {data.openQuestions && data.openQuestions.length > 0 && (
+          <div className="p-3 bg-blue-50 rounded-lg border border-blue-200 text-xs text-blue-900 space-y-1" role="note">
+            <p className="font-semibold">Confirm with the requester before changing anything:</p>
+            <ul className="list-disc pl-5">
+              {data.openQuestions.map((q, i) => <li key={i}>{q}</li>)}
+            </ul>
+          </div>
+        )}
+        {data.verificationStatus === 'needs_review' && (
+          <div className="p-3 bg-amber-50 rounded-lg border border-amber-300 text-xs text-amber-900 space-y-1" role="alert">
+            <p className="font-semibold">Review this guide before following it.</p>
+            <p>An automatic check found possible differences between this guide and the ticket:</p>
+            <ul className="list-disc pl-5">
+              {data.verificationIssues.map((issue, i) => <li key={i}>{issue}</li>)}
+            </ul>
+          </div>
+        )}
+        {data.verificationStatus === 'unverified' && data.status === 'ok' && !data.noManual && data.steps.length > 0 && (
+          <p className="text-[11px] text-gray-500">This guide could not be automatically checked against the ticket.</p>
+        )}
+        {data.status === 'stale' && (
+          <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-xs text-amber-900" role="status">
+            Showing the last saved guide for this ticket. The AI service could not be reached to refresh it.
+            {onRetry && (
+              <button type="button" onClick={onRetry} className="ml-2 underline font-semibold cursor-pointer">Refresh</button>
+            )}
+          </div>
+        )}
+        {data.status === 'unavailable' ? (
+          <div className="p-4 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900 leading-relaxed space-y-2" role="status">
+            <p className="font-semibold">The solution guide is temporarily unavailable.</p>
+            <p>
+              The AI service could not be reached, so no guide was generated. This does not mean there is no guide for this ticket.
+              {data.retryAfterSeconds ? ` Please try again in about ${data.retryAfterSeconds} seconds.` : ' Please try again shortly.'}
+            </p>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition-colors cursor-pointer"
+              >
+                Try again
+              </button>
+            )}
+          </div>
+        ) : data.noManual ? (
           <div className="p-4 bg-gray-50 rounded-xl border border-gray-200/80 text-xs text-gray-600 leading-relaxed space-y-1">
             <p className="font-semibold text-gray-800">
               We do not have a verified step-by-step manual for this specific ticket yet.
