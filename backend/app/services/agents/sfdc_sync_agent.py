@@ -42,7 +42,7 @@ class SFDCDataSyncAgent:
     Ensures bidirectional metadata alignment between Salesforce Cases and Jira Cloud.
     """
     def __init__(self):
-        self.model = getattr(settings, "anthropic_model", "claude-sonnet-4-5-20250929")
+        self.model = getattr(settings, "anthropic_model", "claude-sonnet-5-5")
 
     def _get_anthropic_client(self):
         if settings.anthropic_api_key:

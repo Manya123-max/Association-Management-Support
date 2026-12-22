@@ -1,122 +1,170 @@
 import hmac
 import hashlib
+import logging
 import time
 import jwt
 from typing import Dict, Any, List, Optional
 from fastapi import Request, HTTPException, Security, Depends, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.config import settings
 
-JWT_SECRET = getattr(settings, "jwt_secret", "nexusops_secure_jwt_secret_key_2026")
+logger = logging.getLogger(__name__)
+
+JWT_SECRET = getattr(settings, "jwt_secret", "") or ""
 JWT_ALGORITHM = "HS256"
 
 security_bearer = HTTPBearer(auto_error=False)
-security_apikey = APIKeyHeader(name="X-API-Key", auto_error=False)
 
-# Seeded User Store (Per-user API Keys hashed with SHA256)
-# Roles: viewer, operator, approver, admin
-USER_DATABASE = {
-    "admin_key_hash_value": {
-        "id": "usr_admin_01",
-        "username": "admin_user",
-        "email": "admin@company.com",
-        "role": "admin"
-    },
-    "approver_key_hash_value": {
-        "id": "usr_approver_01",
-        "username": "approver_user",
-        "email": "approver@company.com",
-        "role": "approver"
-    },
-    "operator_key_hash_value": {
-        "id": "usr_operator_01",
-        "username": "operator_user",
-        "email": "operator@company.com",
-        "role": "operator"
-    },
-    "viewer_key_hash_value": {
-        "id": "usr_viewer_01",
-        "username": "viewer_user",
-        "email": "viewer@company.com",
-        "role": "viewer"
+def _require_jwt_secret() -> str:
+    """Refuse to sign/verify JWTs with an empty or trivially short secret (tokens would be forgeable)."""
+    if len(JWT_SECRET) < 16:
+        raise HTTPException(status_code=401, detail="Bearer authentication is not configured on this server.")
+    return JWT_SECRET
+
+def create_access_token(user: Any, expires_in: Optional[int] = None) -> str:
+    """
+    Mints a session token for a console account. `sv` carries the account's session version, so
+    changing a password or deactivating an account invalidates tokens already issued.
+    """
+    seconds = expires_in if expires_in is not None else settings.auth_access_token_minutes * 60
+    payload = {
+        "sub": user.id,
+        "username": user.full_name or user.email,
+        "email": user.email,
+        "role": user.role,
+        "tenant_id": user.tenant_id,
+        "sv": int(user.session_version or 1),
+        "iat": int(time.time()),
+        "exp": int(time.time()) + seconds,
     }
-}
+    return jwt.encode(payload, _require_jwt_secret(), algorithm=JWT_ALGORITHM)
 
-# Pre-hashed lookup keys for standard test keys
-RAW_API_KEYS = {
-    "nexus_admin_key_2026": "admin",
-    "nexus_approver_key_2026": "approver",
-    "nexus_operator_key_2026": "operator",
-    "nexus_viewer_key_2026": "viewer"
-}
 
-def hash_key(key: str) -> str:
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()
-
-def create_jwt_token(user_id: str, username: str, email: str, role: str, expires_in: int = 3600) -> str:
+def create_jwt_token(user_id: str, username: str, email: str, role: str, tenant_id: str = "tenant_default", expires_in: int = 3600) -> str:
     payload = {
         "sub": user_id,
         "username": username,
         "email": email,
         "role": role,
+        "tenant_id": tenant_id,
         "iat": int(time.time()),
         "exp": int(time.time()) + expires_in
     }
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    return jwt.encode(payload, _require_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 def decode_jwt_token(token: str) -> Dict[str, Any]:
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(token, _require_jwt_secret(), algorithms=[JWT_ALGORITHM], options={"require": ["exp", "sub"]})
         return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token has expired")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid authentication token")
 
+async def _user_from_session_token(token: str) -> Dict[str, Any]:
+    """Validates a session token against the live account, not just the signature."""
+    payload = decode_jwt_token(token)
+    user_id = payload.get("sub")
+
+    try:
+        from app.services.identity.user_service import user_service
+        user = await user_service.get_by_id(user_id) if user_id else None
+    except Exception as e:  # database unavailable
+        logger.error("Could not load the signed-in account: %s", e)
+        raise HTTPException(status_code=503, detail="Sign-in cannot be verified right now. Please try again.")
+
+    if user is None:
+        # A token for an account that predates the user store, or one that has been deleted.
+        raise HTTPException(status_code=401, detail="Your session is no longer valid. Please sign in again.")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account has been deactivated.")
+    if int(payload.get("sv", 0)) != int(user.session_version or 1):
+        raise HTTPException(status_code=401, detail="Your session has ended. Please sign in again.")
+
+    return {
+        "id": user.id,
+        "username": user.full_name or user.email,
+        "email": user.email,
+        "role": user.role,
+        "tenant_id": user.tenant_id,
+        "must_change_password": bool(user.must_change_password),
+    }
+
+
 async def get_current_user(
+    request: Request,
     bearer: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
-    api_key: Optional[str] = Depends(security_apikey)
 ) -> Dict[str, Any]:
     """
-    Unified Authentication Dependency. Accepts Bearer JWT token or X-API-Key header.
-    Raises HTTP 401 if unauthenticated.
+    Unified authentication. Accepts the session cookie set at sign-in, or a Bearer token for
+    API clients. Tenant context always comes from the validated account, never from a parameter.
     """
+    session_cookie = request.cookies.get(settings.auth_cookie_name) if request else None
+    if session_cookie:
+        return await _user_from_session_token(session_cookie)
+
     if bearer and bearer.credentials:
-        payload = decode_jwt_token(bearer.credentials)
-        return {
-            "id": payload.get("sub"),
-            "username": payload.get("username"),
-            "email": payload.get("email"),
-            "role": payload.get("role")
-        }
+        return await _user_from_session_token(bearer.credentials)
 
-    if api_key:
-        role = RAW_API_KEYS.get(api_key)
-        if role:
-            return {
-                "id": f"usr_{role}_01",
-                "username": f"{role}_user",
-                "email": f"{role}@company.com",
-                "role": role
-            }
-        
-        hashed = hash_key(api_key)
-        user = USER_DATABASE.get(hashed)
-        if user:
-            return user
-
+    # The only way in without a session, and only in local development: config.validate_secrets
+    # refuses to start outside development while this is on.
     if getattr(settings, "allow_dev_auth_fallback", False):
         return {
             "id": "usr_admin_01",
             "username": "admin_user",
             "email": "admin@company.com",
-            "role": "admin"
+            "role": "admin",
+            "tenant_id": "tenant_default"
         }
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Authentication required. Provide a valid Bearer token or X-API-Key header."
     )
+
+async def get_current_user_optional(
+    request: Request,
+    bearer: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
+) -> Optional[Dict[str, Any]]:
+    """Like get_current_user, but returns None instead of refusing when nobody is signed in."""
+    try:
+        return await get_current_user(request, bearer)
+    except HTTPException:
+        return None
+
+
+def create_scoped_token(purpose: str, claims: Dict[str, Any], expires_in: int) -> str:
+    """A token that authorises one narrow thing, such as reviewing a single approval request."""
+    payload = {**claims, "purpose": purpose, "iat": int(time.time()), "exp": int(time.time()) + expires_in}
+    return jwt.encode(payload, _require_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+
+def decode_scoped_token(token: str, purpose: str) -> Dict[str, Any]:
+    try:
+        payload = jwt.decode(token, _require_jwt_secret(), algorithms=[JWT_ALGORITHM], options={"require": ["exp"]})
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="This link has expired. Please open the request from the console.")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="This link is not valid.")
+    if payload.get("purpose") != purpose:
+        raise HTTPException(status_code=401, detail="This link is not valid for that action.")
+    return payload
+
+
+async def get_current_tenant_id(
+    current_user: Dict[str, Any] = Depends(get_current_user)
+) -> str:
+    """
+    Tenant isolation dependency. Enforces that all tenant-scoped operations
+    derive tenant_id strictly from the authenticated identity, never from untrusted client params.
+    """
+    tenant_id = current_user.get("tenant_id")
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authenticated user is not assigned to an active tenant."
+        )
+    return tenant_id
 
 def require_role(allowed_roles: List[str]):
     """

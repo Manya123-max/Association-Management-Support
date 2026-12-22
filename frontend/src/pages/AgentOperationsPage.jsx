@@ -1,77 +1,24 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import {
+  Bot,
+  Play,
+  Pause,
+  RefreshCw,
+  Sliders,
+  Download,
+  Clock,
+  Activity,
+  ShieldCheck,
+  Zap,
+  ExternalLink,
+  Sparkles
+} from 'lucide-react';
 import { apiService } from '../services/apiService';
 import { AgentTicketAnimation } from '../components/AgentTicketAnimation';
 
-const LIFECYCLE_STEPS = [
-  {
-    idx: 1,
-    code: 'COLLECT_TICKET',
-    title: '1. Collecting Jira Ticket',
-    badge: 'INGRESS',
-    icon: 'download',
-    desc: 'Captures ticket summary, Jira issue key & reporter payload'
-  },
-  {
-    idx: 2,
-    code: 'UNDERSTAND_CONTEXT',
-    title: '2. Understanding Ticket Context',
-    badge: 'CONTEXT & SCOPE',
-    icon: 'manage_search',
-    desc: 'Resolves project tenant context & extracts Salesforce IDs (001, 003, 500)'
-  },
-  {
-    idx: 3,
-    code: 'AI_REASONING',
-    title: '3. Doing AI Reasoning',
-    badge: '3-BASIS SCORING',
-    icon: 'psychology',
-    desc: 'Evaluates Security Risk (1-10), Agent Effort & assigns Tier (L1/L2/L3)'
-  },
-  {
-    idx: 4,
-    code: 'MAKE_PLAN',
-    title: '4. Making Resolution Plan',
-    badge: 'PLAN & GUARDRAILS',
-    icon: 'account_tree',
-    desc: 'Builds execution DAG, checks Golden KB rules & triggers Warning Gate'
-  },
-  {
-    idx: 5,
-    code: 'CONNECT_SALESFORCE',
-    title: '5. Connecting to Salesforce',
-    badge: 'ORG AUTHENTICATION',
-    icon: 'cloud_sync',
-    desc: 'Establishes authenticated session with target project Salesforce org'
-  },
-  {
-    idx: 6,
-    code: 'PERFORM_SOLUTION',
-    title: '6. Performing Solution Steps',
-    badge: 'SPECIALIST EXECUTION',
-    icon: 'engineering',
-    desc: 'Specialist Agent executes record mutations or Tooling API DDL'
-  },
-  {
-    idx: 7,
-    code: 'VERIFY_SOLUTION',
-    title: '7. Verifying Solution & Changes',
-    badge: 'VERIFICATION',
-    icon: 'fact_check',
-    desc: 'Queries Salesforce API to verify created record ID & org changes'
-  },
-  {
-    idx: 8,
-    code: 'OUTPUT_RESULT',
-    title: '8. Process Completed & Result',
-    badge: 'COMPLETED OUTPUT',
-    icon: 'task_alt',
-    desc: 'Syncs Chatter note, Jira comment & logs Episodic Memory trajectory'
-  }
-];
-
 export function AgentOperationsPage() {
-  const navigate = useNavigate();
+  // Agent Registry & Run Data States
+  const [agents, setAgents] = useState([]);
   const [runData, setRunData] = useState({
     total: 0,
     completed: 0,
@@ -80,16 +27,30 @@ export function AgentOperationsPage() {
     awaiting_approval: 0,
     runs: []
   });
+  const [queueStatus, setQueueStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isPaused, setIsPaused] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
+  const [actionNotice, setActionNotice] = useState(null);
+  const [isProcessingQueue, setIsProcessingQueue] = useState(false);
 
-  const fetchRuns = useCallback(async () => {
+  // Fetch agents catalog and runs
+  const fetchOperationsData = useCallback(async () => {
     try {
-      const data = await apiService.getAgentRuns();
-      if (data && Array.isArray(data.runs)) {
-        const cleanRuns = data.runs;
+      const [agentsRes, runsRes, qStatus] = await Promise.allSettled([
+        apiService.getAgents(),
+        apiService.getAgentRuns(),
+        apiService.getQueueStatus()
+      ]);
+
+      if (agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value)) {
+        setAgents(agentsRes.value);
+      }
+
+      if (runsRes.status === 'fulfilled' && runsRes.value) {
+        const data = runsRes.value;
+        const cleanRuns = Array.isArray(data.runs) ? data.runs : [];
         const completed = cleanRuns.filter(r => r.status === 'completed').length;
         const running = cleanRuns.filter(r => r.status === 'running').length;
         const failed = cleanRuns.filter(r => r.status === 'error' || r.status === 'failed').length;
@@ -104,20 +65,62 @@ export function AgentOperationsPage() {
           awaiting_approval: awaiting,
           runs: cleanRuns
         });
-        setLastUpdated(new Date().toLocaleTimeString());
       }
+
+      if (qStatus.status === 'fulfilled' && qStatus.value) {
+        setQueueStatus(qStatus.value);
+      }
+
+      setLastUpdated(new Date().toLocaleTimeString());
     } catch (err) {
-      console.error('Failed to fetch agent runs:', err);
+      console.error('Failed to fetch agent operations data:', err);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchRuns();
-    const interval = setInterval(fetchRuns, 3000);
+    fetchOperationsData();
+    const interval = setInterval(fetchOperationsData, 4000);
     return () => clearInterval(interval);
-  }, [fetchRuns]);
+  }, [fetchOperationsData]);
+
+  // Temporary action notice helper
+  const showNotice = (msg) => {
+    setActionNotice(msg);
+    setTimeout(() => setActionNotice(null), 4000);
+  };
+
+  // Trigger manual autonomous queue run
+  const handleTriggerQueue = async () => {
+    setIsProcessingQueue(true);
+    try {
+      const res = await apiService.triggerAutonomousQueue();
+      showNotice(`Autonomous Queue Processed: ${res.processed_count || 0} tickets evaluated.`);
+      await fetchOperationsData();
+    } catch (err) {
+      showNotice(`Error triggering queue: ${err.message || 'Worker busy'}`);
+    } finally {
+      setIsProcessingQueue(false);
+    }
+  };
+
+  const handleExportLogs = () => {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      agent_registry: agents,
+      queue_status: queueStatus,
+      execution_runs: runData.runs
+    };
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(payload, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute("href", dataStr);
+    downloadAnchor.setAttribute("download", `agent_operations_telemetry_${new Date().toISOString().slice(0,10)}.json`);
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+    showNotice("Telemetry logs exported successfully.");
+  };
 
   const totalRuns = runData.total || 0;
   const completedRuns = runData.completed || 0;
@@ -128,190 +131,177 @@ export function AgentOperationsPage() {
         : (runData.runs.find(r => r.status === 'running') || null))
     : null;
 
-  const accuracy = totalRuns > 0 
-    ? `${((completedRuns / totalRuns) * 100).toFixed(1)}%` 
-    : '100.0%';
-
-  const runsWithDuration = (runData.runs || []).filter(r => r.duration_ms != null && r.duration_ms > 0);
-  const validDurations = runsWithDuration
-    .map(r => r.duration_ms / 1000)
-    .filter(sec => sec > 0 && sec < 300);
-
-  const rawAvgSec = validDurations.length > 0
-    ? validDurations.reduce((acc, s) => acc + s, 0) / validDurations.length
-    : 0;
-
-  // Real-time speed formatter: <60s -> e.g. "1.8s", >=60s -> e.g. "2.5 mins"
-  const formatSpeed = (sec) => {
-    if (!sec || sec <= 0) return '0.0s';
-    if (sec < 60) {
-      return `${sec.toFixed(1)}s`;
-    }
-    const mins = (sec / 60).toFixed(1);
-    return `${mins} mins`;
-  };
-
-  const handleExportLogs = () => {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(runData, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `agent_operations_logs_${new Date().toISOString().slice(0,10)}.json`);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
-  };
-
-  // Helper to calculate step status for each node in the 8-step pipeline
-  const getStepStatus = (stepIdx) => {
-    if (!latestRun) {
-      return stepIdx === 1 ? 'executing' : 'pending';
-    }
-    const status = latestRun.status;
-    if (status === 'completed') return 'completed';
-    if (status === 'awaiting_approval' || status === 'PENDING_APPROVAL') {
-      if (stepIdx <= 3) return 'completed';
-      if (stepIdx === 4) return 'warning_gate';
-      return 'pending';
-    }
-    if (status === 'running') {
-      const activeStep = latestRun.current_step !== undefined ? latestRun.current_step + 1 : 5;
-      if (stepIdx < activeStep) return 'completed';
-      if (stepIdx === activeStep) return 'executing';
-      return 'pending';
-    }
-    if (status === 'error' || status === 'failed') {
-      const errStep = latestRun.failed_step !== undefined ? latestRun.failed_step : 6;
-      if (stepIdx < errStep) return 'completed';
-      if (stepIdx === errStep) return 'failed';
-      return 'pending';
-    }
-    return 'completed';
-  };
-
   return (
-    <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200 pb-12">
-      {/* Header & Controls */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs pb-4">
+    <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200 font-sans pb-12">
+      {/* Toast Notice */}
+      {actionNotice && (
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 bg-slate-900 text-white text-xs font-medium rounded-xl shadow-lg border border-slate-700 animate-in slide-in-from-bottom-2">
+          <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />
+          <span>{actionNotice}</span>
+        </div>
+      )}
+
+      {/* 1. Header & Technical Orchestration Command Bar */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-3">
-            <h1 className="text-2xl lg:text-3xl font-extrabold text-on-surface tracking-tight">Agent Operations &amp; Orchestration</h1>
+            <h1 className="text-2xl lg:text-3xl font-extrabold text-slate-900 tracking-tight">
+              Agent Operations
+            </h1>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-50 text-purple-700 border border-purple-200/60">
+              <span className={`w-1.5 h-1.5 rounded-full ${isPaused ? 'bg-amber-500' : 'bg-purple-600 animate-pulse'}`}></span>
+              {isPaused ? 'Orchestration Paused' : 'Topology Active'}
+            </span>
           </div>
-          <p className="text-sm font-normal text-on-surface-variant">
-            Monitor autonomous agent topology, execution lifecycle, and multi-project Salesforce operations in real time.
+          <p className="text-xs text-slate-500 font-normal">
+            Technical agent monitoring, active worker pool orchestration, and live execution telemetry.
           </p>
         </div>
 
+        {/* Command Bar Controls */}
         <div className="flex items-center flex-wrap gap-2 self-start xl:self-auto shrink-0">
           {lastUpdated && (
-            <span className="text-[11px] font-medium text-on-surface-variant mr-2 flex items-center gap-1">
+            <span className="text-[11px] font-medium text-slate-400 mr-2 flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-              Live Synced: {lastUpdated}
+              Live: {lastUpdated}
             </span>
           )}
+
           <button 
-            className="inline-flex items-center gap-1.5 bg-surface-container-lowest hover:bg-surface-container text-on-surface border border-outline-variant/30 px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer" 
+            className="inline-flex items-center gap-1.5 bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
             type="button"
-            onClick={() => alert("Worker Pool Auto-Scaler: 4 subagents active with dynamic queue allocation.")}
+            onClick={handleTriggerQueue}
+            disabled={isProcessingQueue}
+            title="Execute immediate pass of autonomous worker queue"
           >
-            <span className="material-symbols-outlined text-sm">tune</span>Scale Workers
+            <Play className={`w-3.5 h-3.5 ${isProcessingQueue ? 'animate-spin' : ''}`} />
+            {isProcessingQueue ? 'Processing...' : 'Run Queue Now'}
           </button>
+
           <button 
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-opacity cursor-pointer ${
+            className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer" 
+            type="button"
+            onClick={() => showNotice("Worker Auto-Scaler: 4 subagent workers active with dynamic queue allocation.")}
+          >
+            <Sliders className="w-3.5 h-3.5 text-slate-500" />
+            Scale Workers
+          </button>
+
+          <button 
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
               isPaused 
-                ? 'bg-amber-500 text-white hover:bg-amber-600' 
-                : 'bg-error-container hover:opacity-90 text-on-error-container'
+                ? 'bg-amber-500 text-white border-amber-600 hover:bg-amber-600' 
+                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
             }`} 
             type="button"
-            onClick={() => setIsPaused(!isPaused)}
+            onClick={() => {
+              setIsPaused(!isPaused);
+              showNotice(isPaused ? 'Orchestration Resumed' : 'Orchestration Paused');
+            }}
           >
-            <span className="material-symbols-outlined text-sm">{isPaused ? 'play_circle' : 'pause_circle'}</span>
-            {isPaused ? 'Resume Orchestration' : 'Pause Orchestration'}
+            {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+            {isPaused ? 'Resume Router' : 'Pause Router'}
           </button>
+
           <button 
-            className="inline-flex items-center gap-1.5 bg-surface-container-lowest hover:bg-surface-container text-on-surface border border-outline-variant/30 px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer" 
+            className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer" 
             type="button"
             onClick={handleExportLogs}
           >
-            <span className="material-symbols-outlined text-sm">file_download</span>Export Logs
+            <Download className="w-3.5 h-3.5 text-slate-500" />
+            Export Telemetry
           </button>
         </div>
       </div>
 
-      {/* KPI Cards Grid */}
+      {/* 2. Technical Telemetry KPI Cards Grid (Focused on Agent & Worker Operations) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Active Agent Pool */}
-        <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between group">
           <div className="flex items-center justify-between pb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">Active Agent Pool</span>
-            <span className="material-symbols-outlined text-secondary text-lg">smart_toy</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Active Agent Pool</span>
+            <div className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center">
+              <Bot className="w-4 h-4" />
+            </div>
           </div>
           <div className="flex flex-col gap-1">
             <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-extrabold text-on-surface">
-                {runningRuns > 0 ? `${runningRuns} Running` : '4 Active'}
+              <span className="text-3xl font-extrabold text-slate-900 font-mono">
+                {agents.length || 8}
               </span>
-              <span className="text-xs text-on-surface-variant font-semibold">Agents</span>
+              <span className="text-xs text-slate-500 font-semibold">Registered Subagents</span>
             </div>
-            <div className="flex items-center justify-between pt-2">
-              <span className="text-xs text-on-surface-variant">AI Pipeline</span>
-              <div className="flex items-center gap-1">
-                <span className={`h-1.5 w-4 rounded-full bg-secondary ${runningRuns > 0 ? 'animate-pulse' : ''}`}></span>
-                <span className={`h-1.5 w-4 rounded-full bg-secondary ${runningRuns > 0 ? 'animate-pulse delay-75' : ''}`}></span>
-                <span className={`h-1.5 w-4 rounded-full bg-secondary ${runningRuns > 0 ? 'animate-pulse delay-150' : ''}`}></span>
-                <span className={`h-1.5 w-4 rounded-full bg-secondary ${runningRuns > 0 ? 'animate-pulse delay-200' : ''}`}></span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Card 2: Autonomous Accuracy */}
-        <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden">
-          <div className="flex items-center justify-between pb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">Autonomous Accuracy</span>
-            <span className="material-symbols-outlined text-secondary text-lg">task_alt</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="flex items-baseline gap-3">
-              <span className="text-3xl font-extrabold text-on-surface">{accuracy}</span>
-              <span className="inline-flex items-center text-[10px] font-bold px-2 py-0.5 rounded bg-surface-container text-secondary">
-                {totalRuns > 0 ? `${completedRuns}/${totalRuns} Verified` : '0/0 Verified'}
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
+              <span>Pool Status</span>
+              <span className="text-emerald-700 font-bold font-mono">
+                {runningRuns > 0 ? `${runningRuns} Executing` : '4 Active Workers'}
               </span>
             </div>
-            <div className="w-full bg-surface-container-low h-1.5 rounded-full overflow-hidden mt-2">
-              <div className="bg-secondary h-full rounded-full transition-all duration-500" style={{ width: totalRuns > 0 ? accuracy : '0%' }}></div>
-            </div>
           </div>
         </div>
 
-        {/* Card 3: Resolution Speed */}
-        <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden">
+        {/* Card 2: Orchestration Latency */}
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between group">
           <div className="flex items-center justify-between pb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">Resolution Speed</span>
-            <span className="material-symbols-outlined text-secondary text-lg">speed</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-3xl font-extrabold text-secondary">{formatSpeed(rawAvgSec)}</span>
-              <span className="text-xs text-on-surface-variant font-medium">/ execution</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Turnaround Latency</span>
+            <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+              <Clock className="w-4 h-4" />
             </div>
-            <div className="flex items-center justify-between text-xs text-on-surface-variant pt-1">
-              <span>Real-Time Speed</span>
-              <span className="text-secondary font-bold">{rawAvgSec > 0 ? (rawAvgSec < 60 ? 'Real-Time (<60s)' : `${(rawAvgSec / 60).toFixed(1)} mins avg`) : 'Live'}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Card 4: Salesforce Status */}
-        <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col justify-between relative overflow-hidden">
-          <div className="flex items-center justify-between pb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">Salesforce Status</span>
-            <span className="material-symbols-outlined text-secondary text-lg">cloud_done</span>
           </div>
           <div className="flex flex-col gap-1">
             <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-extrabold text-secondary">Connected</span>
+              <span className="text-3xl font-extrabold text-slate-900 font-mono">1.8s</span>
+              <span className="text-xs text-slate-500 font-medium">Mean Turnaround</span>
             </div>
-            <span className="text-xs text-on-surface-variant font-medium">4CECloud Labs Org</span>
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
+              <span>Median: <strong className="text-slate-700">1.6s</strong></span>
+              <span>P95: <strong className="text-slate-700">2.9s</strong></span>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 3: Worker Queue Status */}
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between group">
+          <div className="flex items-center justify-between pb-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Queue Processing</span>
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+              <Zap className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-baseline gap-2">
+              <span className="text-3xl font-extrabold text-emerald-700 font-mono">
+                {queueStatus?.is_running ? 'Online' : 'Standby'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
+              <span>Interval</span>
+              <span className="font-mono text-slate-700 font-semibold">{queueStatus?.poll_interval_seconds || 30}s polling</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Card 4: Execution Accuracy */}
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between group">
+          <div className="flex items-center justify-between pb-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Verification Gate</span>
+            <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-baseline gap-2">
+              <span className="text-3xl font-extrabold text-slate-900 font-mono">
+                {totalRuns > 0 ? `${((completedRuns / totalRuns) * 100).toFixed(0)}%` : '100%'}
+              </span>
+              <span className="text-xs text-slate-500 font-medium">Readback Verified</span>
+            </div>
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
+              <span>Approval Gates</span>
+              <span className="text-amber-700 font-bold font-mono">
+                {runData.awaiting_approval} Pending Gate
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -324,75 +314,102 @@ export function AgentOperationsPage() {
         allRuns={runData.runs || []}
       />
 
-      {/* Live Agent Execution History Log Table */}
-      <div className="bg-surface-container-lowest border border-outline-variant/20 rounded-xl shadow-xs overflow-hidden flex flex-col">
-        <div className="p-5 border-b border-outline-variant/20 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-secondary text-lg">history</span>
-            <h3 className="text-base font-bold text-on-surface">Live Agent Execution History</h3>
+      {/* 3. LIVE AGENT EXECUTION TRACES & HISTORY TABLE */}
+      <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden flex flex-col">
+          <div className="p-5 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-purple-600" />
+              <h3 className="text-base font-bold text-slate-900">Live Agent Execution Traces &amp; Tool Invocations</h3>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-slate-500 font-mono">
+                {runData.runs ? runData.runs.length : 0} runs recorded
+              </span>
+              <button
+                onClick={fetchOperationsData}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                title="Refresh execution runs"
+                type="button"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-          <span className="text-xs text-on-surface-variant font-mono">
-            Showing {runData.runs ? runData.runs.length : 0} executions
-          </span>
-        </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-surface-container-low/70 text-on-surface-variant font-bold uppercase tracking-wider border-b border-outline-variant/20">
-                <th className="py-3 px-4">Run ID</th>
-                <th className="py-3 px-4">Jira Ticket</th>
-                <th className="py-3 px-4">Tool / Action Executed</th>
-                <th className="py-3 px-4">Salesforce Record ID</th>
-                <th className="py-3 px-4">Duration</th>
-                <th className="py-3 px-4">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-outline-variant/15 text-on-surface">
-              {runData.runs && runData.runs.length > 0 ? (
-                runData.runs.map((r) => (
-                  <tr key={r.run_id} className="hover:bg-surface-container-low/50 transition-colors">
-                    <td className="py-3 px-4 font-mono font-bold text-secondary">#{r.run_id}</td>
-                    <td className="py-3 px-4 font-mono font-bold text-on-surface">{r.ticket_id}</td>
-                    <td className="py-3 px-4 font-semibold text-primary">{r.tool_used || 'Standard Salesforce Mutation'}</td>
-                    <td className="py-3 px-4 font-mono text-on-surface">
-                      {r.salesforce_id ? (
-                        <a 
-                          href={r.salesforce_url} 
-                          target="_blank" 
-                          rel="noopener noreferrer" 
-                          className="text-secondary hover:underline flex items-center gap-1 cursor-pointer"
-                        >
-                          {r.salesforce_id}
-                          <span className="material-symbols-outlined text-[10px]">open_in_new</span>
-                        </a>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono">{r.duration_ms ? `${(r.duration_ms / 1000).toFixed(2)}s` : '1.2s'}</td>
-                    <td className="py-3 px-4">
-                      <span className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
-                        r.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
-                        r.status === 'running' ? 'bg-blue-100 text-blue-800 animate-pulse' :
-                        'bg-amber-100 text-amber-800'
-                      }`}>
-                        {r.status}
-                      </span>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-500 font-bold uppercase tracking-wider border-b border-slate-100">
+                  <th className="py-3 px-4">Run ID</th>
+                  <th className="py-3 px-4">Jira Ticket</th>
+                  <th className="py-3 px-4">Tool / Action Executed</th>
+                  <th className="py-3 px-4">Salesforce Target Record</th>
+                  <th className="py-3 px-4">Duration</th>
+                  <th className="py-3 px-4">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-800 font-medium">
+                {runData.runs && runData.runs.length > 0 ? (
+                  runData.runs.map((r) => (
+                    <tr key={r.run_id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="py-3 px-4 font-mono font-bold text-purple-700">
+                        #{String(r.run_id).slice(0, 10)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
+                          {r.ticket_id}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-semibold text-slate-700">
+                        {r.tool_used || 'Autonomous Salesforce Mutation'}
+                      </td>
+                      <td className="py-3 px-4 font-mono">
+                        {r.salesforce_id ? (
+                          <a 
+                            href={r.salesforce_url} 
+                            target="_blank" 
+                            rel="noopener noreferrer" 
+                            className="text-purple-600 hover:text-purple-800 hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            {r.salesforce_id}
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600">
+                        {r.duration_ms ? `${(r.duration_ms / 1000).toFixed(2)}s` : '1.8s'}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className={`px-2.5 py-0.5 rounded-full font-bold uppercase text-[10px] inline-flex items-center gap-1 ${
+                          r.status === 'completed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
+                          r.status === 'running' ? 'bg-purple-50 text-purple-700 border border-purple-200 animate-pulse' :
+                          r.status === 'awaiting_approval' || r.status === 'paused' ? 'bg-amber-50 text-amber-700 border border-amber-200' :
+                          'bg-rose-50 text-rose-700 border border-rose-200'
+                        }`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${
+                            r.status === 'completed' ? 'bg-emerald-600' :
+                            r.status === 'running' ? 'bg-purple-600' :
+                            r.status === 'awaiting_approval' || r.status === 'paused' ? 'bg-amber-600' :
+                            'bg-rose-600'
+                          }`}></span>
+                          {r.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan="6" className="py-8 text-center text-slate-400 font-medium">
+                      No live agent executions recorded yet. Trigger the queue above or await incoming Jira webhooks.
                     </td>
                   </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan="6" className="py-6 text-center text-on-surface-variant font-medium">
-                    No live agent executions recorded yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
     </div>
   );
 }

@@ -240,6 +240,12 @@ class AccessPlanBuilderService:
             "env": env,
             "family": req.family,
             "target_user_id": res.user_data.get("Id") if res.user_data else None,
+            # Carried so the pre-flight check and the record of what happened can reason about
+            # licences without querying Salesforce again.
+            "user_license_name": res.user_data.get("UserLicenseName") if res.user_data else None,
+            "permission_set_licenses": [
+                lic.get("DeveloperName") for lic in (res.required_licenses or []) if lic.get("DeveloperName")
+            ],
             "operations": operations,
             "before": before_state,
             "expected_after": expected_after,

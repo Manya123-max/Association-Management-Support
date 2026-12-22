@@ -2,37 +2,66 @@ const BACKEND_API_URL = '/api/v1';
 
 export class ApiError extends Error {
   constructor(status, message) {
-    super(message);
+    let formatted = 'An unexpected error occurred.';
+    if (typeof message === 'string') {
+      formatted = message;
+    } else if (message && typeof message === 'object') {
+      formatted = message.detail || message.message || message.error || JSON.stringify(message);
+    }
+    if (formatted === '[object Object]') {
+      formatted = 'Operation execution failed. Please check system logs.';
+    }
+    super(formatted);
     this.status = status;
     this.name = 'ApiError';
   }
 }
 
 function getAuthHeaders() {
+  // The session is an httpOnly cookie sent automatically with every request. A Bearer token is
+  // still accepted for API clients. The old X-API-Key path is gone: those keys were hardcoded
+  // in the backend and have been removed.
   const headers = {};
-  const apiKey = localStorage.getItem('nexus_api_key') || sessionStorage.getItem('nexus_api_key');
   const token = localStorage.getItem('nexus_token') || sessionStorage.getItem('nexus_token');
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
-  } else if (apiKey) {
-    headers['X-API-Key'] = apiKey;
   }
   return headers;
 }
 
 async function api(path, opts = {}) {
+  const isFormData = typeof FormData !== 'undefined' && opts.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...getAuthHeaders(),
     ...opts.headers
   };
   const res = await fetch(`${BACKEND_API_URL}${path}`, {
+    credentials: 'include',
     ...opts,
     headers
   });
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new ApiError(res.status, body || res.statusText);
+    let msg = res.statusText;
+    try {
+      const json = await res.json();
+      if (typeof json.detail === 'string') {
+        msg = json.detail;
+      } else if (Array.isArray(json.detail)) {
+        msg = json.detail.map(d => d.msg || d.message || JSON.stringify(d)).join('; ');
+      } else if (json.detail && typeof json.detail === 'object') {
+        msg = json.detail.message || json.detail.error || JSON.stringify(json.detail);
+      } else if (json.error) {
+        msg = typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error));
+      } else if (json.message) {
+        msg = typeof json.message === 'string' ? json.message : JSON.stringify(json.message);
+      } else {
+        msg = JSON.stringify(json);
+      }
+    } catch {
+      msg = (await res.text().catch(() => '')) || res.statusText;
+    }
+    throw new ApiError(res.status, typeof msg === 'string' ? msg : JSON.stringify(msg));
   }
   return res.json();
 }
@@ -49,6 +78,32 @@ const extractDescriptionText = (desc) => {
     }).filter(Boolean).join('\n');
   }
   return '';
+};
+
+export const sanitizeTicket = (t) => {
+  if (!t) return null;
+  const cleanId = String(t.id || t.key || '').trim().toUpperCase();
+  const rawTitle = t.title !== undefined ? t.title : (t.summary !== undefined ? t.summary : (t.fields?.summary || `Ticket ${cleanId}`));
+  const titleStr = typeof rawTitle === 'string' ? rawTitle : (typeof rawTitle === 'object' ? extractDescriptionText(rawTitle) || JSON.stringify(rawTitle) : String(rawTitle || ''));
+  const rawSummary = t.summary !== undefined ? t.summary : (t.description !== undefined ? t.description : extractDescriptionText(t.fields?.description || ''));
+  const summaryStr = typeof rawSummary === 'string' ? rawSummary : (typeof rawSummary === 'object' ? extractDescriptionText(rawSummary) || JSON.stringify(rawSummary) : String(rawSummary || ''));
+  const reporterStr = typeof t.reporter === 'object' ? (t.reporter?.displayName || t.reporter?.name || t.reporter?.emailAddress || 'Jira User') : String(t.reporter || 'Jira User');
+  const assigneeStr = typeof t.assignee === 'object' ? (t.assignee?.displayName || t.assignee?.name || 'Unassigned') : String(t.assignee || 'Unassigned');
+  const severityStr = typeof t.severity === 'object' ? (t.severity?.name || 'Medium') : String(t.severity || t.priority || 'Medium');
+
+  return {
+    ...t,
+    id: cleanId,
+    key: cleanId,
+    title: titleStr || `Ticket ${cleanId}`,
+    summary: summaryStr || titleStr || `Ticket ${cleanId}`,
+    description: summaryStr || '',
+    reporter: reporterStr,
+    assignee: assigneeStr,
+    severity: severityStr,
+    clusterName: typeof t.clusterName === 'string' ? t.clusterName : String(t.clusterName || 'Cluster 1: Identity, Access & User Lifecycle'),
+    specialistAgent: typeof t.specialistAgent === 'string' ? t.specialistAgent : String(t.specialistAgent || t.agentAssigned || 'IdentityAccessAgent')
+  };
 };
 
 // Live state cache populated via Jira & Salesforce backend APIs
@@ -104,17 +159,83 @@ export const apiService = {
   },
 
   subscribeToEvents(onEvent) {
-    const eventSource = new EventSource('/api/v1/events/stream');
-    eventSource.onmessage = (event) => {
+    let isClosed = false;
+    let controller = null;
+    let reconnectTimer = null;
+
+    const connect = async () => {
+      if (isClosed) return;
+      controller = new AbortController();
+
       try {
-        const payload = JSON.parse(event.data);
-        if (onEvent) onEvent(payload);
-      } catch (_) {}
+        const res = await fetch(`${BACKEND_API_URL}/events/stream`, {
+          method: 'GET',
+          headers: {
+            ...getAuthHeaders(),
+            Accept: 'text/event-stream'
+          },
+          signal: controller.signal
+        });
+
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE connection failed with status ${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let dataLines = [];
+
+        while (!isClosed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const rawLine of lines) {
+            const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+            if (line === '') {
+              if (dataLines.length > 0) {
+                const rawData = dataLines.join('\n');
+                dataLines = [];
+                try {
+                  const payload = JSON.parse(rawData);
+                  if (onEvent) onEvent(payload);
+                } catch (_) {}
+              }
+            } else if (line.startsWith('data:')) {
+              const valuePart = line.slice(5);
+              dataLines.push(valuePart.startsWith(' ') ? valuePart.slice(1) : valuePart);
+            }
+          }
+        }
+      } catch (err) {
+        if (!isClosed && err?.name !== 'AbortError') {
+          console.warn('SSE stream status check:', err);
+        }
+      } finally {
+        controller = null;
+        if (!isClosed) {
+          reconnectTimer = setTimeout(connect, 3000);
+        }
+      }
     };
-    eventSource.onerror = (err) => {
-      console.warn('SSE EventSource status check:', err);
+
+    connect();
+
+    return () => {
+      isClosed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (controller) {
+        controller.abort();
+        controller = null;
+      }
     };
-    return () => eventSource.close();
   },
 
   async getTickets(filters = {}) {
@@ -123,7 +244,7 @@ export const apiService = {
 
     const params = new URLSearchParams();
     if (projKey && projKey !== 'ALL') params.append('project_key', projKey);
-    if (filters.status && filters.status !== 'ALL') params.append('status', filters.status);
+    if (filters.status && filters.status !== 'ALL') params.append('status_filter', filters.status);
     if (filters.search) params.append('search', filters.search);
     if (isForce) params.append('force_refresh', 'true');
 
@@ -131,8 +252,9 @@ export const apiService = {
     const data = await api(endpoint).catch(() => ({ tickets: [] }));
 
     if (data && data.tickets && Array.isArray(data.tickets)) {
-      liveTicketsCache = data.tickets;
-      let result = [...data.tickets];
+      const sanitized = data.tickets.map(sanitizeTicket).filter(Boolean);
+      liveTicketsCache = sanitized;
+      let result = [...sanitized];
       if (filters.severity && filters.severity !== 'ALL') {
         result = result.filter(t => t.severity === filters.severity || t.operationalPriority === filters.severity);
       }
@@ -149,11 +271,26 @@ export const apiService = {
 
     // Check memory cache first if force is false
     if (!force) {
-      const cached = liveTicketsCache.find(t => t.id.toUpperCase() === cleanId);
-      if (cached) return cached;
+      const cached = liveTicketsCache.find(t => (t?.id && String(t.id).toUpperCase() === cleanId) || (t?.key && String(t.key).toUpperCase() === cleanId));
+      if (cached) return sanitizeTicket(cached);
     }
 
-    // Fetch directly from backend REST endpoint
+    // Attempt 1: Fetch directly from /tickets/${cleanId} endpoint
+    try {
+      const t = await api(`/tickets/${cleanId}`);
+      if (t && (t.id || t.key)) {
+        const ticketObj = sanitizeTicket(t);
+        const idx = liveTicketsCache.findIndex(cached => (cached?.id && String(cached.id).toUpperCase() === cleanId));
+        if (idx >= 0) {
+          liveTicketsCache[idx] = ticketObj;
+        } else {
+          liveTicketsCache.push(ticketObj);
+        }
+        return ticketObj;
+      }
+    } catch (_) {}
+
+    // Attempt 2: Fetch directly from /jira/issues/${cleanId} endpoint
     try {
       const data = await api(`/jira/issues/${cleanId}`);
       if (data && data.key) {
@@ -189,7 +326,7 @@ export const apiService = {
 
         const realSfUrl = sfdcUrl || (sfdcCaseId ? formatSalesforceUrl(sfdcCaseId, sfdcUrl) : "");
 
-        const ticketObj = {
+        const rawTicketObj = {
           id: data.key,
           jiraUrl: data.jira_url || data.self || `/browse/${data.key}`,
           title: summary,
@@ -211,6 +348,8 @@ export const apiService = {
           summary: extractDescriptionText(fields.description) || summary,
           isResolvedByClaude: isResolvedByClaude || isJiraResolved
         };
+
+        const ticketObj = sanitizeTicket(rawTicketObj);
 
         // Update memory cache
         const idx = liveTicketsCache.findIndex(t => t.id.toUpperCase() === cleanId);
@@ -327,6 +466,103 @@ export const apiService = {
     return formatSalesforceUrl(id, rawUrl);
   },
 
+  // ---------------------------------------------------------------- Console sign-in
+
+  async getSignInMethods() {
+    return await api('/auth/providers').catch(() => ({ local: true, salesforce: false }));
+  },
+
+  async getCurrentUser() {
+    return await api('/auth/me');
+  },
+
+  async login(email, password) {
+    return await api('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    });
+  },
+
+  async logout() {
+    return await api('/auth/logout', { method: 'POST' }).catch(() => ({ status: 'signed_out' }));
+  },
+
+  async changePassword(currentPassword, newPassword) {
+    return await api('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
+    });
+  },
+
+  salesforceSignInUrl(nextPath = '/') {
+    return `${BACKEND_API_URL}/auth/salesforce/start?next=${encodeURIComponent(nextPath)}`;
+  },
+
+  async listConsoleUsers() {
+    return await api('/auth/users');
+  },
+
+  async createConsoleUser(payload) {
+    return await api('/auth/users', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async setConsoleUserRole(userId, roleOverride) {
+    return await api(`/auth/users/${userId}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role_override: roleOverride })
+    });
+  },
+
+  async setConsoleUserActive(userId, isActive) {
+    return await api(`/auth/users/${userId}/active`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive })
+    });
+  },
+
+  async resyncConsoleUserRole(userId) {
+    return await api(`/auth/users/${userId}/resync-role`, { method: 'POST' });
+  },
+
+  // ---------------------------------------------------------------- Human approval routing
+  // Approvers are resolved by the backend from the connected Salesforce org and Jira account.
+
+  async openApprovalFromLink(requestId, token) {
+    return await api('/approvals/link/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ request_id: requestId, token })
+    });
+  },
+
+  async getMyApprovals() {
+    return await api('/approvals/mine').catch(() => []);
+  },
+
+  async getApproverDirectory({ projectKey = null, requesterEmail = null, refresh = false } = {}) {
+    const params = new URLSearchParams();
+    if (projectKey) params.append('project_key', projectKey);
+    if (requesterEmail) params.append('requester_email', requesterEmail);
+    if (refresh) params.append('refresh', 'true');
+    const qs = params.toString();
+    return await api(`/approvals/directory${qs ? `?${qs}` : ''}`);
+  },
+
+  async refreshApproverDirectory() {
+    return await api('/approvals/directory/refresh', { method: 'POST' });
+  },
+
+  async decideApproval(requestId, { decision, comments = null, expectedPlanHash = null }) {
+    if (!requestId) throw new Error('requestId is required');
+    return await api(`/approvals/${requestId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({
+        decision,
+        comments,
+        expected_plan_hash: expectedPlanHash
+      })
+    });
+  },
+
   async getTicketGuidance(issueKey) {
     if (!issueKey) return null;
     const cleanKey = String(issueKey).toUpperCase().trim();
@@ -341,6 +577,15 @@ export const apiService = {
 
   async getPlaybooks() {
     return await api('/tickets/playbooks').catch(() => ({ playbooks: [] }));
+  },
+
+  async resetTicketPassword(issueKey, payload) {
+    if (!issueKey) throw new Error("issueKey is required");
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
   },
 
   async getTicketPlan(issueKey) {
@@ -400,6 +645,23 @@ export const apiService = {
     });
   },
 
+  async getTicketApexContext(issueKey) {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/apex-context`);
+  },
+
+  async getTicketApexDiagnosis(issueKey, includeRuntime = true) {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    return await api(`/tickets/${cleanKey}/apex-diagnosis?include_runtime=${Boolean(includeRuntime)}`);
+  },
+
+  async getTicketSalesforceRuntimeAnalysis(issueKey, logId = null) {
+    const cleanKey = String(issueKey).toUpperCase().trim();
+    const query = logId ? `?log_id=${encodeURIComponent(logId)}` : '';
+    return await api(`/tickets/${cleanKey}/salesforce-runtime-analysis${query}`);
+  },
+
+
   async resetTicket(issueKey) {
     const cleanId = String(issueKey).toUpperCase().trim();
     liveTicketsCache = liveTicketsCache.filter(t => t.id.toUpperCase() !== cleanId);
@@ -412,7 +674,7 @@ export const apiService = {
 
   async addCustomTicket(ticketData) {
     const payload = {
-      project_key: ticketData.project_key || ticketData.projectKey || "KAN",
+      project_key: ticketData.project_key || ticketData.projectKey || undefined,
       summary: ticketData.summary,
       description: ticketData.description,
       issue_type: ticketData.issue_type || ticketData.issueType || "Task",
@@ -468,36 +730,8 @@ export const apiService = {
     return await api('/agents/queue/process', { method: "POST" });
   },
 
-  async executeIdentityTask(payload = {}) {
-    return await api('/agents/identity/execute', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
-  async executeSchemaTask(payload = {}) {
-    return await api('/agents/schema/execute', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
-  async executeDataOpsTask(payload = {}) {
-    return await api('/agents/data-ops/execute', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
   async sanitizeLogs(payload = {}) {
     return await api('/agents/log-sanitizer/sanitize', {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
-  async renewInfraCert(payload = {}) {
-    return await api('/agents/infra-cert/renew', {
       method: "POST",
       body: JSON.stringify(payload)
     });
@@ -519,6 +753,382 @@ export const apiService = {
 
   openUrlInBrowser(url) {
     return this.openInChrome(url);
+  },
+
+  async getAnalyticsOverview(timeRange = '30d', startDate = null, endDate = null) {
+    const params = new URLSearchParams();
+    if (timeRange) params.append('time_range', timeRange);
+    if (startDate) params.append('start_date', startDate);
+    if (endDate) params.append('end_date', endDate);
+    return await api(`/analytics/overview?${params.toString()}`);
+  },
+
+  async getSystemHealth() {
+    return await api('/analytics/health');
+  },
+
+  async getQueueStatus() {
+    return await api('/agents/queue/status');
+  },
+
+  async triggerAutonomousQueue() {
+    return await api('/agents/queue/process', { method: 'POST' });
+  },
+
+  async orchestrateTicket(issueKey) {
+    return await api(`/agents/orchestrate/${issueKey}`, { method: 'POST' });
+  },
+
+  // --- GitHub App & Multi-Tenant Repository Registry ---
+
+  async getGitHubIntegrationStatus() {
+    return await api('/github/status');
+  },
+
+  async getGitHubSetupUrl() {
+    return await api('/github/setup-url');
+  },
+
+  async getGitHubInstallations() {
+    return await api('/github/installations');
+  },
+
+  async getAvailableGitHubInstallations() {
+    return await api('/github/available-installations');
+  },
+
+  async completeGitHubInstallationCallback(installationId, setupAction = 'install', state = null) {
+    return await api('/github/installations/callback', {
+      method: 'POST',
+      body: JSON.stringify({
+        installation_id: installationId,
+        setup_action: setupAction,
+        state: state
+      })
+    });
+  },
+
+  async registerInstallation(payload) {
+    return await api('/tenant/installations', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getGitHubInstallationDetails(installationId) {
+    return await api(`/github/installations/${installationId}`);
+  },
+
+  async syncGitHubInstallation(installationId) {
+    return await api(`/github/installations/${installationId}/sync`, { method: 'POST' });
+  },
+
+  async disconnectGitHubInstallation(installationId) {
+    return await api(`/github/installations/${installationId}`, { method: 'DELETE' });
+  },
+
+  async getTenantRepositories(params = {}) {
+    const cleanParams = new URLSearchParams();
+    if (params.search) cleanParams.append('search', params.search);
+    if (params.installation_id) cleanParams.append('installation_id', params.installation_id);
+    if (params.is_active !== undefined && params.is_active !== null) {
+      cleanParams.append('is_active', params.is_active);
+    }
+    const qs = cleanParams.toString();
+    return await api(`/tenant/repositories${qs ? `?${qs}` : ''}`);
+  },
+
+  async updateRepositoryStatus(repositoryId, isActive) {
+    return await api(`/tenant/repositories/${repositoryId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive })
+    });
+  },
+
+  async getProjectRepositoryMappings(projectKey) {
+    return await api(`/tenant/projects/${projectKey}/repositories`);
+  },
+
+  async createProjectRepositoryMapping(projectKey, payload) {
+    return await api(`/tenant/projects/${projectKey}/repositories`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async updateProjectRepositoryMapping(projectKey, repositoryId, payload) {
+    return await api(`/tenant/projects/${projectKey}/repositories/${repositoryId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async removeProjectRepositoryMapping(projectKey, repositoryId) {
+    return await api(`/tenant/projects/${projectKey}/repositories/${repositoryId}`, {
+      method: 'DELETE'
+    });
+  },
+
+  async resolveTicketRepository(projectKey, preferredRepoId = null) {
+    return await api(`/tenant/projects/${projectKey}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ preferred_repo_id: preferredRepoId })
+    });
+  },
+
+  // Code Execution & GitHub Engineering (Phase 5, 6, 7)
+  async stageCodeExecutionPlan(payload) {
+    return await api('/code-execution/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async approveCodeExecutionPlan(payload) {
+    return await api('/code-execution/approve', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async executeCodeTask(payload) {
+    const body = typeof payload === 'string' ? { task_id: payload } : (payload || {});
+    return await api('/code-execution/execute', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    });
+  },
+
+  async publishCodePullRequest(payload) {
+    const body = typeof payload === 'string' ? { task_id: payload } : (payload || {});
+    return await api('/code-execution/publish-pr', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    });
+  },
+
+  async getCodeTask(taskId) {
+    return await api(`/code-execution/tasks/${taskId}`);
+  },
+
+  async getCodeTaskForTicket(ticketId) {
+    return await api(`/code-execution/ticket/${ticketId}`);
+  },
+
+  async getCodeTaskPrStatus(taskId) {
+    return await api(`/code-execution/tasks/${taskId}/pr-status`);
+  },
+
+  // --- Phase 4B: AI Engineering Planner ---
+  async getTicketEngineeringPlan(ticketId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan`);
+  },
+
+  async generateTicketEngineeringPlan(ticketId, payload = {}) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getTicketEngineeringPlanVersions(ticketId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/versions`);
+  },
+
+  async getEngineeringPlanById(ticketId, planId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}`);
+  },
+
+  async requestEngineeringPlanRevision(ticketId, planId, comments) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/request-revision`, {
+      method: 'POST',
+      body: JSON.stringify({ comments })
+    });
+  },
+
+  async approveEngineeringPlan(ticketId, planId, comments = 'Approved engineering approach.') {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ comments })
+    });
+  },
+
+  async rejectEngineeringPlan(ticketId, planId, comments = 'Rejected by reviewer.') {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ comments })
+    });
+  },
+
+  async validateEngineeringPlan(ticketId, planId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/engineering-plan/${planId}/validate`, {
+      method: 'POST'
+    });
+  },
+
+  // Controlled Code Implementation (Phase 4C)
+  async authorizeCodeImplementation(ticketId, planId, comments = 'Authorized implementation in isolated workspace.') {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/authorize`, {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: planId, comments })
+    });
+  },
+
+  async startCodeImplementation(ticketId, sessionId = null) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/start`, {
+      method: 'POST',
+      body: JSON.stringify(sessionId ? { session_id: sessionId } : {})
+    });
+  },
+
+  async getLatestImplementationSession(ticketId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/latest`);
+  },
+
+  async getImplementationSession(ticketId, sessionId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}`);
+  },
+
+  async getImplementationDiffs(ticketId, sessionId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}/diffs`);
+  },
+
+  async requestImplementationCorrection(ticketId, sessionId, feedback) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}/request-correction`, {
+      method: 'POST',
+      body: JSON.stringify({ feedback })
+    });
+  },
+
+  async cancelImplementationSession(ticketId, sessionId) {
+    const cleanId = String(ticketId).toUpperCase().trim();
+    return await api(`/tickets/${cleanId}/implementation/session/${sessionId}/cancel`, {
+      method: 'POST'
+    });
+  },
+
+  // Historical Effort Analysis & Agent Benchmark
+  async uploadHistoricalTicketsSheet(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    return await api('/effort-analysis/upload', {
+      method: 'POST',
+      body: formData
+    });
+  },
+
+  async listEffortDatasets() {
+    return await api('/effort-analysis/datasets');
+  },
+
+  async getEffortDataset(datasetId, limit = 200, offset = 0) {
+    return await api(`/effort-analysis/datasets/${datasetId}?limit=${limit}&offset=${offset}`);
+  },
+
+  async getActualAgentBenchmark() {
+    return await api('/effort-analysis/agent-benchmark');
+  },
+
+  async getSimilarTicketMatches(datasetId, minSimilarity = 0.15, topK = 5) {
+    return await api(`/effort-analysis/datasets/${datasetId}/similar-matches?min_similarity=${minSimilarity}&top_k=${topK}`);
+  },
+
+  async getEffortOverviewV2(datasetId, filters = {}) {
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v && v !== 'ALL') params.set(k, v);
+    });
+    const qs = params.toString();
+    return await api(`/effort-analysis/datasets/${datasetId}/overview${qs ? `?${qs}` : ''}`);
+  },
+
+  async getEffortTicketDrilldown(datasetId, ticketId) {
+    return await api(`/effort-analysis/datasets/${datasetId}/tickets/${encodeURIComponent(ticketId)}`);
+  },
+
+  async deleteEffortDataset(datasetId) {
+    return await api(`/effort-analysis/datasets/${datasetId}`, { method: 'DELETE' });
+  },
+
+  async getEffortPredictions(datasetId) {
+    return await api(`/effort-analysis/datasets/${datasetId}/predictions`);
+  },
+
+  async getTicketPredictionEvidence(datasetId, ticketId) {
+    return await api(`/effort-analysis/datasets/${datasetId}/tickets/${encodeURIComponent(ticketId)}/prediction`);
+  },
+
+  async recordTicketActualOutcome(datasetId, ticketId, payload) {
+    return await api(`/effort-analysis/datasets/${datasetId}/tickets/${encodeURIComponent(ticketId)}/actual-outcome`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getPredictionModels() {
+    return await api('/effort-analysis/predictions/models');
+  },
+
+  async evaluatePredictionModels() {
+    return await api('/effort-analysis/predictions/evaluate', { method: 'POST' });
+  },
+
+  // Profile Settings & Platform Connectors
+  async getMyProfile() {
+    return await api('/profile/me');
+  },
+
+  async updateMyProfile(payload) {
+    return await api('/profile/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getPlatformConnectors() {
+    return await api('/connectors');
+  },
+
+  async getSalesforceAuthorizeUrl(env = 'sandbox') {
+    return await api(`/connectors/salesforce/authorize?env=${encodeURIComponent(env)}`);
+  },
+
+  async getJiraAuthorizeUrl() {
+    return await api('/connectors/jira/authorize');
+  },
+
+  async connectJiraWithToken(payload) {
+    return await api('/connectors/jira/token', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async testPlatformConnector(provider) {
+    return await api(`/connectors/${encodeURIComponent(provider)}/test`, {
+      method: 'POST'
+    });
+  },
+
+  async disconnectPlatformConnector(provider) {
+    return await api(`/connectors/${encodeURIComponent(provider)}`, {
+      method: 'DELETE'
+    });
   }
 };
+
 

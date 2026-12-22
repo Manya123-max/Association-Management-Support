@@ -219,7 +219,7 @@ export function AgentTicketAnimation({ latestRun, runningRuns = 0, onSelectRun, 
             </div>
 
             {/* THE ROBOT AGENT SVG CHARACTER */}
-            <div className="relative group cursor-pointer" title={`Active Specialist Agent: ${activeTicket.agent_type || 'IdentityAccessAgent'}`}>
+            <div className="relative group cursor-pointer" title={`Active Specialist Agent: ${activeTicket.specialist_agent || activeTicket.agent_type || 'IdentityAccessAgent'}`}>
               
               {/* Outer Energy Ambient Glow */}
               <div className={`absolute -inset-4 rounded-full filter blur-xl transition-all duration-700 pointer-events-none ${
@@ -362,8 +362,8 @@ export function AgentTicketAnimation({ latestRun, runningRuns = 0, onSelectRun, 
 
               {/* Agent Role Badge */}
               <div className="text-center mt-2">
-                <span className="font-mono text-[11px] font-extrabold text-indigo-700 bg-indigo-50/90 px-3 py-0.5 rounded-full border border-indigo-200/60 shadow-2xs">
-                  {activeTicket.agent_type || 'IdentityAccessAgent'}
+                <span className="font-mono text-[11px] font-extrabold text-secondary bg-surface-container px-2.5 py-0.5 rounded-full border border-outline-variant/30">
+                  {activeTicket.specialist_agent || activeTicket.agent_type || 'IdentityAccessAgent'}
                 </span>
               </div>
             </div>
@@ -507,8 +507,8 @@ export function AgentTicketAnimation({ latestRun, runningRuns = 0, onSelectRun, 
                   <h4 className="text-sm font-extrabold text-emerald-700">
                     Autonomous Execution Verified for Ticket {activeTicket.ticket_id}
                   </h4>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    Mutation executed by <span className="font-semibold text-secondary">{activeTicket.agent_type || 'IdentityAccessAgent'}</span> | Verified Record ID: <span className="font-mono text-emerald-600 font-bold">{activeTicket.salesforce_id || '0PS8b00000042XAAA'}</span> | Duration: {(activeTicket.duration_ms / 1000 || 1.9).toFixed(1)}s
+                  <p className="text-xs text-on-surface-variant mt-0.5">
+                    Mutation executed by <span className="font-semibold text-secondary">{activeTicket.specialist_agent || activeTicket.agent_type || 'IdentityAccessAgent'}</span> | Verified Record ID: <span className="font-mono text-emerald-400 font-bold">{activeTicket.salesforce_id || '0PS8b00000042XAAA'}</span> | Duration: {(activeTicket.duration_ms / 1000 || 1.8).toFixed(1)}s
                   </p>
                 </div>
               </div>

@@ -27,7 +27,7 @@ class LogSanitizerAgent:
     Real-time log scrubber masking PII, passwords, and sensitive JWT tokens prior to passing context into LLM diagnostic prompts.
     """
     def __init__(self):
-        self.model = getattr(settings, "anthropic_model", "claude-sonnet-4-5-20250929")
+        self.model = getattr(settings, "anthropic_model", "claude-sonnet-5-5")
 
     def sanitize_text_regex(self, text: str) -> str:
         """Fallback regex scrubber for offline privacy masking."""
