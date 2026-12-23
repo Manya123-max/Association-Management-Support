@@ -631,12 +631,25 @@ class ApexCodeContextService:
         repo_name, default_branch = repo_info
 
         # 3. Discover and retrieve files
-        retrieved_files = await self.discover_and_retrieve_files(
-            tenant_id=tenant_id,
-            repo_full_name=repo_name,
-            candidate_symbols=relevance.extracted_symbols,
-            ref=default_branch
-        )
+        try:
+            retrieved_files = await self.discover_and_retrieve_files(
+                tenant_id=tenant_id,
+                repo_full_name=repo_name,
+                candidate_symbols=relevance.extracted_symbols,
+                ref=default_branch
+            )
+        except Exception as exc:
+            logger.error(f"[ApexContext] File discovery failed for {ticket_id} ({repo_name}): {exc}")
+            return ApexCodeAnalysisResult(
+                ticket_id=ticket_id,
+                relevance=relevance,
+                repository_resolved=repo_name,
+                branch_or_ref=default_branch,
+                execution_boundary=boundary,
+                status="error",
+                error_message=str(exc),
+                duration_ms=(time.time() - start_time) * 1000
+            )
 
         # 4. Analyze source files
         files_with_content: List[Tuple[ApexSourceFile, str]] = [
