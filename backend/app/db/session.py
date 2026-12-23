@@ -8,6 +8,8 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
 load_dotenv(".env")
 
 from sqlalchemy import create_engine
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import sessionmaker, declarative_base
 
@@ -27,12 +29,53 @@ SYNC_DATABASE_URL = os.getenv(
     DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg2://") if "postgresql+asyncpg://" in DATABASE_URL else f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
 )
 
+# A hosted Postgres (Neon, Supabase, RDS) requires TLS. psycopg2 reads ?sslmode=
+# straight from the URL, but asyncpg rejects it and wants the setting as a connect
+# argument, so the parameter is lifted out of the async URL here.
+_ASYNC_URL = DATABASE_URL
+_async_connect_args: dict = {}
+_sslmode = None
+if "sslmode=" in _ASYNC_URL:
+    _parts = urlsplit(_ASYNC_URL)
+    _kept = []
+    for _key, _value in parse_qsl(_parts.query, keep_blank_values=True):
+        if _key == "sslmode":
+            _sslmode = _value
+        else:
+            _kept.append((_key, _value))
+    _ASYNC_URL = urlunsplit(_parts._replace(query=urlencode(_kept)))
+
+if _sslmode in {"require", "verify-ca", "verify-full"} or os.getenv(
+    "DATABASE_SSL", ""
+).strip().lower() in {"1", "true", "require"}:
+    _async_connect_args["ssl"] = True
+
+# PgBouncer in transaction mode hands the same backend connection to different
+# clients, so asyncpg's per-connection prepared statements collide and raise
+# 'prepared statement "__asyncpg_stmt_1__" already exists'. Neon's -pooler host and
+# Supabase's pgbouncer host both do this. Turning the statement cache off avoids it
+# at a small cost in planning time; it is not needed on a direct connection.
+_POOLER_MARKERS = ("-pooler.", "pgbouncer")
+if any(m in _ASYNC_URL for m in _POOLER_MARKERS) or os.getenv(
+    "DATABASE_PGBOUNCER", ""
+).strip().lower() in {"1", "true"}:
+    _async_connect_args["statement_cache_size"] = 0
+
 engine_kwargs = {"echo": False, "future": True}
 if not DATABASE_URL.startswith("sqlite"):
-    engine_kwargs.update({"pool_size": 10, "max_overflow": 20})
+    # Several people sharing one hosted Postgres can exhaust a free-tier connection
+    # cap, so the pool is tunable per machine. pool_pre_ping discards connections the
+    # remote end has already dropped, which a local socket never needed.
+    engine_kwargs.update({
+        "pool_size": int(os.getenv("DB_POOL_SIZE", "10")),
+        "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "20")),
+        "pool_pre_ping": True,
+    })
+if _async_connect_args:
+    engine_kwargs["connect_args"] = _async_connect_args
 
 async_engine = create_async_engine(
-    DATABASE_URL,
+    _ASYNC_URL,
     **engine_kwargs
 )
 
