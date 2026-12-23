@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 POSTGRES_USER = os.getenv("POSTGRES_USER", "cms_user")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "cms_postgres_password_secure_2026")
+POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
 POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5434")
 POSTGRES_DB = os.getenv("POSTGRES_DB", "cms_db")

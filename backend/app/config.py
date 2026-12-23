@@ -156,28 +156,63 @@ class Settings(BaseSettings):
     allow_dev_auth_fallback: bool = Field(default=False, env="ALLOW_DEV_AUTH_FALLBACK")
     allow_unsigned_webhooks: bool = Field(default=False, env="ALLOW_UNSIGNED_WEBHOOKS")
 
-    # Redis Configuration
+    # Postgres & Redis Configuration
+    postgres_password: str = Field(default="", env="POSTGRES_PASSWORD")
+    database_url: str = Field(default="", env="DATABASE_URL")
+    sync_database_url: str = Field(default="", env="SYNC_DATABASE_URL")
     redis_host: str = Field(default="localhost", env="REDIS_HOST")
     redis_port: int = Field(default=6379, env="REDIS_PORT")
     redis_password: str = Field(default="", env="REDIS_PASSWORD")
+    redis_url: str = Field(default="", env="REDIS_URL")
 
     def validate_secrets(self) -> None:
         """
         Validates mandatory security secrets at application startup.
-        Fails startup if mandatory secrets are missing or equal known default insecure values in production.
+        Rejects known default secrets in every environment and requires strong
+        custom secrets outside local development.
         """
-        known_insecure_defaults = [
+        known_insecure_defaults = {
             "nexusops_secure_jwt_secret_key_2026",
             "nexusops_jira_webhook_secret_2026",
             "cms_password",
-            "cms_redis_password"
-        ]
-
-        known_insecure_defaults += [
-            "cms_webhook_secret_secure_2026", "cms_postgres_password_secure_2026",
-            "cms_redis_password_secure_2026", "your_jwt_secret_key_change_in_production",
+            "cms_redis_password",
+            "cms_webhook_secret_secure_2026",
+            "cms_postgres_password_secure_2026",
+            "cms_redis_password_secure_2026",
+            "ams_github_webhook_secret_2026",
+            "your_jwt_secret_key_change_in_production",
             "your_jwt_signing_secret_min_32_chars",
-        ]
+            "your_jira_webhook_hmac_secret_here",
+            "your_postgres_password_here",
+            "your_redis_password_here",
+        }
+
+        def _url_password(raw_url: str) -> str:
+            try:
+                return urlsplit(raw_url or "").password or ""
+            except Exception:
+                return ""
+
+        # Reject known insecure defaults in EVERY environment (including development)
+        if self.jwt_secret in known_insecure_defaults:
+            raise ValueError("SECURITY BLOCKER: JWT_SECRET uses a known insecure default value.")
+        if self.jira_webhook_secret in known_insecure_defaults:
+            raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET uses a known insecure default value.")
+        if self.github_webhook_secret in known_insecure_defaults:
+            raise ValueError("SECURITY BLOCKER: GITHUB_WEBHOOK_SECRET uses a known insecure default value.")
+
+        for candidate in (
+            self.postgres_password,
+            _url_password(self.database_url),
+            _url_password(self.sync_database_url),
+        ):
+            if candidate and candidate in known_insecure_defaults:
+                raise ValueError("SECURITY BLOCKER: POSTGRES_PASSWORD / DATABASE_URL uses a known insecure default value.")
+
+        for candidate in (self.redis_password, _url_password(self.redis_url)):
+            if candidate and candidate in known_insecure_defaults:
+                raise ValueError("SECURITY BLOCKER: REDIS_PASSWORD / REDIS_URL uses a known insecure default value.")
+
         if self.allow_dev_auth_fallback:
             pub_host = (urlsplit(self.ams_public_url or "").hostname or "").lower()
             if str(self.environment).lower() != "development" or (
