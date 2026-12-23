@@ -152,8 +152,15 @@ class SandboxExecutionService:
         return resolved_target
 
     def _validate_sandbox_path(self, workspace_path: Path, relative_or_target_path: Any) -> Path:
-        """Helper alias to validate that a path does not escape the workspace."""
-        rel_str = str(relative_or_target_path)
+        """Helper alias to validate that a path does not escape the workspace (Linux & Windows)."""
+        import ntpath
+        import posixpath
+
+        rel_str = str(relative_or_target_path).strip()
+        if (ntpath.isabs(rel_str) or posixpath.isabs(rel_str)) and not os.path.isabs(rel_str):
+            raise SandboxSecurityError(
+                f"Path traversal detected: Target '{relative_or_target_path}' uses a foreign absolute path outside workspace '{workspace_path}'"
+            )
         if os.path.isabs(rel_str):
             target = Path(rel_str)
         else:
