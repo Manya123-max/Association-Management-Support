@@ -64,7 +64,30 @@ def test_authorization_and_start_implementation(temp_workspace, monkeypatch):
     target_file.parent.mkdir(parents=True, exist_ok=True)
     target_file.write_text("public class AccountTriggerHandler {\n    public void handle() {}\n}\n", encoding="utf-8")
 
+    from types import SimpleNamespace
+
+    class _FakeMessages:
+        async def create(self, **kwargs):
+            return SimpleNamespace(
+                stop_reason="end_turn",
+                content=[
+                    SimpleNamespace(
+                        text=(
+                            "public class AccountTriggerHandler {\n"
+                            "    public void handle() {\n"
+                            "        if (Trigger.new == null) return;\n"
+                            "    }\n"
+                            "}\n"
+                        )
+                    )
+                ],
+            )
+
+    class _FakeAnthropicClient:
+        messages = _FakeMessages()
+
     impl_service = ImplementationAgentService()
+    monkeypatch.setattr(impl_service, "_get_anthropic_client", lambda: _FakeAnthropicClient())
 
     # Step 1: Authorize Implementation
     session = run_coro(impl_service.authorize_implementation(
