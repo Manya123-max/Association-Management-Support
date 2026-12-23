@@ -47,7 +47,7 @@ services:
     container_name: cms_backend
     restart: unless-stopped
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     depends_on:
       - qdrant
       - redis

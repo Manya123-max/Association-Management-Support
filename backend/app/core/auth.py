@@ -1,7 +1,9 @@
 import hmac
 import hashlib
+import ipaddress
 import logging
 import time
+from urllib.parse import urlsplit
 import jwt
 from typing import Dict, Any, List, Optional
 from fastapi import Request, HTTPException, Security, Depends, status
@@ -91,6 +93,68 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
     }
 
 
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver", "cms-backend", "backend"}
+_DOCKER_LOCAL_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _extract_hostname(host_value: str) -> str:
+    raw = (host_value or "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw if "://" in raw else f"//{raw}")
+    return (parsed.hostname or "").lower()
+
+
+def _is_non_public_ip(ip_str: str) -> bool:
+    if ip_str == "testclient":
+        return True
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+        return addr.is_loopback or any(addr in net for net in _DOCKER_LOCAL_NETS)
+    except ValueError:
+        return False
+
+
+def _is_dev_fallback_allowed(request: Optional[Request]) -> bool:
+    """Dev auth fallback may grant admin ONLY in local loopback development, never on a public server."""
+    if not getattr(settings, "allow_dev_auth_fallback", False):
+        return False
+    if str(getattr(settings, "environment", "")).lower() != "development":
+        return False
+
+    pub_host = _extract_hostname(getattr(settings, "ams_public_url", "") or "")
+    if pub_host and pub_host not in {"localhost", "127.0.0.1", "::1"}:
+        return False
+
+    if request is not None:
+        headers = getattr(request, "headers", None) or {}
+        forwarded_host = headers.get("x-forwarded-host", "")
+        if forwarded_host and _extract_hostname(forwarded_host.split(",")[0]) not in _LOOPBACK_HOSTS:
+            return False
+
+        host_header = headers.get("host", "")
+        if host_header and _extract_hostname(host_header) not in _LOOPBACK_HOSTS:
+            return False
+
+        forwarded_for = headers.get("x-forwarded-for", "")
+        if forwarded_for:
+            for hop in forwarded_for.split(","):
+                if hop.strip() and not _is_non_public_ip(hop):
+                    return False
+
+        client_obj = getattr(request, "client", None)
+        client_host = getattr(client_obj, "host", "") if client_obj else ""
+        if client_host and not _is_non_public_ip(client_host):
+            return False
+
+    return True
+
+
 async def get_current_user(
     request: Request,
     bearer: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
@@ -106,9 +170,7 @@ async def get_current_user(
     if bearer and bearer.credentials:
         return await _user_from_session_token(bearer.credentials)
 
-    # The only way in without a session, and only in local development: config.validate_secrets
-    # refuses to start outside development while this is on.
-    if getattr(settings, "allow_dev_auth_fallback", False):
+    if _is_dev_fallback_allowed(request):
         return {
             "id": "usr_admin_01",
             "username": "admin_user",

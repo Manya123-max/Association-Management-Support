@@ -1,5 +1,6 @@
 import os
 import sys
+from urllib.parse import urlsplit
 from typing import List, Optional
 from pydantic_settings import BaseSettings
 from pydantic import Field
@@ -146,7 +147,7 @@ class Settings(BaseSettings):
     implementation_timeout_seconds: float = Field(default=180.0, env="IMPLEMENTATION_TIMEOUT_SECONDS")
     implementation_max_correction_retries: int = Field(default=2, env="IMPLEMENTATION_MAX_CORRECTION_RETRIES")
 
-    backend_host: str = Field(default="0.0.0.0", env="BACKEND_HOST")
+    backend_host: str = Field(default="127.0.0.1", env="BACKEND_HOST")
     backend_port: int = Field(default=8000, env="BACKEND_PORT")
     environment: str = Field(default="development", env="ENVIRONMENT")
     jwt_secret: str = Field(default="", env="JWT_SECRET")
@@ -177,6 +178,15 @@ class Settings(BaseSettings):
             "cms_redis_password_secure_2026", "your_jwt_secret_key_change_in_production",
             "your_jwt_signing_secret_min_32_chars",
         ]
+        if self.allow_dev_auth_fallback:
+            pub_host = (urlsplit(self.ams_public_url or "").hostname or "").lower()
+            if str(self.environment).lower() != "development" or (
+                pub_host and pub_host not in {"localhost", "127.0.0.1", "::1"}
+            ):
+                raise ValueError(
+                    "SECURITY BLOCKER: ALLOW_DEV_AUTH_FALLBACK must be false outside local localhost development."
+                )
+
         # Every environment except local development is treated as production-like.
         if str(self.environment).lower() != "development":
             if not self.jwt_secret or len(self.jwt_secret) < 32 or self.jwt_secret in known_insecure_defaults:
