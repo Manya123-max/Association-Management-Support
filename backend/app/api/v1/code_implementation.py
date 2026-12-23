@@ -62,6 +62,14 @@ async def verify_ticket_tenant(ticket_id: str, tenant_id: str) -> str:
     return clean_key
 
 
+def _require_implementation_enabled() -> None:
+    if not implementation_agent_service.is_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Controlled AI Code Implementation is disabled by feature flag 'AI_CODE_IMPLEMENTATION_ENABLED'."
+        )
+
+
 @router.post("/{issue_key}/implementation/authorize", response_model=Dict[str, Any])
 async def authorize_implementation(
     issue_key: str,
@@ -73,11 +81,7 @@ async def authorize_implementation(
     Explicitly authorizes AI code modification inside an isolated engineering workspace.
     Requires an approved Engineering Plan version and valid authorizer role.
     """
-    if not implementation_agent_service.is_enabled():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Controlled AI Code Implementation is disabled by feature flag 'AI_CODE_IMPLEMENTATION_ENABLED'."
-        )
+    _require_implementation_enabled()
 
     clean_key = await verify_ticket_tenant(issue_key, tenant_id)
     authorizer = current_user.get("email") or current_user.get("username", "authorizer")
@@ -109,11 +113,7 @@ async def start_implementation(
     Starts sequential implementation inside an isolated workspace.
     Modifies code strictly within approved plan scope.
     """
-    if not implementation_agent_service.is_enabled():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Controlled AI Code Implementation is disabled by feature flag 'AI_CODE_IMPLEMENTATION_ENABLED'."
-        )
+    _require_implementation_enabled()
 
     clean_key = await verify_ticket_tenant(issue_key, tenant_id)
     operator = current_user.get("email") or current_user.get("username", "engineer")
@@ -208,6 +208,7 @@ async def request_implementation_correction(
     current_user: Dict[str, Any] = Depends(require_role(["admin", "approver", "lead_engineer", "engineer"]))
 ):
     """Requests a bounded correction retry with specific reviewer feedback."""
+    _require_implementation_enabled()
     clean_key = await verify_ticket_tenant(issue_key, tenant_id)
     operator = current_user.get("email") or current_user.get("username", "reviewer")
 

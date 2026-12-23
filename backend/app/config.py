@@ -138,9 +138,10 @@ class Settings(BaseSettings):
     ai_engineering_planner_max_context_bytes: int = Field(default=350000, env="AI_ENGINEERING_PLANNER_MAX_CONTEXT_BYTES")
     ai_engineering_planner_max_retries: int = Field(default=2, env="AI_ENGINEERING_PLANNER_MAX_RETRIES")
 
-    # Controlled AI Code Implementation (Phase 4C)
+    # Controlled AI Code Implementation & Sandbox Execution (Phase 4C / Phase 5)
     ai_code_implementation_enabled: bool = Field(default=False, env="AI_CODE_IMPLEMENTATION_ENABLED")
     engineering_implementation_enabled: bool = Field(default=False, env="ENGINEERING_IMPLEMENTATION_ENABLED")
+    sandbox_execution_enabled: bool = Field(default=False, env="SANDBOX_EXECUTION_ENABLED")
     implementation_max_steps: int = Field(default=15, env="IMPLEMENTATION_MAX_STEPS")
     implementation_max_file_changes: int = Field(default=10, env="IMPLEMENTATION_MAX_FILE_CHANGES")
     implementation_max_diff_bytes: int = Field(default=100000, env="IMPLEMENTATION_MAX_DIFF_BYTES")

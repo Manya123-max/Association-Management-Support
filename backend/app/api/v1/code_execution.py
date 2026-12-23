@@ -38,6 +38,14 @@ logger = logging.getLogger("nexusops.code_execution")
 router = APIRouter(prefix="/code-execution", tags=["Code Execution"])
 
 
+def _require_sandbox_execution_enabled() -> None:
+    if not getattr(settings, "sandbox_execution_enabled", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sandbox code execution is disabled by feature flag 'SANDBOX_EXECUTION_ENABLED'.",
+        )
+
+
 # --- Request/Response Models ---
 
 class StagePlanRequest(BaseModel):
@@ -149,6 +157,7 @@ async def stage_code_plan(
     Performs read-only code analysis, computes a tamper-evident SHA-256 plan hash,
     and stages the task in PENDING_APPROVAL status.
     """
+    _require_sandbox_execution_enabled()
     async with AsyncSessionLocal() as session:
         clean_key = (payload.jira_project_key or settings.jira_default_project_key).upper().strip()
         # Resolve repository
@@ -312,6 +321,7 @@ async def approve_code_plan(
     Records explicit human approval for a staged implementation plan.
     Enforces that plan hash matches exactly before granting approval.
     """
+    _require_sandbox_execution_enabled()
     try:
         approval_res = approval_store.record_approval(
             issue_key=payload.issue_key,
@@ -384,6 +394,7 @@ async def execute_code_plan(
     Re-validates approval status immediately before execution.
     Applies only approved changes and verifies diff & tests before marking COMPLETED.
     """
+    _require_sandbox_execution_enabled()
     async with AsyncSessionLocal() as session:
         stmt = select(CodeExecutionTask).where(
             CodeExecutionTask.id == payload.task_id,
@@ -749,6 +760,7 @@ async def publish_pull_request(
     6. Duplicate PR prevention.
     7. Automated merge/deploy strictly prohibited.
     """
+    _require_sandbox_execution_enabled()
     async with AsyncSessionLocal() as session:
         stmt = select(CodeExecutionTask).where(
             CodeExecutionTask.id == payload.task_id,
