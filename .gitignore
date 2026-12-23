@@ -1,12 +1,15 @@
 # Environment & Secrets (NEVER COMMIT)
 .env
-.env.*
+.env*
 *.env
-*.env.*
+*.env*
 **/.env
-**/.env.*
+**/.env*
 backend/.env
-backend/.env.*
+backend/.env*
+!.env.example
+!**/.env.example
+!backend/.env.example
 *.pem
 **/*.pem
 *.key
