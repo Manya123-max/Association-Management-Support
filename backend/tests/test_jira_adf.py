@@ -76,9 +76,48 @@ def test_markdown_to_adf_bullet_and_ordered_lists():
     assert any(b["type"] == "bulletList" for b in adf["content"])
 
 
-@pytest.mark.asyncio
-async def test_add_comment_mock():
-    res = await jira_service.add_comment("KAN-18", "⚠️ **TIER 2 (L2) HUMAN PERMISSION REQUIRED**\n\nTesting ADF")
+def test_add_comment_mock(monkeypatch):
+    import asyncio
+    from app.services import jira_service as jira_svc_mod
+
+    posted_requests = []
+
+    class _FakeResponse:
+        status_code = 200
+        text = "{}"
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"id": "mock-comment-1", "status": "Added (Mocked HTTP)"}
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            posted_requests.append({"url": url, "json": json})
+            return _FakeResponse()
+
+    monkeypatch.setattr(jira_svc_mod.httpx, "AsyncClient", _FakeAsyncClient)
+    monkeypatch.setattr(jira_service, "_override_base_url", "https://jira.test.invalid")
+    monkeypatch.setattr(jira_service, "_override_email", "test@example.invalid")
+    monkeypatch.setattr(jira_service, "_override_token", "fake-jira-token")
+    monkeypatch.setattr(jira_service, "_override_auth_type", "basic")
+
+    res = asyncio.run(
+        jira_service.add_comment("KAN-18", "⚠️ **TIER 2 (L2) HUMAN PERMISSION REQUIRED**\n\nTesting ADF")
+    )
     assert res is not None
     assert "status" in res or "id" in res
+    assert len(posted_requests) == 1
+    assert posted_requests[0]["url"] == "https://jira.test.invalid/rest/api/3/issue/KAN-18/comment"
+    assert posted_requests[0]["json"]["body"]["type"] == "doc"
 

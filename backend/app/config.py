@@ -1,7 +1,13 @@
 import os
+import sys
 from typing import List, Optional
 from pydantic_settings import BaseSettings
 from pydantic import Field
+
+_IS_TEST_ENV = (
+    "pytest" in sys.modules
+    or os.getenv("TESTING", "").strip().lower() in ("1", "true", "yes")
+)
 
 class Settings(BaseSettings):
     jira_base_url: str = Field(default="https://your-company.atlassian.net", env="JIRA_BASE_URL")
@@ -245,7 +251,11 @@ class Settings(BaseSettings):
         return self.model_agent or self.anthropic_model
 
     model_config = {
-        "env_file": (os.path.join(os.path.dirname(__file__), "../../.env"), os.path.join(os.path.dirname(__file__), "../.env"), ".env"),
+        "env_file": None if _IS_TEST_ENV else (
+            os.path.join(os.path.dirname(__file__), "../../.env"),
+            os.path.join(os.path.dirname(__file__), "../.env"),
+            ".env",
+        ),
         "env_file_encoding": "utf-8",
         "extra": "ignore",
         "protected_namespaces": ("settings_",)

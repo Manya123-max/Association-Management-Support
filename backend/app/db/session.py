@@ -1,11 +1,13 @@
 import os
+import sys
 from typing import AsyncGenerator
 from dotenv import load_dotenv
 
-# Ensure environment variables from workspace .env are loaded
-load_dotenv(os.path.join(os.path.dirname(__file__), "../../../.env"))
-load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
-load_dotenv(".env")
+# Ensure environment variables from workspace .env are loaded outside test runs
+if not ("pytest" in sys.modules or os.getenv("TESTING", "").strip().lower() in ("1", "true", "yes")):
+    load_dotenv(os.path.join(os.path.dirname(__file__), "../../../.env"))
+    load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
+    load_dotenv(".env")
 
 from sqlalchemy import create_engine
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
