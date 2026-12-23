@@ -64,8 +64,9 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}
-      - SYNC_DATABASE_URL=postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}
+      # Falls back to the bundled Postgres. Set DATABASE_URL in .env to point at a shared one.
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
+      - SYNC_DATABASE_URL=${SYNC_DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
     volumes:
       - cms-data:/app/data
       - ./backend/app:/app/app
