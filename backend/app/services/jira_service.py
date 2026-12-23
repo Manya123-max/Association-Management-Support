@@ -349,24 +349,111 @@ class JiraService:
                 }
                 return fallback_data
 
-    async def search_issues(self, jql: Optional[str] = None, max_results: int = 100, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        """Search issues using JQL query across all projects with 30s TTL caching."""
+    def _normalize_jql(self, jql: Optional[str] = None) -> str:
         clean_jql = str(jql).strip() if jql else ""
         if not clean_jql:
             keys = self.search_project_keys
             if keys:
                 p_in = ", ".join(f"'{k}'" for k in keys)
-                jql = f"project in ({p_in}) ORDER BY created DESC"
-            else:
-                jql = "created >= -365d ORDER BY created DESC"
-        elif clean_jql.upper().startswith("ORDER BY"):
+                return f"project in ({p_in}) ORDER BY created DESC"
+            return "created >= -365d ORDER BY created DESC"
+        if clean_jql.upper().startswith("ORDER BY"):
             keys = self.search_project_keys
             if keys:
                 p_in = ", ".join(f"'{k}'" for k in keys)
-                jql = f"project in ({p_in}) {clean_jql}"
-            else:
-                jql = f"created >= -365d {clean_jql}"
+                return f"project in ({p_in}) {clean_jql}"
+            return f"created >= -365d {clean_jql}"
+        return clean_jql
 
+    def _merge_past_agent_runs(self, issues: List[Dict[str, Any]]) -> None:
+        """Merge past agent_run_store runs into fetched Jira issue payloads."""
+        try:
+            from app.services.agent_run_store import agent_run_store
+            past_runs = agent_run_store.get_all_runs()
+            existing_keys = {iss.get("key", "").upper() for iss in issues if iss.get("key")}
+
+            for run in past_runs:
+                tid = (run.get("ticket_id") or "").strip().upper()
+                if not tid or tid not in existing_keys:
+                    continue
+
+                for iss in issues:
+                    if iss.get("key", "").upper() == tid:
+                        if run.get("status") == "completed":
+                            iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
+                            comments = iss.setdefault("fields", {}).setdefault("comment", {}).setdefault("comments", [])
+                            sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
+                            sf_url = run.get("salesforce_url") or ""
+                            tool_used = run.get("tool_used") or "Autonomous Execution"
+                            summary_comment = (
+                                f"✅ **AI Agent Resolution**\n"
+                                f"Executed `{tool_used}` successfully.\n"
+                                f"Salesforce Case ID: {sf_id}\n{sf_url}"
+                            )
+                            if not any(sf_id in str(c.get("body", "")) for c in comments):
+                                comments.append({"body": summary_comment})
+        except Exception as err:
+            logger.warning(f"Could not merge agent_run_store runs into Jira search results: {err}")
+
+    async def search_all_issues(
+        self,
+        jql: Optional[str] = None,
+        page_size: int = 100,
+        force_refresh: bool = False,
+        max_pages: int = 200,
+    ) -> List[Dict[str, Any]]:
+        """
+        Page through all matching Jira issues via /rest/api/3/search/jql using nextPageToken.
+        Raises on unconfigured Jira (outside mock mode) or HTTP/transport failure so callers
+        never confuse a failed sync with an empty project.
+        """
+        jql = self._normalize_jql(jql)
+        bounded_page_size = max(1, min(int(page_size or 100), 100))
+
+        if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot execute JQL search: '{jql}'.")
+            return await self.search_issues(jql=jql, max_results=bounded_page_size, force_refresh=force_refresh)
+
+        url = f"{self.base_url}/rest/api/3/search/jql"
+        all_issues: List[Dict[str, Any]] = []
+        seen_tokens = set()
+        next_page_token: Optional[str] = None
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for _ in range(max_pages):
+                payload: Dict[str, Any] = {
+                    "jql": jql,
+                    "maxResults": bounded_page_size,
+                    "fields": ["*all"],
+                }
+                if next_page_token:
+                    payload["nextPageToken"] = next_page_token
+
+                response = await client.post(url, headers=self._get_headers(), json=payload)
+                response.raise_for_status()
+                data = response.json()
+                page_issues = data.get("issues", []) or []
+                all_issues.extend(page_issues)
+
+                now = time.time()
+                for iss in page_issues:
+                    if iss.get("key"):
+                        self._issue_cache[iss["key"].upper()] = {"timestamp": now, "data": iss}
+
+                next_token = data.get("nextPageToken")
+                is_last = data.get("isLast")
+                if is_last is True or not next_token or next_token in seen_tokens or not page_issues:
+                    break
+                seen_tokens.add(next_token)
+                next_page_token = next_token
+
+        self._merge_past_agent_runs(all_issues)
+        return all_issues
+
+    async def search_issues(self, jql: Optional[str] = None, max_results: int = 100, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """Search issues using JQL query across all projects with 30s TTL caching."""
+        jql = self._normalize_jql(jql)
 
         cache_key = f"{jql}_{max_results}"
         now = time.time()
@@ -413,36 +500,8 @@ class JiraService:
                 for iss in issues:
                     if iss.get("key"):
                         self._issue_cache[iss["key"].upper()] = {"timestamp": now, "data": iss}
-                
-                # Merge past agent_run_store runs for existing live Jira issues
-                try:
-                    from app.services.agent_run_store import agent_run_store
-                    past_runs = agent_run_store.get_all_runs()
-                    existing_keys = {iss.get("key", "").upper() for iss in issues if iss.get("key")}
-                    
-                    for run in past_runs:
-                        tid = (run.get("ticket_id") or "").strip().upper()
-                        if not tid or tid not in existing_keys:
-                            continue
-                        
-                        for iss in issues:
-                            if iss.get("key", "").upper() == tid:
-                                if run.get("status") == "completed":
-                                    iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
-                                    comments = iss.get("fields", {}).setdefault("comment", {}).setdefault("comments", [])
-                                    sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
-                                    sf_url = run.get("salesforce_url") or ""
-                                    tool_used = run.get("tool_used") or "Autonomous Execution"
-                                    summary_comment = (
-                                        f"✅ **AI Agent Resolution**\n"
-                                        f"Executed `{tool_used}` successfully.\n"
-                                        f"Salesforce Case ID: {sf_id}\n{sf_url}"
-                                    )
-                                    if not any(sf_id in str(c.get("body", "")) for c in comments):
-                                        comments.append({"body": summary_comment})
-                except Exception as err:
-                    logger.warning(f"Could not merge agent_run_store runs into Jira search results: {err}")
 
+                self._merge_past_agent_runs(issues)
                 return issues
             except Exception as e:
                 logger.error(f"JQL search failed for query '{jql}': {e}.")

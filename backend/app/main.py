@@ -82,7 +82,9 @@ async def lifespan(app: FastAPI):
                     "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_expires_at TIMESTAMP WITH TIME ZONE;",
                     "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_used_at TIMESTAMP WITH TIME ZONE;",
                     "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS from_name VARCHAR(255);",
-                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS reply_to VARCHAR(255);"
+                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS reply_to VARCHAR(255);",
+                    "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT FALSE;",
+                    "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE;"
                 ]
                 for stmt in alter_statements:
                     try:

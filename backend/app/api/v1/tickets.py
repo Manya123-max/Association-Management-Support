@@ -73,7 +73,7 @@ async def list_tickets(
             await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
 
-        stmt = select(Ticket)
+        stmt = select(Ticket).where(Ticket.is_deleted.is_(False))
         
         if project_key and project_key.upper() != "ALL":
             clean_pk = project_key.upper().strip()
@@ -218,7 +218,7 @@ async def get_ticket(
     """Retrieve detailed operational metadata for a single ticket by issue key."""
     clean_key = issue_key.upper().strip()
     async with AsyncSessionLocal() as session:
-        stmt = select(Ticket).where(Ticket.id == clean_key)
+        stmt = select(Ticket).where(Ticket.id == clean_key, Ticket.is_deleted.is_(False))
         res = await session.execute(stmt)
         t = res.scalar_one_or_none()
 
@@ -627,7 +627,7 @@ async def reset_ticket_status(
         logger.info(f"Notice: Could not transition Jira status for {clean_key}: {e}")
 
     async with AsyncSessionLocal() as session:
-        stmt = select(Ticket).where(Ticket.id == clean_key)
+        stmt = select(Ticket).where(Ticket.id == clean_key, Ticket.is_deleted.is_(False))
         res = await session.execute(stmt)
         ticket_obj = res.scalars().first()
         if ticket_obj:
@@ -673,7 +673,7 @@ async def get_ticket_resolution_guidance(
     
     ticket_data = {}
     async with AsyncSessionLocal() as session:
-        stmt = select(Ticket).where(Ticket.id == clean_key)
+        stmt = select(Ticket).where(Ticket.id == clean_key, Ticket.is_deleted.is_(False))
         res = await session.execute(stmt)
         ticket_obj = res.scalars().first()
         if ticket_obj:
@@ -724,7 +724,7 @@ async def get_ticket_manual_guide(
     raw_comments: List[Any] = []
 
     async with AsyncSessionLocal() as session:
-        stmt = select(Ticket).where(Ticket.id == clean_key)
+        stmt = select(Ticket).where(Ticket.id == clean_key, Ticket.is_deleted.is_(False))
         res = await session.execute(stmt)
         ticket_obj = res.scalars().first()
         if ticket_obj:

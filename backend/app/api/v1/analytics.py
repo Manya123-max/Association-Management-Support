@@ -83,7 +83,7 @@ async def get_analytics_overview(
     # 1. Fetch tickets from PostgreSQL
     async with AsyncSessionLocal() as session:
         # Current period tickets
-        stmt_curr = select(Ticket)
+        stmt_curr = select(Ticket).where(Ticket.is_deleted.is_(False))
         res_curr = await session.execute(stmt_curr)
         all_db_tickets = res_curr.scalars().all()
 

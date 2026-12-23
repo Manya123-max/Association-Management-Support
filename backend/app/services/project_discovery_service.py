@@ -154,7 +154,10 @@ class ProjectDiscoveryService:
         output = []
         for p in projects:
             # Query ticket count
-            t_stmt = select(func.count(Ticket.id)).where(Ticket.jira_project_key == p.jira_project_key)
+            t_stmt = select(func.count(Ticket.id)).where(
+                Ticket.jira_project_key == p.jira_project_key,
+                Ticket.is_deleted.is_(False),
+            )
             t_res = await session.execute(t_stmt)
             ticket_count = t_res.scalar() or 0
 

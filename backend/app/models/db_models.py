@@ -82,6 +82,8 @@ class Ticket(Base):
     jira_created_at = Column(DateTime(timezone=True), nullable=False)
     jira_updated_at = Column(DateTime(timezone=True), nullable=False, index=True)
     synced_at = Column(DateTime(timezone=True), default=utc_now)
+    is_deleted = Column(Boolean, default=False, nullable=False, server_default="false", index=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
     raw_jira_fields = Column(JSON, default=dict)
 
     project = relationship("Project", back_populates="tickets", lazy="selectin")
