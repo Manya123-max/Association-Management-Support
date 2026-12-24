@@ -52,7 +52,7 @@ async def _resolve_ticket_classification(ticket_data: Dict[str, Any], project_ke
 
 router = APIRouter(prefix="/tickets", tags=["Tickets Queue"], dependencies=[Depends(get_current_user)])
 
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import Ticket, Project, utc_now
 from app.services.jira_sync_service import jira_sync_service
@@ -64,6 +64,8 @@ async def list_tickets(
     status_filter: Optional[str] = None,
     search: Optional[str] = None,
     force_refresh: bool = False,
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     current_user: Dict[str, Any] = Depends(get_current_user)
 ):
     """Retrieve operational tickets queue from PostgreSQL database. Requires authentication."""
@@ -73,34 +75,37 @@ async def list_tickets(
             await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
 
-        stmt = select(Ticket).where(Ticket.is_deleted.is_(False))
+        base_stmt = select(Ticket).where(Ticket.is_deleted.is_(False))
         
         if project_key and project_key.upper() != "ALL":
             clean_pk = project_key.upper().strip()
-            stmt = stmt.where(Ticket.jira_project_key == clean_pk)
+            base_stmt = base_stmt.where(Ticket.jira_project_key == clean_pk)
         else:
             enabled_subq = select(Project.jira_project_key).where(Project.enabled == True)
-            stmt = stmt.where(Ticket.jira_project_key.in_(enabled_subq))
+            base_stmt = base_stmt.where(Ticket.jira_project_key.in_(enabled_subq))
 
         if status_filter and status_filter.upper() != "ALL":
-            stmt = stmt.where(Ticket.status == status_filter)
+            base_stmt = base_stmt.where(Ticket.status == status_filter)
 
         if search:
             s_term = f"%{search.strip()}%"
-            stmt = stmt.where(or_(Ticket.id.ilike(s_term), Ticket.summary.ilike(s_term), Ticket.description.ilike(s_term)))
+            base_stmt = base_stmt.where(or_(Ticket.id.ilike(s_term), Ticket.summary.ilike(s_term), Ticket.description.ilike(s_term)))
 
-        stmt = stmt.order_by(Ticket.jira_created_at.desc())
-        res = await session.execute(stmt)
-        db_tickets = res.scalars().all()
+        total_count = int((await session.execute(select(func.count()).select_from(base_stmt.subquery()))).scalar() or 0)
 
-        if not db_tickets:
-            # Ensure projects are discovered and enabled in DB
+        if total_count == 0 and not status_filter and not search:
+            # Ensure projects are discovered and enabled in DB on empty cold start
             has_proj = (await session.execute(select(Project).limit(1))).scalar_one_or_none()
             if not has_proj:
                 await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
-            res = await session.execute(stmt)
-            db_tickets = res.scalars().all()
+            total_count = int((await session.execute(select(func.count()).select_from(base_stmt.subquery()))).scalar() or 0)
+
+        paged_stmt = base_stmt.order_by(Ticket.jira_created_at.desc()).offset(offset)
+        if limit is not None:
+            paged_stmt = paged_stmt.limit(limit)
+        res = await session.execute(paged_stmt)
+        db_tickets = res.scalars().all()
 
         tickets_list = []
         for t in db_tickets:
@@ -160,6 +165,10 @@ async def list_tickets(
 
         return {
             "count": len(tickets_list),
+            "total": total_count,
+            "limit": limit,
+            "offset": offset,
+            "has_more": (limit is not None and (offset + len(tickets_list)) < total_count),
             "tickets": tickets_list
         }
 

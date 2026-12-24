@@ -117,6 +117,39 @@ class JiraSyncService:
             }
         }
 
+    async def _classify_parsed_ticket(self, parsed: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Compute deterministic/AI ticket classification at sync time to persist alongside Jira fields."""
+        try:
+            from app.services.agents.ticket_classifier import ticket_classifier
+
+            t_dict = {
+                "id": parsed.get("id"),
+                "key": parsed.get("id"),
+                "summary": parsed.get("summary") or "",
+                "description": parsed.get("description") or "",
+                "priority": parsed.get("priority") or "Medium",
+                "fields": {
+                    "summary": parsed.get("summary") or "",
+                    "description": parsed.get("description") or "",
+                    "priority": {"name": parsed.get("priority") or "Medium"},
+                },
+            }
+            res = await ticket_classifier.classify(t_dict, project_id_hint=parsed.get("jira_project_key"))
+            return {
+                "cluster_id": res.cluster_id or 1,
+                "cluster_name": res.cluster_name or "Cluster 1: Identity, Access & User Lifecycle",
+                "specialist_agent": res.specialist_agent or "IdentityAccessAgent",
+                "tier": res.tier or "L1",
+                "execution_mode": res.execution_mode or "AUTONOMOUS_L1",
+                "subtype": getattr(res, "subtype", "general_operational"),
+                "sub_cluster_name": getattr(res, "sub_cluster_name", None),
+                "decision_explanation": res.decision_explanation or "",
+                "basis_breakdown": res.basis_breakdown.dict() if getattr(res, "basis_breakdown", None) else {},
+            }
+        except Exception as e:
+            logger.debug(f"[JiraSync] Sync-time classification skipped for {parsed.get('id')}: {e}")
+            return None
+
     async def _upsert_issues(
         self,
         session: AsyncSession,
@@ -130,6 +163,12 @@ class JiraSyncService:
             parsed = self.parse_issue_payload(raw_issue)
             if not parsed.get("id"):
                 continue
+
+            raw_fields = dict(parsed.get("raw_jira_fields") or {})
+            classification = await self._classify_parsed_ticket(parsed)
+            if classification:
+                raw_fields["classification"] = classification
+            parsed["raw_jira_fields"] = raw_fields
 
             ticket_stmt = pg_insert(Ticket).values(
                 id=parsed["id"],
