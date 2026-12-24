@@ -92,7 +92,7 @@ def format_pull_request_body(
     commit_sha: Optional[str] = None
 ) -> str:
     """Formats standardized, comprehensive PR description satisfying all 8 Phase 6 requirements."""
-    jira_base = jira_service.base_url
+    jira_base = jira_service.site_url
     jira_url = f"{jira_base}/browse/{ticket_id}" if jira_base else f"/browse/{ticket_id}"
     root_cause = plan.get("root_cause") or "Identified software defect or feature enhancement."
     relevant_files = plan.get("modified_files") or plan.get("relevant_files") or []

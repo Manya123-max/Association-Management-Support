@@ -104,7 +104,7 @@ async def get_sync_status():
     except Exception as e:
         logger.warning(f"Database query skipped during sync status check: {e}")
 
-    site_domain = jira_service.base_url
+    site_domain = jira_service.site_url
     clean_domain = site_domain.replace("https://", "").replace("http://", "").split("/")[0]
 
     return {

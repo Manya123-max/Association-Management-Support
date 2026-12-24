@@ -24,7 +24,7 @@ _server = make_url(os.environ["TEST_DATABASE_URL"]) if os.getenv("TEST_DATABASE_
     "postgresql",
     username=os.getenv("POSTGRES_USER", "cms_user"),
     password=os.getenv("POSTGRES_PASSWORD"),
-    host=os.getenv("POSTGRES_HOST", "localhost"),
+    host=os.getenv("POSTGRES_HOST", "127.0.0.1"),  # "localhost" can try IPv6 first, slowly
     port=int(os.getenv("POSTGRES_PORT", "5434")),
     database=os.getenv("POSTGRES_DB", "cms_db"),
 )

@@ -4,6 +4,7 @@ Console accounts: creation, sign-in, identity linking and the first-administrato
 Sign-in failures are deliberately indistinguishable from each other, so this never reveals
 whether an address has an account.
 """
+import asyncio
 import logging
 import threading
 import time
@@ -59,6 +60,14 @@ class _LoginThrottle:
             self._failures.pop(key, None)
 
 
+class ChooseWorkspace(Exception):
+    """The email and password are right in more than one workspace."""
+
+    def __init__(self, workspaces: List[Dict[str, str]]) -> None:
+        super().__init__("Choose which workspace to open.")
+        self.workspaces = workspaces
+
+
 class UserService:
     def __init__(self) -> None:
         self.throttle = _LoginThrottle()
@@ -69,9 +78,10 @@ class UserService:
     def normalise_email(email: str) -> str:
         return (email or "").strip().lower()
 
-    def check_email_allowed(self, email: str) -> None:
+    def check_email_allowed(self, email: str, tenant_id: str = DEFAULT_TENANT) -> None:
+        """The list in the settings names our own domains, so it says nothing about a customer's."""
         allowed = settings.allowed_email_domains_list
-        if not allowed:
+        if not allowed or tenant_id != DEFAULT_TENANT:
             return
         domain = self.normalise_email(email).rpartition("@")[2]
         if domain not in allowed:
@@ -79,8 +89,10 @@ class UserService:
 
     @staticmethod
     async def _ensure_tenant(session, tenant_id: str) -> None:
-        if await session.get(Tenant, tenant_id):
+        if (await session.execute(select(Tenant.id).where(Tenant.id == tenant_id))).first():
             return
+        if tenant_id != DEFAULT_TENANT:  # customers are added on purpose, never by a sign-in
+            raise RegistrationError("That workspace does not exist.")
         session.add(Tenant(id=tenant_id, name="Default Organization", slug=tenant_id.replace("tenant_", "") or "default"))
         await session.flush()
 
@@ -141,7 +153,7 @@ class UserService:
         low = self.normalise_email(email)
         if "@" not in low:
             raise RegistrationError("Please provide a valid email address.")
-        self.check_email_allowed(low)
+        self.check_email_allowed(low, tenant_id)
         if password is not None:
             validate_password(password, low)
 
@@ -183,11 +195,17 @@ class UserService:
             user.session_version = (user.session_version or 1) + 1  # sign out everywhere
             await session.commit()
 
-    async def set_active(self, user_id: str, is_active: bool) -> Dict[str, Any]:
+    @staticmethod
+    async def _in_tenant(session, user_id: str, tenant_id: str) -> User:
+        """An administrator may only touch accounts in their own workspace, whatever id they send."""
+        user = await session.get(User, user_id)
+        if not user or user.tenant_id != tenant_id:
+            raise AuthError("Account not found.")
+        return user
+
+    async def set_active(self, user_id: str, is_active: bool, tenant_id: str = DEFAULT_TENANT) -> Dict[str, Any]:
         async with AsyncSessionLocal() as session:
-            user = await session.get(User, user_id)
-            if not user:
-                raise AuthError("Account not found.")
+            user = await self._in_tenant(session, user_id, tenant_id)
             user.is_active = is_active
             if not is_active:
                 user.session_version = (user.session_version or 1) + 1
@@ -195,24 +213,22 @@ class UserService:
             await session.refresh(user)
             return self.to_public(user)
 
-    async def set_role_override(self, user_id: str, role: Optional[str]) -> Dict[str, Any]:
+    async def set_role_override(
+        self, user_id: str, role: Optional[str], tenant_id: str = DEFAULT_TENANT
+    ) -> Dict[str, Any]:
         allowed = {None, "viewer", "operator", "approver", "admin"}
         if role not in allowed:
             raise RegistrationError(f"Role must be one of {sorted(r for r in allowed if r)}.")
         async with AsyncSessionLocal() as session:
-            user = await session.get(User, user_id)
-            if not user:
-                raise AuthError("Account not found.")
+            user = await self._in_tenant(session, user_id, tenant_id)
             user.role_override = role
             await session.commit()
             await session.refresh(user)
             return self.to_public(user)
 
-    async def resync_role(self, user_id: str) -> Dict[str, Any]:
+    async def resync_role(self, user_id: str, tenant_id: str = DEFAULT_TENANT) -> Dict[str, Any]:
         async with AsyncSessionLocal() as session:
-            user = await session.get(User, user_id)
-            if not user:
-                raise AuthError("Account not found.")
+            user = await self._in_tenant(session, user_id, tenant_id)
             await role_sync_service.sync_user(user)
             await session.commit()
             await session.refresh(user)
@@ -220,25 +236,38 @@ class UserService:
 
     # ------------------------------------------------------------------ sign in
 
-    async def authenticate(self, email: str, password: str, tenant_id: str = DEFAULT_TENANT) -> User:
+    async def authenticate(self, email: str, password: str, tenant_id: Optional[str] = None) -> User:
+        """
+        Finds the workspace from the email and password. The same person may have an account in
+        several; ChooseWorkspace is raised only when the password is right in more than one, so it
+        tells nothing to someone who does not know it.
+        """
         low = self.normalise_email(email)
-        throttle_key = f"{tenant_id}:{low}"
-        self.throttle.check(throttle_key)
+        self.throttle.check(low)  # per address, or each workspace would allow its own round of guesses
 
         async with AsyncSessionLocal() as session:
-            user = (await session.execute(
-                select(User).where(func.lower(User.email) == low, User.tenant_id == tenant_id)
-            )).scalars().first()
-
-            if not user or not user.password_hash or not verify_password(password, user.password_hash):
-                self.throttle.record_failure(throttle_key)
+            found = select(User).join(Tenant, Tenant.id == User.tenant_id).where(
+                func.lower(User.email) == low, User.is_active.is_(True), Tenant.is_active.is_(True),
+                User.password_hash.is_not(None),
+            )
+            if tenant_id:
+                found = found.where(User.tenant_id == tenant_id)
+            matches = [
+                u for u in (await session.execute(found.order_by(User.tenant_id))).scalars().all()
+                if await asyncio.to_thread(verify_password, password, u.password_hash)
+            ]
+            if not matches:
+                self.throttle.record_failure(low)
                 # Deliberately the same message in every failure case.
                 raise AuthError("Invalid email or password.")
-            if not user.is_active:
-                self.throttle.record_failure(throttle_key)
-                raise AuthError("Invalid email or password.")
 
-            self.throttle.clear(throttle_key)
+            self.throttle.clear(low)
+            if len(matches) > 1:
+                names = dict((await session.execute(
+                    select(Tenant.id, Tenant.name).where(Tenant.id.in_([u.tenant_id for u in matches])))).all())
+                raise ChooseWorkspace([{"id": u.tenant_id, "name": names[u.tenant_id]} for u in matches])
+
+            user = matches[0]
             user.last_login_at = _now()
             await role_sync_service.sync_user(user)
             await session.commit()
@@ -254,18 +283,18 @@ class UserService:
         organization_id: str,
         email: str,
         full_name: Optional[str],
-        tenant_id: str = DEFAULT_TENANT,
+        tenant_id: str,
         details: Optional[Dict[str, Any]] = None,
     ) -> Tuple[User, bool]:
         """
         Signs a person in from a verified Salesforce identity, creating the account on first use.
-        The caller must already have checked the organization is the connected one.
+        The caller must already have found the workspace that this organization belongs to.
         Returns (user, was_created).
         """
         low = self.normalise_email(email)
         if "@" not in low:
             raise AuthError("Salesforce did not return a usable email address for this user.")
-        self.check_email_allowed(low)
+        self.check_email_allowed(low, tenant_id)
 
         async with AsyncSessionLocal() as session:
             await self._ensure_tenant(session, tenant_id)
@@ -277,6 +306,9 @@ class UserService:
             )).scalars().first()
 
             user = await session.get(User, identity.user_id) if identity else None
+            if user and user.tenant_id != tenant_id:
+                # Their org has moved to another workspace. The old account stays behind.
+                user = None
             created = False
 
             if not user:
@@ -311,6 +343,10 @@ class UserService:
                     provider_org_id=organization_id,
                     details=details or {},
                 ))
+            elif identity.user_id != user.id:
+                # Assigned through the relationship: the old account must not delete it as an orphan.
+                identity.user = user
+                identity.provider_org_id = organization_id
 
             user.last_login_at = _now()
             await role_sync_service.sync_user(user)

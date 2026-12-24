@@ -2,6 +2,7 @@ import uuid
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from sqlalchemy import (
+    text,
     Column, String, Text, Boolean, Integer, BigInteger, Float, DateTime, ForeignKey, ForeignKeyConstraint, Index, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
@@ -577,6 +578,7 @@ class PlatformConnection(Base):
     auth_method = Column(String(32), default="oauth2", nullable=False)  # oauth2, api_token
     environment = Column(String(32), default="sandbox", nullable=False)  # sandbox, production, cloud
     instance_url = Column(String(512), nullable=True)
+    site_url = Column(String(512), nullable=True)               # as people open it; API calls use instance_url
     external_org_id = Column(String(128), nullable=True)
     external_org_name = Column(String(255), nullable=True)
     external_account_email = Column(String(255), nullable=True)
@@ -593,6 +595,11 @@ class PlatformConnection(Base):
     tenant = relationship("Tenant", lazy="selectin")
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", name="uq_platform_conn_tenant_provider"),
+        # A Salesforce org belongs to one tenant. 15 and 18 character ids are the same org.
+        Index(
+            "uq_platform_conn_salesforce_org", text("left(external_org_id, 15)"), unique=True,
+            postgresql_where=text("provider = 'salesforce' AND status <> 'disconnected'"),
+        ),
     )
 
 

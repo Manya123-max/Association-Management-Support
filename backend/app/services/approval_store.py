@@ -4,7 +4,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select
@@ -329,6 +329,10 @@ class ApprovalStore:
                 session.delete(row)
                 session.commit()
                 logger.info(f"[ApprovalStore] Plan for {clean_key} REJECTED by {reviewer_id}.")
+
+    def pending_tickets(self) -> List[str]:
+        with SyncSessionLocal() as session:
+            return list(session.execute(select(StagedPlan.ticket_id).where(StagedPlan.state == PENDING)).scalars())
 
     def clear_ticket(self, issue_key: str):
         clean_key = issue_key.upper().strip()

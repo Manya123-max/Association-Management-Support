@@ -69,8 +69,17 @@ class ApproverDirectoryService:
 
     # ------------------------------------------------------------------ identity
 
+    def forget(self, tenant_id: str) -> None:
+        """Drops what is cached for a tenant whose connections have just changed."""
+        self._identities.pop(tenant_id, None)
+        self._directories.pop(tenant_id, None)
+
     def _salesforce_identity(self) -> Dict[str, Any]:
-        """Blocking: asks the connected org who it is."""
+        return self.salesforce_identity_of(salesforce_service)
+
+    @staticmethod
+    def salesforce_identity_of(salesforce_service: Any) -> Dict[str, Any]:
+        """Blocking: asks the org that this client is connected to who it is."""
         if not salesforce_service.is_configured():
             return {}
         try:
@@ -98,7 +107,7 @@ class ApproverDirectoryService:
         """
         if not jira_service.is_configured():
             return {}
-        site = urlparse(jira_service.base_url).netloc or jira_service.base_url
+        site = urlparse(jira_service.site_url).netloc or jira_service.site_url
         account_id = None
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:

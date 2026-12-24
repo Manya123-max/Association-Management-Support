@@ -608,7 +608,7 @@ class FederatedMCPToolRegistry:
                     "category": p["category"],
                     "sop_code": p["sop_code"],
                     "last_updated": p["last_updated"],
-                    "url": f"{jira_service.base_url}/wiki/spaces/{p['space_key']}/pages/{p['page_id']}",
+                    "url": f"{jira_service.site_url}/wiki/spaces/{p['space_key']}/pages/{p['page_id']}",
                     "source": "In-Situ Enterprise SOP"
                 })
             if len(matched) >= limit:

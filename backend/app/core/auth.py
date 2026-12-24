@@ -21,7 +21,7 @@ def _require_jwt_secret() -> str:
         raise HTTPException(status_code=401, detail="Bearer authentication is not configured on this server.")
     return JWT_SECRET
 
-def create_access_token(user: Any, expires_in: Optional[int] = None) -> str:
+def create_access_token(user: Any, expires_in: Optional[int] = None, via: str = "password") -> str:
     """
     Mints a session token for a console account. `sv` carries the account's session version, so
     changing a password or deactivating an account invalidates tokens already issued.
@@ -34,6 +34,7 @@ def create_access_token(user: Any, expires_in: Optional[int] = None) -> str:
         "role": user.role,
         "tenant_id": user.tenant_id,
         "sv": int(user.session_version or 1),
+        "via": via,
         "iat": int(time.time()),
         "exp": int(time.time()) + seconds,
     }
@@ -78,6 +79,14 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Your session is no longer valid. Please sign in again.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="This account has been deactivated.")
+    from app.services.identity.workspace_service import workspace_service
+    try:
+        workspace = await workspace_service.get(user.tenant_id)
+    except Exception as e:
+        logger.error("Could not load the workspace: %s", e)
+        raise HTTPException(status_code=503, detail="Sign-in cannot be verified right now. Please try again.")
+    if not workspace or not workspace["is_active"]:
+        raise HTTPException(status_code=403, detail="This workspace is not active.")
     if int(payload.get("sv", 0)) != int(user.session_version or 1):
         raise HTTPException(status_code=401, detail="Your session has ended. Please sign in again.")
 
@@ -87,7 +96,9 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
         "email": user.email,
         "role": user.role,
         "tenant_id": user.tenant_id,
-        "must_change_password": bool(user.must_change_password),
+        "workspace": workspace["name"],
+        # Someone who came in through Salesforce may not know the starting password, and does not need it.
+        "must_change_password": bool(user.must_change_password) and payload.get("via") != "salesforce",
     }
 
 

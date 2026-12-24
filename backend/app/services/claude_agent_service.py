@@ -203,7 +203,7 @@ class ClaudeAgentService:
         client = self._get_async_client()
         if not client:
             from app.services.access_extractor_service import access_extractor_service
-            from app.services.agents.ticket_classifier import is_explicit_case_intent
+            from app.services.agents.ticket_classifier import asks_to_create, is_explicit_case_intent
 
             req = access_extractor_service.extract({"fields": {"summary": summary, "description": description}, "key": issue_key})
             if req and req.family and req.family != "other":
@@ -238,9 +238,10 @@ class ClaudeAgentService:
                 }
 
             sum_desc = f"{summary} {description}".lower()
-            if "custom object" in sum_desc or "create object" in sum_desc:
-                obj_m = re.search(r'([A-Za-z0-9_]+__c)', f"{summary} {description}")
-                clean_api = obj_m.group(1) if obj_m else "Custom_Entity__c"
+            # Names come from the ticket or there is no plan: an invented name could be approved and built.
+            named = re.search(r'([A-Za-z0-9_]+__c)', f"{summary} {description}")
+            if named and ("custom object" in sum_desc or "create object" in sum_desc):
+                clean_api = named.group(1)
                 clean_label = clean_api.replace("__c", "").replace("_", " ").title()
                 return {
                     "success": True,
@@ -262,9 +263,8 @@ class ClaudeAgentService:
                     "summary_notes": f"Plan to provision custom object {clean_api}"
                 }
 
-            if "add field" in sum_desc or "relationship" in sum_desc or "custom field" in sum_desc:
-                f_m = re.search(r'([A-Za-z0-9_]+__c)', f"{summary} {description}")
-                clean_field = f_m.group(1) if f_m else "New_Field__c"
+            if named and ("add field" in sum_desc or "relationship" in sum_desc or "custom field" in sum_desc):
+                clean_field = named.group(1)
                 extracted = await document_reader_service.parse_ticket_record_fields(summary=summary, description=description, issue_key=issue_key)
                 target_o = extracted.get("target_object") or "Account"
                 return {
@@ -289,14 +289,14 @@ class ClaudeAgentService:
 
             extracted = await document_reader_service.parse_ticket_record_fields(summary=summary, description=description, issue_key=issue_key)
             target_obj = extracted.get("target_object")
-            if target_obj and target_obj != "Case":
+            if target_obj and target_obj != "Case" and extracted.get("record_data") and asks_to_create(f"{summary}\n{description}", target_obj):
                 return {
                     "success": True,
                     "proposed_plan": [{
                         "action": "CREATE_RECORD",
                         "target_object": target_obj,
                         "tool": "salesforce_create_record",
-                        "payload": extracted.get("record_data", {"Subject": summary, "Description": description}),
+                        "payload": extracted["record_data"],
                         "risk_level": "LOW",
                         "reason": f"Extracted from ticket content for {target_obj}"
                     }],
@@ -394,6 +394,18 @@ class ClaudeAgentService:
                     },
                     "required": ["operations"]
                 }
+            },
+            {
+                "name": "decline_plan",
+                "description": "Finish without a plan, when the ticket does not give what an exact change needs or reports a problem rather than asking for a change.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "reason": {"type": "string", "description": "What is missing or unclear, in plain English for the requester. Four sentences at most."},
+                        "reports_problem": {"type": "boolean", "description": "True if the ticket says something is failing and the cause is not known."}
+                    },
+                    "required": ["reason"]
+                }
             }
         ]
 
@@ -406,6 +418,7 @@ class ClaudeAgentService:
 
         turn_count = 0
         max_turns = 10
+        stop_reason = None
         import json
 
         while turn_count < max_turns:
@@ -414,12 +427,16 @@ class ClaudeAgentService:
                 response = await client.messages.create(
                     model=settings.anthropic_model,
                     max_tokens=2048,
-                    system="You are an autonomous AI Agent for enterprise Jira and Salesforce management. First use read tools to inspect object schemas, users, and attachments. When you have enough information, emit the final plan using propose_plan.",
+                    system="You are an autonomous AI Agent for enterprise Jira and Salesforce management. First use read tools to inspect object schemas, users, and attachments. When you have enough information, emit the final plan using propose_plan. "
+                           "Every value in the plan must come from the ticket, its attachments or the org. Never invent a name or a value, "
+                           "only use objects and fields that exist in the org unless the plan creates them first, "
+                           "and never create a record just to note the ticket. If you cannot give an exact change, use decline_plan.",
                     messages=messages,
                     tools=tools
                 )
             except Exception as e:
                 logger.error(f"Anthropic API call failed during turn {turn_count}: {e}")
+                stop_reason = "The AI service is temporarily unavailable, so no plan was made. Please run this ticket again."
                 break
 
             assistant_content = response.content
@@ -433,13 +450,19 @@ class ClaudeAgentService:
                         tool_input = block.input
                         tool_use_id = block.id
 
+                        if tool_name == "decline_plan":
+                            return {
+                                "success": False, "status": "blocked", "proposed_plan": [], "reports_problem": bool(tool_input.get("reports_problem")),
+                                "error": str(tool_input.get("reason") or "The ticket does not give an exact change to make."),
+                            }
+
                         if tool_name in ["propose_plan", "submit_plan"]:
                             ops = tool_input.get("operations", [])
                             if not ops:
                                 tool_results.append({
                                     "type": "tool_result",
                                     "tool_use_id": tool_use_id,
-                                    "content": "Error: proposed plan operations cannot be empty. If the ticket requests creating or modifying an object, field, or record, provide the operation in the operations array."
+                                    "content": "Error: proposed plan operations cannot be empty. If the ticket gives an exact change, put it in the operations array. Otherwise use decline_plan."
                                 })
                                 continue
 
@@ -494,95 +517,16 @@ class ClaudeAgentService:
             else:
                 break
 
-        from app.services.agents.ticket_classifier import is_explicit_case_intent
-        if is_explicit_case_intent(summary, description):
-            return {
-                "success": True,
-                "proposed_plan": [{
-                    "action": "CREATE_RECORD",
-                    "target_object": "Case",
-                    "tool": "salesforce_create_case",
-                    "payload": {"Subject": summary, "Description": description},
-                    "risk_level": "LOW",
-                    "reason": "Explicit customer case request"
-                }],
-                "tier": "TIER_1",
-                "summary_notes": "Explicit case request"
-            }
-
-        sum_desc = f"{summary} {description}".lower()
-        if "custom object" in sum_desc or "create object" in sum_desc:
-            obj_m = re.search(r'([A-Za-z0-9_]+__c)', f"{summary} {description}")
-            clean_api = obj_m.group(1) if obj_m else "Custom_Entity__c"
-            clean_label = clean_api.replace("__c", "").replace("_", " ").title()
-            return {
-                "success": True,
-                "proposed_plan": [{
-                    "action": "CREATE_CUSTOM_OBJECT",
-                    "tool": "salesforce_create_custom_object",
-                    "target_object": clean_api,
-                    "payload": {
-                        "object_label": clean_label,
-                        "plural_label": f"{clean_label}s",
-                        "api_name": clean_api,
-                        "description": summary
-                    },
-                    "risk_level": "HIGH",
-                    "reason": f"Provision custom object {clean_api}"
-                }],
-                "tier": "TIER_2",
-                "requires_approval": True,
-                "summary_notes": f"Plan to provision custom object {clean_api}"
-            }
-
-        if "add field" in sum_desc or "relationship" in sum_desc or "custom field" in sum_desc:
-            f_m = re.search(r'([A-Za-z0-9_]+__c)', f"{summary} {description}")
-            clean_field = f_m.group(1) if f_m else "New_Field__c"
-            extracted = await document_reader_service.parse_ticket_record_fields(summary=summary, description=description, issue_key=issue_key)
-            target_o = extracted.get("target_object") or "Account"
-            return {
-                "success": True,
-                "proposed_plan": [{
-                    "action": "TOOLING_DDL_FIELD",
-                    "tool": "salesforce_create_custom_field",
-                    "target_object": target_o,
-                    "payload": {
-                        "target_object": target_o,
-                        "field_name": clean_field,
-                        "field_type": "Text",
-                        "field_label": clean_field.replace("__c", "").replace("_", " ").title()
-                    },
-                    "risk_level": "HIGH",
-                    "reason": f"Provision custom field {clean_field} on {target_o}"
-                }],
-                "tier": "TIER_2",
-                "requires_approval": True,
-                "summary_notes": f"Plan to provision custom field {clean_field}"
-            }
-
-        extracted = await document_reader_service.parse_ticket_record_fields(summary=summary, description=description, issue_key=issue_key)
-        target_obj = extracted.get("target_object")
-        if target_obj and target_obj != "Case":
-            return {
-                "success": True,
-                "proposed_plan": [{
-                    "action": "CREATE_RECORD",
-                    "target_object": target_obj,
-                    "tool": "salesforce_create_record",
-                    "payload": extracted.get("record_data", {"Subject": summary, "Description": description}),
-                    "risk_level": "LOW",
-                    "reason": f"Extracted from ticket content for {target_obj}"
-                }],
-                "tier": "TIER_1",
-                "summary_notes": f"Plan for {target_obj}"
-            }
-
+        # The model looked and proposed nothing. Guessing a record from the ticket's words here would
+        # put a made-up change in front of an approver.
+        if stop_reason:
+            return {"success": False, "status": "retry_later", "retryable": True, "error": stop_reason, "proposed_plan": []}
         return {
             "success": False,
             "status": "blocked",
-            "error": "Blocked: missing capability or unmapped ticket intent",
+            "error": "The agent could not turn this ticket into an exact change.",
             "proposed_plan": [],
-            "summary_notes": "Loop completed without valid operations"
+            "summary_notes": "No plan was proposed"
         }
 
     async def _execute_autonomous_resolution(
@@ -1052,6 +996,8 @@ class ClaudeAgentService:
             err_msg = plan_res.get("error", "AI Agent blocked or unmapped ticket intent")
             logger.warning(f"[ClaudeAgentService] Ticket {clean_key} plan generation blocked: {err_msg}")
             await run_blocking(run_store.fail_run, run_id, err_msg)
+            if plan_res.get("retryable"):
+                return {"status": "retry_later", "retryable": True, "run_id": run_id, "jira_issue_key": clean_key, "error": err_msg}
             try:
                 await jira_service.transition_issue(clean_key, "Needs Human")
                 await jira_service.add_comment(

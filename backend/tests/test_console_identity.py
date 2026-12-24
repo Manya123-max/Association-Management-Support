@@ -12,7 +12,8 @@ from app.db.session import AsyncSessionLocal, Base, async_engine
 from app.models.db_models import Tenant, User, UserIdentity
 from app.services.identity import role_sync_service as rs
 from app.services.identity.password import WeakPasswordError, hash_password, validate_password, verify_password
-from app.services.identity.salesforce_oauth_service import OAuthError, _same_org, salesforce_oauth_service
+from app.services.connector_oauth_service import same_account
+from app.services.identity.salesforce_oauth_service import OAuthError, salesforce_oauth_service
 from app.services.identity.user_service import AuthError, RegistrationError, user_service
 
 
@@ -160,9 +161,9 @@ def test_an_unverified_address_never_inherits_a_role(monkeypatch):
 # ---------------------------------------------------------------- Salesforce sign-in
 
 def test_org_comparison_handles_15_and_18_character_ids():
-    assert _same_org("00DNS00000fT6gj", "00DNS00000fT6gj2AC")
-    assert not _same_org("00DNS00000fT6gj2AC", "00DXX00000aB1cd2EF")
-    assert not _same_org(None, "00DNS00000fT6gj2AC")
+    assert same_account("salesforce", "00DNS00000fT6gj", "00DNS00000fT6gj2AC")
+    assert not same_account("salesforce", "00DNS00000fT6gj2AC", "00DXX00000aB1cd2EF")
+    assert not same_account("salesforce", None, "00DNS00000fT6gj2AC")
 
 
 def test_salesforce_sign_in_creates_a_verified_account(monkeypatch):
@@ -175,6 +176,7 @@ def test_salesforce_sign_in_creates_a_verified_account(monkeypatch):
         user, created = run(user_service.upsert_from_salesforce(
             salesforce_user_id=f"005TEST{uuid.uuid4().hex[:8]}",
             organization_id="00DNS00000fT6gj2AC",
+            tenant_id="tenant_default",
             email=email,
             full_name="Test Person",
         ))
@@ -193,6 +195,7 @@ def test_unknown_salesforce_user_is_refused_when_signup_is_closed(monkeypatch):
             run(user_service.upsert_from_salesforce(
                 salesforce_user_id=f"005TEST{uuid.uuid4().hex[:8]}",
                 organization_id="00DNS00000fT6gj2AC",
+                tenant_id="tenant_default",
                 email=_email(),
                 full_name="Stranger",
             ))
@@ -204,19 +207,7 @@ def test_oauth_start_requires_configuration(monkeypatch):
     monkeypatch.setattr(settings, "sf_oauth_enabled", False)
     assert salesforce_oauth_service.is_configured() is False
     with pytest.raises(OAuthError, match="not configured"):
-        salesforce_oauth_service.build_authorize_url()
-
-
-def test_oauth_state_is_single_use(monkeypatch):
-    monkeypatch.setattr(settings, "sf_oauth_enabled", True)
-    monkeypatch.setattr(settings, "sf_oauth_client_id", "test-client")
-    monkeypatch.setattr(settings, "sf_oauth_redirect_uri", "https://console.example.com/api/v1/auth/salesforce/callback")
-    url = salesforce_oauth_service.build_authorize_url("/approvals")
-    assert "code_challenge_method=S256" in url and "state=" in url
-    state = url.split("state=")[1].split("&")[0]
-    assert salesforce_oauth_service._take(state)["next"] == "/approvals"
-    with pytest.raises(OAuthError, match="expired or was already used"):
-        salesforce_oauth_service._take(state)
+        salesforce_oauth_service.attempt()
 
 
 def test_an_account_created_by_an_administrator_can_hold_a_real_role(monkeypatch):

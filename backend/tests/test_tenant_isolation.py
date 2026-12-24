@@ -44,7 +44,7 @@ def env_credentials(monkeypatch):
 
 def _row(provider, token, url, status="connected"):
     return SimpleNamespace(
-        provider=provider, status=status, instance_url=url, environment="production",
+        provider=provider, status=status, instance_url=url, site_url=None, token_expires_at=None, environment="production",
         auth_method="oauth2", external_account_email=None,
         encrypted_access_token=encrypt_secret(token), encrypted_refresh_token=None,
     )

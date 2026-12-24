@@ -1040,7 +1040,7 @@ class PlainGuidanceService:
     def _sanitize_and_validate_links(self, guide: ManualGuideResponse) -> ManualGuideResponse:
         """Validates that all emitted links point to real, verified Salesforce or Jira domains."""
         base_sf = (salesforce_service.instance_url or salesforce_service.base_lightning_url).rstrip("/")
-        base_jira = jira_service.base_url
+        base_jira = jira_service.site_url
         prefixes = [p for p in (base_sf, base_jira, "https://login.salesforce.com") if p]
         allowed_prefixes = tuple(dict.fromkeys(prefixes))
 

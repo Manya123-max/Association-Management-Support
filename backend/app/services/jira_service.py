@@ -23,6 +23,9 @@ class JiraService:
         self._cache_ttl_search = 30.0  # 30s TTL for searches
         self._cache_ttl_issue = 45.0   # 45s TTL for issue detail
         self._override_base_url: Optional[str] = None
+        self._override_site_url: Optional[str] = None
+        # Set as soon as a connection is stored, even one that has stopped working.
+        self.has_own_connection = False
         self._override_email: Optional[str] = None
         self._override_token: Optional[str] = None
         self._override_refresh_token: Optional[str] = None
@@ -30,8 +33,8 @@ class JiraService:
 
     @property
     def _may_use_env_credentials(self) -> bool:
-        """The site in .env belongs to the default tenant; any other tenant must connect its own."""
-        return self.tenant_id == DEFAULT_TENANT_ID
+        """The site in .env belongs to the default tenant, and only until it connects its own."""
+        return self.tenant_id == DEFAULT_TENANT_ID and not self.has_own_connection
 
     def set_runtime_credentials(
         self,
@@ -40,9 +43,11 @@ class JiraService:
         email: Optional[str] = None,
         auth_type: str = "basic",
         refresh_token: Optional[str] = None,
+        site_url: Optional[str] = None,
     ) -> None:
         """Configure dynamic Jira Cloud credentials (API token or OAuth2 bearer) from PlatformConnection."""
         self._override_base_url = base_url.rstrip("/") if base_url else None
+        self._override_site_url = (site_url or base_url or "").rstrip("/")
         self._override_token = token
         self._override_email = email
         self._override_auth_type = auth_type or "basic"
@@ -52,6 +57,7 @@ class JiraService:
     def clear_runtime_credentials(self) -> None:
         """Clear runtime Jira credential overrides and fall back to .env settings."""
         self._override_base_url = None
+        self._override_site_url = None
         self._override_token = None
         self._override_email = None
         self._override_refresh_token = None
@@ -59,68 +65,16 @@ class JiraService:
         self.invalidate_cache()
 
     async def refresh_oauth_token(self) -> bool:
-        """
-        Renews an expired Atlassian 3LO OAuth access token using refresh_token
-        and updates the encrypted credential row in platform_connections.
-        """
-        if (
-            self._override_auth_type != "bearer"
-            or not self._override_refresh_token
-            or not getattr(settings, "atlassian_client_id", "")
-            or not getattr(settings, "atlassian_client_secret", "")
-        ):
-            return False
-
+        """Renews this tenant's connected site. False means someone has to connect it again."""
+        from app.services.connector_oauth_service import renew
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                res = await client.post(
-                    "https://auth.atlassian.com/oauth/token",
-                    json={
-                        "grant_type": "refresh_token",
-                        "client_id": settings.atlassian_client_id.strip(),
-                        "client_secret": settings.atlassian_client_secret.strip(),
-                        "refresh_token": self._override_refresh_token,
-                    },
-                )
-            if res.status_code != 200:
-                logger.warning(f"Jira OAuth refresh failed (HTTP {res.status_code}): {res.text}")
-                return False
-
-            body = res.json()
-            new_access = body.get("access_token")
-            new_refresh = body.get("refresh_token") or self._override_refresh_token
-            if not new_access:
-                return False
-
-            self._override_token = new_access
-            self._override_refresh_token = new_refresh
-
-            try:
-                from sqlalchemy import select
-                from app.db.session import AsyncSessionLocal
-                from app.models.db_models import PlatformConnection, utc_now
-                from app.core.crypto import encrypt_secret
-
-                async with AsyncSessionLocal() as session:
-                    stmt = select(PlatformConnection).where(
-                        PlatformConnection.tenant_id == self.tenant_id,
-                        PlatformConnection.provider == "jira",
-                    )
-                    row = (await session.execute(stmt)).scalar_one_or_none()
-                    if row:
-                        row.encrypted_access_token = encrypt_secret(new_access)
-                        row.encrypted_refresh_token = encrypt_secret(new_refresh)
-                        row.last_verified_at = utc_now()
-                        row.updated_at = utc_now()
-                        await session.commit()
-            except Exception as db_err:
-                logger.warning(f"Jira token refreshed in memory, DB update skipped: {db_err}")
-
-            logger.info("Successfully refreshed Jira Atlassian OAuth access token.")
-            return True
+            renewed = await run_blocking(renew, self.tenant_id, "jira", self._override_token)
         except Exception as e:
-            logger.error(f"Jira OAuth refresh exception: {e}")
+            logger.error(f"Could not renew the Jira connection: {type(e).__name__}")
             return False
+        if renewed:
+            self._override_token = renewed[0]
+        return bool(renewed)
 
     def invalidate_cache(self, issue_key: Optional[str] = None):
         """Flushes cached searches and specific/all issue details."""
@@ -136,6 +90,19 @@ class JiraService:
         return (self._override_base_url or (settings.jira_base_url if self._may_use_env_credentials else "")).rstrip("/")
 
     @property
+    def site_url(self) -> str:
+        """The site as people open it. API calls go to base_url, which differs after an OAuth sign-in."""
+        return self._override_site_url or self.base_url
+
+    @property
+    def _env_projects_apply(self) -> bool:
+        """The project keys in .env describe the site in .env, however we are signed in to it."""
+        return self._may_use_env_credentials or (
+            self.tenant_id == DEFAULT_TENANT_ID and bool(self.site_url)
+            and self.site_url.lower() == settings.jira_base_url.rstrip("/").lower()
+        )
+
+    @property
     def user_email(self) -> str:
         return self._override_email or (settings.jira_user_email if self._may_use_env_credentials else "")
 
@@ -146,12 +113,12 @@ class JiraService:
     @property
     def project_key(self) -> str:
         """The single project new issues are created in."""
-        return settings.jira_default_project_key if self._may_use_env_credentials else ""
+        return settings.jira_default_project_key if self._env_projects_apply else ""
 
     @property
     def search_project_keys(self) -> List[str]:
         """The projects the ticket queue searches."""
-        return settings.jira_project_keys_list if self._may_use_env_credentials else []
+        return settings.jira_project_keys_list if self._env_projects_apply else []
         
     def _get_headers(self) -> Dict[str, str]:
         """Construct auth header using either OAuth2 Bearer or Basic email + API token."""
@@ -492,6 +459,8 @@ class JiraService:
         target_project_key = raw_key.split(",")[0].strip().upper()
         if not target_project_key:
             target_project_key = self.project_key.strip().upper()
+        if not target_project_key:
+            raise ValueError("Choose which Jira project to create this in.")
 
         # 2. Sanitize issue_type (Jira standard types: Task, Bug, Story)
         raw_type = (request.issue_type or "Task").capitalize()

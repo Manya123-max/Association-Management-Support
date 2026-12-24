@@ -12,6 +12,7 @@ class AccessRequest(BaseModel):
         "change_role",
         "field_access",
         "password_help",
+        "problem_report",
         "other"
     ] = Field(default="other", description="Classified ticket request family")
     

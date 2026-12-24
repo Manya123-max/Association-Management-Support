@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 
 from app.config import settings
-from app.core.tenant_context import tenant_session
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_session
 from app.services.approver_directory_service import approver_directory_service
 from app.services.tenant_connection_service import TenantConnectionUnavailable
 
@@ -27,6 +27,10 @@ ADMIN_SOURCES = {"salesforce_administrator"}
 APPROVER_SOURCES = {"jira_project_admin", "jira_project_lead", "salesforce_manager", "salesforce_role_parent"}
 
 
+class RoleUnknown(Exception):
+    """The connected org could not be read, so nothing can be concluded about anyone's role."""
+
+
 class RoleSyncService:
 
     async def _tenant_project_keys(self, tenant_id: str) -> List[str]:
@@ -40,12 +44,17 @@ class RoleSyncService:
                 keys = [k for k in (await session.execute(stmt)).scalars().all() if k]
         except Exception as e:
             logger.warning(f"Could not read tenant projects for role sync: {e}")
-        if not keys:
+        if not keys and tenant_id == DEFAULT_TENANT_ID:  # .env describes the default tenant's Jira only
             keys = settings.jira_project_keys_list
         return keys[:10]
 
+    @staticmethod
+    def _has_org() -> bool:
+        from app.services.salesforce_service import salesforce_service
+        return bool(salesforce_service.has_own_connection or salesforce_service.is_configured())
+
     async def derive_role(self, email: str, tenant_id: str = "tenant_default") -> Tuple[str, List[Dict[str, Any]]]:
-        """Returns (role, the evidence it was based on). Never raises."""
+        """Returns (role, the evidence it was based on). Raises RoleUnknown if the org could not be read."""
         low = (email or "").strip().lower()
         if not low:
             return VIEWER, []
@@ -55,12 +64,16 @@ class RoleSyncService:
 
         try:
             org_directory = await approver_directory_service.resolve(None)
-            for approver in org_directory.approvers:
-                if (approver.email or "").lower() == low and approver.source in ADMIN_SOURCES:
-                    sources.append({"source": approver.source, "detail": approver.source_detail, "scope": "org"})
-                    role = ADMIN
         except Exception as e:
-            logger.warning(f"Role sync could not read the connected Salesforce org: {e}")
+            raise RoleUnknown(f"the connected org could not be read: {e}") from e
+        administrators = [a for a in org_directory.approvers if a.source in ADMIN_SOURCES]
+        if not administrators and self._has_org():
+            # Every org has administrators, so finding none means the read failed.
+            raise RoleUnknown("the connected org returned no administrators")
+        for approver in administrators:
+            if (approver.email or "").lower() == low:
+                sources.append({"source": approver.source, "detail": approver.source_detail, "scope": "org"})
+                role = ADMIN
 
         if role != ADMIN:
             for project_key in await self._tenant_project_keys(tenant_id):
@@ -95,7 +108,10 @@ class RoleSyncService:
         try:
             async with tenant_session(user.tenant_id):
                 role, sources = await self.derive_role(user.email, user.tenant_id)
-        except TenantConnectionUnavailable as e:
+        except (TenantConnectionUnavailable, RoleUnknown) as e:
+            # An administrator must stay one while their org needs reconnecting; only they can do it.
+            if user.derived_role in (None, VIEWER):
+                user.derived_role = OPERATOR
             logger.warning(f"[RoleSync] Kept the current role for {user.email}: {e}")
             return user.role
         user.derived_role = role

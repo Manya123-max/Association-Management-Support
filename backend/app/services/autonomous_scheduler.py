@@ -14,6 +14,8 @@ from app.services.jira_service import jira_service
 from app.services.claude_agent_service import claude_agent_service
 from app.services.notification_service import notification_service
 
+from app.services.problem_diagnosis_service import HANDED_OVER_MARKERS
+
 logger = logging.getLogger("autonomous_scheduler")
 logger.setLevel(logging.INFO)
 
@@ -96,7 +98,9 @@ class AutonomousSchedulerService:
                             "APPROVAL REQUIRED", 
                             "AI RESOLUTION PLAN GENERATED", 
                             "AWAITING L1/L2 APPROVAL", 
-                            "PENDING APPROVAL"
+                            "PENDING APPROVAL",
+                            # Already looked into, and waiting for a person or the requester
+                            *HANDED_OVER_MARKERS,
                         ])
                         for c in comments
                     )

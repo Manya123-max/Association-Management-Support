@@ -4,76 +4,32 @@ Manages OAuth 2.0 Web Server redirections, API token fallback, connection health
 and encrypted connector persistence for Salesforce, Jira Cloud, and GitHub.
 """
 
-import base64
-import json
 import logging
 import secrets
-import time
-import uuid
-from typing import Dict, Any, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.config import settings
+from app.core import oauth_state
 from app.core.auth import get_current_user, get_current_tenant_id, require_role
-from app.core.crypto import encrypt_secret, decrypt_secret
+from app.core.blocking import run_blocking
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import PlatformConnection, GitHubInstallation, utc_now
+from app.services import connector_oauth_service
+from app.services.connector_oauth_service import ConnectorError, NewConnection
 from app.services.github_auth_service import github_auth_service
 from app.services.jira_service import jira_service
 from app.services.job_queue_service import job_queue_service
 from app.services.salesforce_service import salesforce_service
-from app.services.tenant_connection_service import tenant_connection_service
 
 logger = logging.getLogger("nexusops.connectors_api")
 router = APIRouter(prefix="/connectors", tags=["Platform Connectors"])
-
-# In-memory fallback CSRF OAuth state store when Redis is unavailable
-_MEM_OAUTH_STATES: Dict[str, Dict[str, Any]] = {}
-OAUTH_STATE_TTL_SECONDS = 600
-
-
-async def _store_oauth_state(state: str, payload: Dict[str, Any]) -> None:
-    serialized = json.dumps(payload)
-    redis_client = await job_queue_service._get_redis()
-    if redis_client:
-        try:
-            await redis_client.set(f"oauth:state:{state}", serialized, ex=OAUTH_STATE_TTL_SECONDS)
-            return
-        except Exception as e:
-            logger.warning(f"[Connectors] Redis state store fallback triggered: {e}")
-
-    _MEM_OAUTH_STATES[state] = {
-        "payload": payload,
-        "expires_at": time.time() + OAUTH_STATE_TTL_SECONDS,
-    }
-
-
-async def _consume_oauth_state(state: str) -> Optional[Dict[str, Any]]:
-    if not state:
-        return None
-    redis_client = await job_queue_service._get_redis()
-    if redis_client:
-        try:
-            key = f"oauth:state:{state}"
-            raw = await redis_client.get(key)
-            if raw:
-                await redis_client.delete(key)
-                return json.loads(raw)
-        except Exception as e:
-            logger.warning(f"[Connectors] Redis state read warning: {e}")
-
-    entry = _MEM_OAUTH_STATES.pop(state, None)
-    if not entry:
-        return None
-    if entry["expires_at"] < time.time():
-        return None
-    return entry["payload"]
 
 
 def _sf_redirect_uri() -> str:
@@ -124,17 +80,19 @@ async def list_platform_connectors(
 
     # 1. Salesforce summary
     sf_row = db_conns.get("salesforce")
-    sf_oauth_ready = bool((settings.sf_client_id or "").strip() and (settings.sf_client_secret or "").strip())
-    if sf_row and sf_row.status == "connected":
+    sf_oauth_ready = connector_oauth_service.salesforce_ready()
+    if sf_row and sf_row.status != "disconnected":
         sf_card = {
             "provider": "salesforce",
             "display_name": "Salesforce CRM",
-            "status": "connected",
-            "connected": True,
+            "status": sf_row.status,
+            "connected": sf_row.status == "connected",
+            "needs_reconnect": sf_row.status != "connected",
+            "last_error": sf_row.last_error,
             "source": "oauth_connection",
             "auth_method": sf_row.auth_method,
             "environment": sf_row.environment,
-            "instance_url": sf_row.instance_url,
+            "instance_url": sf_row.site_url or sf_row.instance_url,
             "external_org_id": sf_row.external_org_id,
             "external_org_name": sf_row.external_org_name,
             "external_account_email": sf_row.external_account_email,
@@ -165,20 +123,19 @@ async def list_platform_connectors(
 
     # 2. Jira Cloud summary
     jira_row = db_conns.get("jira")
-    jira_oauth_ready = bool(
-        (getattr(settings, "atlassian_client_id", "") or "").strip()
-        and (getattr(settings, "atlassian_client_secret", "") or "").strip()
-    )
-    if jira_row and jira_row.status == "connected":
+    jira_oauth_ready = connector_oauth_service.jira_oauth_ready()
+    if jira_row and jira_row.status != "disconnected":
         jira_card = {
             "provider": "jira",
             "display_name": "Jira Cloud (Atlassian)",
-            "status": "connected",
-            "connected": True,
+            "status": jira_row.status,
+            "connected": jira_row.status == "connected",
+            "needs_reconnect": jira_row.status != "connected",
+            "last_error": jira_row.last_error,
             "source": f"{jira_row.auth_method}_connection",
             "auth_method": jira_row.auth_method,
             "environment": jira_row.environment,
-            "instance_url": jira_row.instance_url,
+            "instance_url": jira_row.site_url or jira_row.instance_url,
             "external_org_id": jira_row.external_org_id,
             "external_org_name": jira_row.external_org_name,
             "external_account_email": jira_row.external_account_email,
@@ -235,459 +192,210 @@ async def list_platform_connectors(
     }
 
 
-@router.get("/salesforce/authorize", response_model=Dict[str, Any])
-async def get_salesforce_authorize_url(
-    env: str = Query(default="sandbox", description="Target Salesforce org environment: sandbox or production"),
-    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"])),
-    tenant_id: str = Depends(get_current_tenant_id),
-):
-    """Generates a CSRF-protected Salesforce OAuth 2.0 Web Server authorization URL for browser redirection."""
-    client_id = (settings.sf_client_id or "").strip()
-    client_secret = (settings.sf_client_secret or "").strip()
-    if not client_id or not client_secret:
-        raise HTTPException(
-            status_code=400,
-            detail="Salesforce Connected App credentials (SF_CLIENT_ID / SF_CLIENT_SECRET) are not configured on the backend.",
-        )
+async def _start(response: Response, provider: str, tenant_id: str, user: Dict[str, Any], **extra: Any) -> str:
+    """
+    Remembers this attempt and returns its state value.
 
-    clean_env = "production" if env.lower() in ("prod", "production", "live") else "sandbox"
-    login_host = "test.salesforce.com" if clean_env == "sandbox" else "login.salesforce.com"
-    state = secrets.token_urlsafe(32)
-    await _store_oauth_state(
-        state,
-        {
-            "provider": "salesforce",
-            "tenant_id": tenant_id,
-            "user_id": current_user.get("id") or "usr_admin_01",
-            "env": clean_env,
-        },
+    The cookie ties it to this browser. Without that, someone could start connecting their own
+    workspace and send the link to another company's admin, whose org would then be attached to it.
+    """
+    return await oauth_state.begin(
+        response, f"connect_{provider}", "/api/v1/connectors",
+        {"provider": provider, "tenant_id": tenant_id, "user_id": user["id"], **extra},
     )
 
-    params = {
-        "response_type": "code",
-        "client_id": client_id,
-        "redirect_uri": _sf_redirect_uri(),
-        "scope": "api refresh_token id",
-        "state": state,
-        "prompt": "login consent",
-    }
-    authorize_url = f"https://{login_host}/services/oauth2/authorize?{urlencode(params)}"
+
+async def _attempt(request: Request, provider: str, state: Optional[str]) -> Dict[str, Any]:
+    try:
+        data = await oauth_state.finish(request, f"connect_{provider}", state)
+    except oauth_state.WrongBrowser:
+        logger.warning("[Connectors] A %s sign-in came back in a different browser.", provider)
+        raise ConnectorError("Please finish connecting in the same browser you started in.")
+    if not data:
+        raise ConnectorError("This connection attempt has expired or was already used. Please start again.")
+    return data
+
+
+async def _finish(
+    request: Request, provider: str, state: Optional[str], code: Optional[str], error: Optional[str],
+    connect: Callable[[Dict[str, Any], str], Awaitable[NewConnection]],
+) -> RedirectResponse:
+    """Always returns to the console, with a message that is safe to put in an address."""
+    try:
+        attempt = await _attempt(request, provider, state)
+        if error or not code:
+            logger.info("[Connectors] %s sign-in was not completed: %s", provider, (error or "no code")[:60])
+            denied = error == "access_denied"
+            raise ConnectorError("Access was not granted, so nothing was connected." if denied
+                                 else "The sign-in was not completed. Please try again.")
+        new = await connect(attempt, code)
+        discarded = await connector_oauth_service.save(attempt["tenant_id"], attempt["user_id"], new)
+        message = f"Connected to {new.account_name or new.site_url}."
+        if discarded:
+            message += f" {discarded} waiting plan(s) made for the previous one were discarded."
+        return _profile_redirect(provider, "success", message)
+    except ConnectorError as e:
+        return _profile_redirect(provider, "error", str(e))
+    except Exception as e:
+        logger.error("[Connectors] %s callback failed: %s", provider, type(e).__name__, exc_info=True)
+        return _profile_redirect(provider, "error", "Something went wrong while connecting. Please try again.")
+
+
+@router.get("/salesforce/authorize", response_model=Dict[str, Any])
+async def get_salesforce_authorize_url(
+    response: Response,
+    env: str = Query(default="sandbox", description="sandbox or production; not used when my_domain is given"),
+    my_domain: Optional[str] = Query(default=None, max_length=255, description="The org's own My Domain address"),
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    """Where to send the admin's browser to connect their Salesforce org."""
+    if not connector_oauth_service.salesforce_ready():
+        raise HTTPException(status_code=400, detail="Connecting Salesforce is not set up on this server yet.")
+    try:
+        host = connector_oauth_service.salesforce_login_host(env, my_domain)
+    except ConnectorError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    verifier = secrets.token_urlsafe(64)
+    state = await _start(response, "salesforce", tenant_id, current_user, host=host, verifier=verifier)
     return {
         "provider": "salesforce",
-        "environment": clean_env,
-        "authorize_url": authorize_url,
+        "authorize_url": connector_oauth_service.salesforce_authorize_url(host, state, verifier, _sf_redirect_uri()),
         "redirect_uri": _sf_redirect_uri(),
     }
 
 
 @router.get("/salesforce/callback")
 async def salesforce_oauth_callback(
-    code: Optional[str] = Query(default=None),
-    state: Optional[str] = Query(default=None),
-    error: Optional[str] = Query(default=None),
-    error_description: Optional[str] = Query(default=None),
+    request: Request, code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None
 ):
-    """Handles Salesforce OAuth 2.0 redirect callback, exchanges code for tokens, and stores encrypted connection."""
-    if error:
-        return _profile_redirect("salesforce", "error", error_description or error)
-
-    state_data = await _consume_oauth_state(state or "")
-    if not state_data or state_data.get("provider") != "salesforce":
-        return _profile_redirect("salesforce", "error", "Invalid or expired OAuth state token.")
-    if not code:
-        return _profile_redirect("salesforce", "error", "Missing Salesforce authorization code.")
-
-    env_name = state_data.get("env", "sandbox")
-    token_host = "test.salesforce.com" if env_name == "sandbox" else "login.salesforce.com"
-    token_url = f"https://{token_host}/services/oauth2/token"
-
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            token_res = await client.post(
-                token_url,
-                data={
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "client_id": settings.sf_client_id.strip(),
-                    "client_secret": settings.sf_client_secret.strip(),
-                    "redirect_uri": _sf_redirect_uri(),
-                },
-            )
-            if token_res.status_code != 200:
-                detail = token_res.json().get("error_description") or token_res.text
-                return _profile_redirect("salesforce", "error", f"Token exchange failed: {detail}")
-
-            token_body = token_res.json()
-            access_token = token_body.get("access_token")
-            refresh_token = token_body.get("refresh_token")
-            instance_url = token_body.get("instance_url")
-            identity_url = token_body.get("id")
-            scopes = (token_body.get("scope") or "api refresh_token id").split()
-
-            org_id = None
-            ext_email = None
-            org_name = None
-            if identity_url and access_token:
-                id_res = await client.get(
-                    identity_url,
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
-                if id_res.status_code == 200:
-                    id_json = id_res.json()
-                    org_id = id_json.get("organization_id")
-                    ext_email = id_json.get("email") or id_json.get("username")
-                    org_name = id_json.get("display_name")
-
-        tenant_id = state_data["tenant_id"]
-        user_id = state_data["user_id"]
-
-        async with AsyncSessionLocal() as session:
-            stmt = select(PlatformConnection).where(
-                PlatformConnection.tenant_id == tenant_id,
-                PlatformConnection.provider == "salesforce",
-            )
-            res = await session.execute(stmt)
-            conn = res.scalar_one_or_none()
-            if not conn:
-                conn = PlatformConnection(
-                    id=str(uuid.uuid4()),
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    provider="salesforce",
-                )
-                session.add(conn)
-
-            conn.user_id = user_id
-            conn.auth_method = "oauth2"
-            conn.environment = env_name
-            conn.instance_url = instance_url
-            conn.external_org_id = org_id
-            conn.external_org_name = org_name
-            conn.external_account_email = ext_email
-            conn.encrypted_access_token = encrypt_secret(access_token)
-            if refresh_token:
-                conn.encrypted_refresh_token = encrypt_secret(refresh_token)
-            conn.scopes = scopes
-            conn.status = "connected"
-            conn.last_error = None
-            conn.last_verified_at = utc_now()
-            conn.updated_at = utc_now()
-            await session.commit()
-
-        tenant_connection_service.mark_stale(tenant_id)
-        if instance_url and access_token:
-            salesforce_service.for_tenant(tenant_id).set_runtime_oauth(
-                instance_url,
-                access_token,
-                refresh_token=refresh_token,
-                env=env_name,
-            )
-
-        return _profile_redirect("salesforce", "success", "Salesforce connected successfully.")
-    except Exception as e:
-        logger.error(f"[Connectors] Salesforce OAuth callback failed: {e}")
-        return _profile_redirect("salesforce", "error", str(e))
+    """Salesforce sends the admin's browser back here."""
+    return await _finish(
+        request, "salesforce", state, code, error,
+        lambda attempt, c: connector_oauth_service.finish_salesforce(
+            c, attempt["verifier"], attempt["host"], _sf_redirect_uri()
+        ),
+    )
 
 
 @router.get("/jira/authorize", response_model=Dict[str, Any])
 async def get_jira_authorize_url(
-    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"])),
+    response: Response,
+    site_url: Optional[str] = Query(default=None, max_length=255, description="Which site, if the account has several"),
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
-    """Generates a CSRF-protected Atlassian OAuth 2.0 (3LO) authorization URL for browser redirection."""
-    client_id = (getattr(settings, "atlassian_client_id", "") or "").strip()
-    client_secret = (getattr(settings, "atlassian_client_secret", "") or "").strip()
-    if not client_id or not client_secret:
+    """Where to send the admin's browser to connect their Jira site."""
+    if not connector_oauth_service.jira_oauth_ready():
         raise HTTPException(
             status_code=400,
-            detail="Atlassian OAuth 2.0 credentials (ATLASSIAN_CLIENT_ID / ATLASSIAN_CLIENT_SECRET) are not configured. Use the API Token connector or configure Atlassian OAuth in .env.",
+            detail="Signing in to Jira is not set up on this server yet. Connect with an API token instead.",
         )
-
-    state = secrets.token_urlsafe(32)
-    await _store_oauth_state(
-        state,
-        {
-            "provider": "jira",
-            "tenant_id": tenant_id,
-            "user_id": current_user.get("id") or "usr_admin_01",
-        },
-    )
-
-    params = {
-        "audience": "api.atlassian.com",
-        "client_id": client_id,
-        "scope": "read:jira-work write:jira-work read:jira-user offline_access",
-        "redirect_uri": _jira_redirect_uri(),
-        "state": state,
-        "response_type": "code",
-        "prompt": "consent",
-    }
-    authorize_url = f"https://auth.atlassian.com/authorize?{urlencode(params)}"
+    try:
+        site = connector_oauth_service.jira_site(site_url) if site_url and site_url.strip() else None
+    except ConnectorError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    state = await _start(response, "jira", tenant_id, current_user, site=site)
     return {
         "provider": "jira",
-        "authorize_url": authorize_url,
+        "authorize_url": connector_oauth_service.jira_authorize_url(state, _jira_redirect_uri()),
         "redirect_uri": _jira_redirect_uri(),
     }
 
 
 @router.get("/jira/callback")
 async def jira_oauth_callback(
-    code: Optional[str] = Query(default=None),
-    state: Optional[str] = Query(default=None),
-    error: Optional[str] = Query(default=None),
-    error_description: Optional[str] = Query(default=None),
+    request: Request, code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None
 ):
-    """Handles Atlassian 3LO OAuth callback, resolves Jira cloud site, and saves encrypted tokens."""
-    if error:
-        return _profile_redirect("jira", "error", error_description or error)
-
-    state_data = await _consume_oauth_state(state or "")
-    if not state_data or state_data.get("provider") != "jira":
-        return _profile_redirect("jira", "error", "Invalid or expired OAuth state token.")
-    if not code:
-        return _profile_redirect("jira", "error", "Missing Atlassian authorization code.")
-
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            token_res = await client.post(
-                "https://auth.atlassian.com/oauth/token",
-                json={
-                    "grant_type": "authorization_code",
-                    "client_id": settings.atlassian_client_id.strip(),
-                    "client_secret": settings.atlassian_client_secret.strip(),
-                    "code": code,
-                    "redirect_uri": _jira_redirect_uri(),
-                },
-            )
-            if token_res.status_code != 200:
-                return _profile_redirect("jira", "error", f"Atlassian token exchange failed: {token_res.text}")
-
-            token_body = token_res.json()
-            access_token = token_body.get("access_token")
-            refresh_token = token_body.get("refresh_token")
-            scopes = (token_body.get("scope") or "").split()
-
-            res_list = await client.get(
-                "https://api.atlassian.com/oauth/token/accessible-resources",
-                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
-            )
-            resources = res_list.json() if res_list.status_code == 200 else []
-            site = resources[0] if resources else {}
-            cloud_id = site.get("id")
-            site_url = site.get("url") or f"https://api.atlassian.com/ex/jira/{cloud_id}"
-            site_name = site.get("name") or "Atlassian Jira Cloud"
-
-            api_base = f"https://api.atlassian.com/ex/jira/{cloud_id}" if cloud_id else site_url
-            me_res = await client.get(
-                f"{api_base}/rest/api/3/myself",
-                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
-            )
-            ext_email = me_res.json().get("emailAddress") if me_res.status_code == 200 else None
-
-        tenant_id = state_data["tenant_id"]
-        user_id = state_data["user_id"]
-
-        async with AsyncSessionLocal() as session:
-            stmt = select(PlatformConnection).where(
-                PlatformConnection.tenant_id == tenant_id,
-                PlatformConnection.provider == "jira",
-            )
-            res = await session.execute(stmt)
-            conn = res.scalar_one_or_none()
-            if not conn:
-                conn = PlatformConnection(
-                    id=str(uuid.uuid4()),
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    provider="jira",
-                )
-                session.add(conn)
-
-            conn.user_id = user_id
-            conn.auth_method = "oauth2"
-            conn.environment = "cloud"
-            conn.instance_url = api_base
-            conn.external_org_id = cloud_id
-            conn.external_org_name = site_name
-            conn.external_account_email = ext_email
-            conn.encrypted_access_token = encrypt_secret(access_token)
-            if refresh_token:
-                conn.encrypted_refresh_token = encrypt_secret(refresh_token)
-            conn.scopes = scopes
-            conn.status = "connected"
-            conn.last_error = None
-            conn.last_verified_at = utc_now()
-            conn.updated_at = utc_now()
-            await session.commit()
-
-        tenant_connection_service.mark_stale(tenant_id)
-        jira_service.for_tenant(tenant_id).set_runtime_credentials(
-            base_url=api_base,
-            token=access_token,
-            email=ext_email,
-            auth_type="bearer",
-            refresh_token=refresh_token,
-        )
-        return _profile_redirect("jira", "success", f"Connected to {site_name}.")
-    except Exception as e:
-        logger.error(f"[Connectors] Jira OAuth callback failed: {e}")
-        return _profile_redirect("jira", "error", str(e))
+    """Atlassian sends the admin's browser back here."""
+    return await _finish(
+        request, "jira", state, code, error,
+        lambda attempt, c: connector_oauth_service.finish_jira(c, attempt.get("site"), _jira_redirect_uri()),
+    )
 
 
 @router.post("/jira/token", response_model=Dict[str, Any])
 async def connect_jira_with_token(
     payload: JiraTokenConnectRequest,
-    current_user: Dict[str, Any] = Depends(require_role(["approver", "admin"])),
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
-    """Validates and saves a Jira Cloud site URL + email + API token connection encrypted at rest."""
-    site_url = payload.site_url.strip().rstrip("/")
-    if not site_url.startswith("https://"):
-        raise HTTPException(status_code=400, detail="Jira Site URL must begin with https://")
-
-    auth_str = f"{payload.email.strip()}:{payload.api_token.strip()}"
-    encoded = base64.b64encode(auth_str.encode("utf-8")).decode("utf-8")
-
-    async with httpx.AsyncClient(timeout=12.0) as client:
-        me_res = await client.get(
-            f"{site_url}/rest/api/3/myself",
-            headers={
-                "Authorization": f"Basic {encoded}",
-                "Accept": "application/json",
-            },
-        )
-    if me_res.status_code != 200:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Jira authentication check failed (HTTP {me_res.status_code}). Verify Site URL, email, and API token.",
-        )
-
-    me_data = me_res.json()
-    async with AsyncSessionLocal() as session:
-        stmt = select(PlatformConnection).where(
-            PlatformConnection.tenant_id == tenant_id,
-            PlatformConnection.provider == "jira",
-        )
-        res = await session.execute(stmt)
-        conn = res.scalar_one_or_none()
-        if not conn:
-            conn = PlatformConnection(
-                id=str(uuid.uuid4()),
-                tenant_id=tenant_id,
-                user_id=current_user.get("id") or "usr_admin_01",
-                provider="jira",
-            )
-            session.add(conn)
-
-        conn.user_id = current_user.get("id") or "usr_admin_01"
-        conn.auth_method = "api_token"
-        conn.environment = "cloud"
-        conn.instance_url = site_url
-        conn.external_org_id = me_data.get("accountId")
-        conn.external_org_name = site_url.replace("https://", "")
-        conn.external_account_email = me_data.get("emailAddress") or payload.email.strip()
-        conn.encrypted_access_token = encrypt_secret(payload.api_token.strip())
-        conn.encrypted_refresh_token = None
-        conn.scopes = ["read:jira-work", "write:jira-work"]
-        conn.status = "connected"
-        conn.last_error = None
-        conn.last_verified_at = utc_now()
-        conn.updated_at = utc_now()
-        await session.commit()
-
-    tenant_connection_service.mark_stale(tenant_id)
-    jira_service.for_tenant(tenant_id).set_runtime_credentials(
-        base_url=site_url,
-        token=payload.api_token.strip(),
-        email=payload.email.strip(),
-        auth_type="basic",
-    )
+    """Connects a Jira Cloud site with an account's API token, once Jira has accepted it."""
+    try:
+        new, me = await connector_oauth_service.check_jira_token(payload.site_url, payload.email, payload.api_token)
+        discarded = await connector_oauth_service.save(tenant_id, current_user["id"], new)
+    except ConnectorError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Jira could not be reached. Please try again.")
     return {
         "success": True,
         "provider": "jira",
-        "instance_url": site_url,
-        "account_name": me_data.get("displayName"),
-        "email": me_data.get("emailAddress") or payload.email.strip(),
+        "instance_url": new.site_url,
+        "account_name": me.get("displayName"),
+        "email": new.account_email,
+        "discarded_plans": discarded,
     }
 
 
 @router.post("/{provider}/test", response_model=Dict[str, Any])
 async def test_platform_connector(
     provider: str,
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
-    """Tests live connectivity for salesforce, jira, or github and updates last_verified_at if persisted."""
+    """Makes one live read-only call and records the result."""
     prov = provider.lower().strip()
-    if prov == "salesforce":
-        import asyncio
-        result = await asyncio.to_thread(salesforce_service.test_connection)
-        ok = bool(result.get("connected"))
-    elif prov == "jira":
-        result = await jira_service.test_connection()
-        ok = bool(result.get("connected"))
-    elif prov == "github":
+    if prov == "github":
         async with AsyncSessionLocal() as session:
-            stmt = select(GitHubInstallation).where(
+            installs = (await session.execute(select(GitHubInstallation).where(
                 GitHubInstallation.tenant_id == tenant_id,
                 GitHubInstallation.is_active == True,  # noqa: E712
-            )
-            res = await session.execute(stmt)
-            installs = res.scalars().all()
+            ))).scalars().all()
         ok = len(installs) > 0 and github_auth_service.is_configured()
-        result = {
-            "connected": ok,
-            "status": "connected" if ok else "disconnected",
-            "installations_count": len(installs),
-        }
+        return {"provider": prov, "connected": ok, "error": None if ok else "The GitHub App is not installed."}
+    if prov == "salesforce":
+        result = await run_blocking(salesforce_service.test_connection)
+    elif prov == "jira":
+        result = await jira_service.test_connection()
     else:
         raise HTTPException(status_code=404, detail=f"Unknown connector provider '{provider}'.")
 
+    ok = bool(result.get("connected"))
+    problem = None if ok else f"{'Salesforce' if prov == 'salesforce' else 'Jira'} did not accept the connection."
     async with AsyncSessionLocal() as session:
-        stmt = select(PlatformConnection).where(
+        conn = (await session.execute(select(PlatformConnection).where(
             PlatformConnection.tenant_id == tenant_id,
             PlatformConnection.provider == prov,
-        )
-        res = await session.execute(stmt)
-        conn = res.scalar_one_or_none()
-        if conn:
-            conn.last_verified_at = utc_now()
-            conn.status = "connected" if ok else "error"
-            conn.last_error = None if ok else str(result.get("error") or result.get("error_detail") or "Check failed")
-            await session.commit()
-
-    return {"provider": prov, "connected": ok, "health": result}
+            PlatformConnection.status != "disconnected",
+        ))).scalar_one_or_none()
+        if conn and ok:
+            conn.status, conn.last_error, conn.last_verified_at = "connected", None, utc_now()
+        elif conn and conn.status == "expired":
+            problem = conn.last_error  # already known to need a new sign-in
+        elif conn:
+            conn.status, conn.last_error = "error", problem
+        elif not ok and not (salesforce_service if prov == "salesforce" else jira_service).is_configured():
+            problem = "Not connected yet."
+        await session.commit()
+    if not ok:
+        logger.warning("[Connectors] %s check failed for %s: %s", prov, tenant_id,
+                       result.get("sf_error") or result.get("status_code") or result.get("status"))
+    return {"provider": prov, "connected": ok, "error": problem}
 
 
 @router.delete("/{provider}", response_model=Dict[str, Any])
 async def disconnect_platform_connector(
     provider: str,
-    current_user: Dict[str, Any] = Depends(require_role(["approver", "admin"])),
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
-    """Disconnects a persisted OAuth/token connector and clears stored credentials."""
+    """Forgets the stored credentials, and withdraws them at Salesforce."""
     prov = provider.lower().strip()
     if prov not in ("salesforce", "jira"):
         raise HTTPException(status_code=400, detail="Use /integrations to manage GitHub App installations.")
-
-    async with AsyncSessionLocal() as session:
-        stmt = select(PlatformConnection).where(
-            PlatformConnection.tenant_id == tenant_id,
-            PlatformConnection.provider == prov,
-        )
-        res = await session.execute(stmt)
-        conn = res.scalar_one_or_none()
-        if conn:
-            conn.status = "disconnected"
-            conn.encrypted_access_token = None
-            conn.encrypted_refresh_token = None
-            conn.updated_at = utc_now()
-            await session.commit()
-
-    tenant_connection_service.mark_stale(tenant_id)
-    if prov == "salesforce":
-        salesforce_service.for_tenant(tenant_id).clear_runtime_oauth()
-    elif prov == "jira":
-        jira_service.for_tenant(tenant_id).clear_runtime_credentials()
-
+    try:
+        await connector_oauth_service.disconnect(tenant_id, prov)
+    except ConnectorError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     return {"success": True, "provider": prov, "status": "disconnected"}

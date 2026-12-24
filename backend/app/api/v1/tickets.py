@@ -131,7 +131,7 @@ async def list_tickets(
 
             tickets_list.append({
                 "id": t.id,
-                "jiraUrl": f"{jira_service.base_url}/browse/{t.id}",
+                "jiraUrl": f"{jira_service.site_url}/browse/{t.id}",
                 "title": t.summary,
                 "projectKey": t.jira_project_key,
                 "projectName": t.jira_project_key,
@@ -261,7 +261,7 @@ async def get_ticket(
 
             return {
                 "id": clean_key,
-                "jiraUrl": f"{jira_service.base_url}/browse/{clean_key}",
+                "jiraUrl": f"{jira_service.site_url}/browse/{clean_key}",
                 "title": summary,
                 "projectKey": clean_key.split("-")[0] if "-" in clean_key else "KAN",
                 "projectName": fields.get("project", {}).get("name", clean_key.split("-")[0]),
@@ -317,7 +317,7 @@ async def get_ticket(
 
         return {
             "id": t.id,
-            "jiraUrl": f"{jira_service.base_url}/browse/{t.id}",
+            "jiraUrl": f"{jira_service.site_url}/browse/{t.id}",
             "title": t.summary,
             "projectKey": t.jira_project_key,
             "projectName": t.jira_project_key,

@@ -18,6 +18,7 @@ import { GitHubIntegrationPage } from './pages/GitHubIntegrationPage';
 import { EffortBenchmarkPage } from './pages/EffortBenchmarkPage';
 import { ApprovalsPage } from './pages/ApprovalsPage';
 import { LoginPage } from './pages/LoginPage';
+import { NewPasswordPage } from './pages/NewPasswordPage';
 import { ApprovalReviewPage } from './pages/ApprovalReviewPage';
 import { ConsoleUsersPage } from './pages/ConsoleUsersPage';
 import { apiService } from './services/apiService';
@@ -37,6 +38,8 @@ function RequireSignIn({ children }) {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
+  // Someone else set this password, so it has to be replaced before anything else.
+  if (user.must_change_password) return <NewPasswordPage />;
   return children;
 }
 

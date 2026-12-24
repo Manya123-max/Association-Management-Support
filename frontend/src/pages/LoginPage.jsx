@@ -14,7 +14,15 @@ export function LoginPage() {
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const nextPath = new URLSearchParams(location.search).get('next') || '/';
+  // Set when the email and password are right in more than one workspace.
+  const [workspaces, setWorkspaces] = useState(null);
+  const [showOrgOptions, setShowOrgOptions] = useState(false);
+  const [orgAddress, setOrgAddress] = useState(() => localStorage.getItem('salesforceAddress') || '');
+
+  const query = new URLSearchParams(location.search);
+  const nextPath = query.get('next') || '/';
+  // After a refusal, let the person pick another Salesforce user instead of silently reusing the same one.
+  const again = query.get('error') ? { again: 'true' } : {};
 
   useEffect(() => {
     // Salesforce sends people back here with a message when sign-in could not be completed.
@@ -26,19 +34,60 @@ export function LoginPage() {
     if (!loading && user) navigate(nextPath, { replace: true });
   }, [user, loading, nextPath, navigate]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const signIn = async (workspace) => {
     setSubmitting(true);
     setError(null);
     try {
-      await login(email.trim(), password);
-      navigate(nextPath, { replace: true });
+      const choices = await login(email.trim(), password, workspace);
+      if (choices) setWorkspaces(choices);
+      else navigate(nextPath, { replace: true });
     } catch (err) {
       setError(err?.message || 'Could not sign you in.');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    signIn();
+  };
+
+  const signInAtOrg = (e) => {
+    e.preventDefault();
+    localStorage.setItem('salesforceAddress', orgAddress.trim());
+    window.location.assign(apiService.salesforceSignInUrl(nextPath, { my_domain: orgAddress.trim(), ...again }));
+  };
+
+  if (workspaces) {
+    return (
+      <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 p-6 font-sans">
+        <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-4">
+          <div>
+            <h1 className="text-base font-bold text-slate-900">Choose a workspace</h1>
+            <p className="text-xs text-slate-500">Your account can open more than one.</p>
+          </div>
+          {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+          <div className="space-y-2">
+            {workspaces.map((w) => (
+              <button
+                key={w.id}
+                type="button"
+                disabled={submitting}
+                onClick={() => signIn(w.id)}
+                className="w-full text-left px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-50 text-sm font-semibold text-slate-800 cursor-pointer"
+              >
+                {w.name}
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={() => setWorkspaces(null)} className="text-xs text-slate-500 hover:underline cursor-pointer">
+            Back
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 p-6 font-sans">
@@ -106,12 +155,41 @@ export function LoginPage() {
                 <span className="h-px bg-slate-200 flex-1" />
               </div>
               <a
-                href={apiService.salesforceSignInUrl(nextPath)}
+                href={apiService.salesforceSignInUrl(nextPath, again)}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-bold transition-colors cursor-pointer"
               >
                 <Cloud className="w-4 h-4 text-blue-600" />
                 Sign in with Salesforce
               </a>
+              {showOrgOptions ? (
+                <form onSubmit={signInAtOrg} className="space-y-2">
+                  <label htmlFor="org-address" className="text-xs font-semibold text-slate-700">
+                    Your company's Salesforce address
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="org-address"
+                      type="text"
+                      required
+                      value={orgAddress}
+                      onChange={(e) => setOrgAddress(e.target.value)}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-200"
+                      placeholder="your-company.my.salesforce.com"
+                    />
+                    <button type="submit" className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer">
+                      Continue
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowOrgOptions(true)}
+                  className="w-full text-center text-[11px] text-slate-500 hover:text-slate-700 hover:underline cursor-pointer"
+                >
+                  Use my company's own Salesforce address
+                </button>
+              )}
             </>
           )}
 

@@ -90,7 +90,10 @@ async def lifespan(app: FastAPI):
                     "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_expires_at TIMESTAMP WITH TIME ZONE;",
                     "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_used_at TIMESTAMP WITH TIME ZONE;",
                     "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS from_name VARCHAR(255);",
-                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS reply_to VARCHAR(255);"
+                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS reply_to VARCHAR(255);",
+                    "ALTER TABLE platform_connections ADD COLUMN IF NOT EXISTS site_url VARCHAR(512);",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_platform_conn_salesforce_org ON platform_connections "
+                    "(left(external_org_id, 15)) WHERE provider = 'salesforce' AND status <> 'disconnected';"
                 ]
                 for stmt in alter_statements:
                     try:

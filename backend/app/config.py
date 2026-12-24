@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     llm_request_timeout_seconds: float = Field(default=25.0, env="LLM_REQUEST_TIMEOUT_SECONDS")
     llm_circuit_failure_threshold: int = Field(default=5, env="LLM_CIRCUIT_FAILURE_THRESHOLD")
     llm_circuit_cooldown_seconds: float = Field(default=60.0, env="LLM_CIRCUIT_COOLDOWN_SECONDS")
+    # Working out why something fails in the org (read-only investigation)
+    diagnosis_max_turns: int = Field(default=14, env="DIAGNOSIS_MAX_TURNS")
+    diagnosis_time_limit_seconds: float = Field(default=90.0, env="DIAGNOSIS_TIME_LIMIT_SECONDS")
     llm_fallback_model: str = Field(default="", env="LLM_FALLBACK_MODEL")  # empty -> use MODEL_FAST
 
     # Guide verifier: checks a generated guide against the ticket (fail-open, bounded cost)

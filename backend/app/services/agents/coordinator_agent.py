@@ -20,7 +20,7 @@ from app.services.kb.federated_mcp_service import ephemeral_cache
 logger = logging.getLogger("coordinator_agent")
 logger.setLevel(logging.INFO)
 
-from app.services.llm_resilience import LLM_UNAVAILABLE_FLAG
+from app.services.llm_resilience import LLM_UNAVAILABLE_FLAG, LLMUnavailableError
 
 class CoordinatorAgent:
     """
@@ -53,6 +53,53 @@ class CoordinatorAgent:
         if not lines:
             return plan.get("plan_summary") or "Review the plan on the ticket before anything is changed."
         return "In Salesforce: " + "; ".join(lines) + "."
+
+    @staticmethod
+    def _describe_steps(steps: List[Dict[str, Any]], limit: int = 12) -> str:
+        """
+        Says exactly what each step would change, with its values, so that an approver who only
+        reads the email can tell a wrong plan from a right one.
+        """
+        verbs = {
+            "CREATE_RECORD": "Create a new {obj} record", "PATCH_RECORD": "Change an existing {obj} record",
+            "UPDATE_RECORD": "Change an existing {obj} record", "TOOLING_DDL_FIELD": "Create a new field on {obj}",
+            "CREATE_CUSTOM_OBJECT": "Create a new object, {obj}", "ASSIGN_PERM_SET": "Assign a permission set",
+            "PROVISION_USER": "Create a new Salesforce user", "CREATE_USER": "Create a new Salesforce user",
+            "BULK_INSERT": "Load many {obj} records", "PARSE_EXCEL_SHEET": "Read the attached spreadsheet for {obj}",
+        }
+        hidden = {"project_id", "issue_key", "action", "object_name", "target_object", "request_key"}
+
+        def values(data: Dict[str, Any]) -> List[str]:
+            out: List[str] = []
+            for key, value in data.items():
+                if key in hidden or value in (None, "", [], {}):
+                    continue
+                if isinstance(value, dict):
+                    out += values(value)
+                    continue
+                if isinstance(value, list):
+                    value = ", ".join(str(v) for v in value[:5]) + (" …" if len(value) > 5 else "")
+                text = " ".join(str(value).split())
+                out.append(f'{key} = "{text[:120]}{"…" if len(text) > 120 else ""}"')
+            return out
+
+        lines = []
+        for step in steps:
+            action = str(step.get("action") or step.get("op") or step.get("tool") or "").upper()
+            if action in ("POST_AUDIT_LOG", "VALIDATE_SCHEMA"):
+                continue
+            obj = step.get("object_name") or step.get("target_object") or "Salesforce"
+            payload = step.get("payload") if isinstance(step.get("payload"), dict) else {}
+            what = verbs.get(action, action.replace("_", " ").capitalize() + " on {obj}").format(obj=obj)
+            shown = list(dict.fromkeys(values(payload)))
+            lines.append(what + (": " + "; ".join(shown[:12]) if shown else " (the plan gives no values)"))
+        if not lines:
+            return "Nothing in Salesforce."
+        extra = f" And {len(lines) - limit} more steps." if len(lines) > limit else ""
+        lines = lines[:limit]
+        if len(lines) == 1:
+            return lines[0] + "."
+        return " ".join(f"{i}. {line}." for i, line in enumerate(lines, 1)) + extra
 
     @staticmethod
     def _reporter(ticket: Dict[str, Any]) -> Dict[str, Optional[str]]:
@@ -505,6 +552,8 @@ class CoordinatorAgent:
                         msg = "The AI service is temporarily unavailable, so this ticket was not processed. It will be retried; nothing was changed."
                         logger.error(f"[Coordinator] LLM unavailable while interpreting {issue_key}; deferring (no routing, no Jira changes).")
                         return {"status": "retry_later", "retryable": True, "issue_key": issue_key, "message": msg}
+                    if req and req.family == "problem_report":
+                        return await self._diagnose_problem(issue_key, ticket)
                     reasons = access_extractor_service.clarification_reasons(req) if req and req.family != "other" else []
                     if reasons:
                         logger.info(f"[Coordinator] {issue_key} is ambiguous; asking requester before acting: {reasons}")
@@ -544,6 +593,14 @@ class CoordinatorAgent:
                 f"Twin Ticket: {classification.twin_ticket_id or 'None'} | Project: {project_id}"
             )
 
+            if classification.needs_diagnosis:
+                return await self._diagnose_problem(issue_key, ticket)
+
+            if classification.needs_plan:
+                stopped = await self._plan_from_ticket(issue_key, ticket, classification)
+                if stopped:
+                    return stopped
+
             # -------------------------------------------------------------
             # TIER 1 (L1): 100% Autonomous Execution (Zero Human Touch)
             # -------------------------------------------------------------
@@ -563,6 +620,93 @@ class CoordinatorAgent:
         finally:
             # Enforce Zero-Copy Guarantee: Purge all in-situ ephemeral documents from RAM for this session
             ephemeral_cache.clear_session(session_id)
+
+    @staticmethod
+    def _ticket_text(issue_key: str, ticket: Dict[str, Any]) -> tuple:
+        fields = ticket.get("fields") if isinstance(ticket.get("fields"), dict) else ticket
+        summary = fields.get("summary") or ticket.get("summary") or issue_key
+        description = fields.get("description") or ticket.get("description") or ""
+        if isinstance(description, (dict, list)):
+            description = jira_service.parse_adf_text(description)
+        return str(summary), str(description)
+
+    async def _diagnose_problem(self, issue_key: str, ticket: Dict[str, Any]) -> Dict[str, Any]:
+        """Something is not working, or no exact change was asked for: report the cause, change nothing."""
+        from app.services.problem_diagnosis_service import format_comment, problem_diagnosis_service
+
+        summary, description = self._ticket_text(issue_key, ticket)
+        run_id = await run_blocking(agent_run_store.start_run, ticket_id=issue_key, summary=summary, priority="Medium")
+        await run_blocking(agent_run_store.update_step, run_id, 2, "running", "Reading the org's settings to find the cause...")
+        try:
+            diagnosis = await problem_diagnosis_service.diagnose(issue_key, summary, description)
+        except LLMUnavailableError as e:
+            logger.error(f"[Coordinator] Could not investigate {issue_key}: {e}")
+            msg = "The AI service or the connected org could not be reached, so this ticket was not processed. Please run it again; nothing was changed."
+            await run_blocking(agent_run_store.fail_run, run_id, msg)
+            return {"success": False, "status": "retry_later", "retryable": True, "issue_key": issue_key, "message": msg}
+        except Exception as e:
+            logger.error(f"[Coordinator] Investigation of {issue_key} failed: {e}", exc_info=True)
+            msg = "The investigation stopped because of an error. Nothing was changed."
+            await run_blocking(agent_run_store.fail_run, run_id, msg)
+            return {"success": False, "status": "needs_human", "issue_key": issue_key, "message": msg}
+
+        found = diagnosis.outcome == "cause_found"
+        steps = diagnosis.fix_steps or diagnosis.questions
+        await run_blocking(
+            agent_run_store.fallback_run, run_id,
+            "CAUSE_FOUND" if found else "NEEDS_INVESTIGATION", diagnosis.summary, steps,
+        )
+        set_execution_context(actor="coordinator", env="sandbox")
+        await jira_service.add_comment(issue_key, format_comment(diagnosis))
+        try:
+            await jira_service.transition_issue(issue_key, "Needs Human")
+        except Exception as ex:
+            logger.warning(f"[Coordinator] Could not transition {issue_key}: {ex}")
+        await run_blocking(
+            notification_service.add_notification,
+            ticket_id=issue_key, notif_type="escalated",
+            title=f"{'Cause found' if found else 'Needs a person'}: {summary}",
+            message=diagnosis.summary, severity="info" if found else "warning",
+            operational_priority="P2", effort_level="Low" if found else "Medium",
+            security_risk="Read-only", summary=summary,
+        )
+        return {
+            "success": found, "status": "needs_human", "issue_key": issue_key, "requires_approval": False,
+            "diagnosis": diagnosis.model_dump(),
+            "message": diagnosis.summary + (" The steps to fix it are on the ticket." if found else ""),
+        }
+
+    async def _plan_from_ticket(
+        self, issue_key: str, ticket: Dict[str, Any], classification: TicketClassificationResult
+    ) -> Optional[Dict[str, Any]]:
+        """Fills in the plan with values read from the ticket. Returns a final result if there is none to make."""
+        from app.services.claude_agent_service import claude_agent_service
+
+        summary, description = self._ticket_text(issue_key, ticket)
+        planned = await claude_agent_service.run_react_agent_loop(issue_key, summary, description)
+        if planned.get("retryable"):
+            return {"success": False, "status": "retry_later", "retryable": True, "issue_key": issue_key, "message": planned["error"]}
+        if not planned.get("success") or not planned.get("proposed_plan"):
+            if planned.get("reports_problem"):
+                return await self._diagnose_problem(issue_key, ticket)
+            reason = planned.get("error") or "The ticket does not give an exact change to make."
+            return await self._request_clarification(issue_key, [reason])
+        classification.proposed_plan = self._as_steps(planned["proposed_plan"])
+        classification.agent_effort_eval.step_count = len(classification.proposed_plan)
+        return None
+
+    @staticmethod
+    def _as_steps(operations: List[Dict[str, Any]]) -> List[ResolutionStep]:
+        return [
+            ResolutionStep(
+                step_number=i, target_system="Salesforce",
+                action=str(op.get("action") or op.get("op") or op.get("tool") or "").upper(),
+                object_name=op.get("target_object") or op.get("object_name") or "",
+                payload=op.get("payload") if isinstance(op.get("payload"), dict) else {},
+                risk_level=op.get("risk_level") or "MEDIUM",
+            )
+            for i, op in enumerate(operations, 1)
+        ]
 
     async def _handle_l1_autonomous(
         self, issue_key: str, ticket: Dict[str, Any], classification: TicketClassificationResult, project_id: str
@@ -600,20 +744,19 @@ class CoordinatorAgent:
             classification.tier = "L2"
             classification.execution_mode = "WARNING_POPUP_L2"
             classification.is_complex = True
-            if not classification.proposed_plan:
-                action_name = exec_res.get("pending_action") or "Salesforce DML / Metadata Mutation"
-                target_obj = exec_res.get("target_object") or "Case"
-                classification.proposed_plan = [
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="TOOLING_DDL_FIELD" if ("Custom" in action_name or "Field" in action_name or "Object" in action_name) else "CREATE_RECORD",
-                        object_name=target_obj,
-                        payload={"issue_key": issue_key},
-                        risk_level="HIGH"
-                    )
-                ]
+            # What gets approved must be what the planner worked out, not the classifier's rough guess.
+            if exec_res.get("operations"):
+                classification.proposed_plan = self._as_steps(exec_res["operations"])
+                classification.agent_effort_eval.step_count = len(classification.proposed_plan)
             return await self._handle_l2_warning_popup(issue_key, ticket, classification, project_id)
+
+        # The planner has already told the requester why, so there is nothing to verify.
+        if exec_res.get("status") in ("blocked", "retry_later"):
+            return {
+                "success": False, "issue_key": issue_key, "retryable": bool(exec_res.get("retryable")),
+                "status": "retry_later" if exec_res.get("retryable") else "needs_human",
+                "message": exec_res.get("error") or "The agent could not make a plan. Nothing was changed.",
+            }
 
         # Perform explicit post-write readback verification before Jira status transition
         verify_res = await self.verify_salesforce_execution(exec_res)
@@ -708,15 +851,7 @@ class CoordinatorAgent:
         curr_content_hash = hashlib.sha256(f"{curr_sum}|{curr_desc_str}".encode()).hexdigest()
 
         if not proposed_steps_dict:
-            target_obj = (classification.target_objects[0] if classification.target_objects else "Account")
-            proposed_steps_dict = [{
-                "step_number": 1,
-                "target_system": "Salesforce",
-                "action": "CREATE_RECORD",
-                "object_name": target_obj,
-                "payload": {"Name": curr_sum[:80], "Description": curr_desc_str[:32000], "project_id": project_id},
-                "risk_level": "LOW"
-            }]
+            return await self._diagnose_problem(issue_key, ticket)
 
         plan_data = {
             "issue_key": issue_key,
@@ -792,7 +927,7 @@ class CoordinatorAgent:
             plan_hash=plan_hash,
             title=summary,
             action_summary=(
-                f"{len(proposed_steps_dict)} step(s) in Salesforce for project {project_id}."
+                self._describe_steps(proposed_steps_dict)
                 + (sheet_breakdown_md or "")
             ),
             risk_notes=[
@@ -852,7 +987,6 @@ class CoordinatorAgent:
         if classification.specialist_agent == "CodeEngineeringAgent":
             try:
                 from app.services.agents.code_engineering_agent import code_engineering_agent
-                from app.services.tenant_repository_service import DEFAULT_TENANT_ID
 
                 desc_raw = raw_fields.get("description", "") or ticket.get("description", "")
                 desc_text = jira_service.parse_adf_text(desc_raw) if isinstance(desc_raw, (dict, list)) else str(desc_raw or "")
@@ -870,7 +1004,7 @@ class CoordinatorAgent:
                 }
                 analysis = await code_engineering_agent.analyze_ticket(
                     ticket_context=ticket_context,
-                    tenant_id=DEFAULT_TENANT_ID
+                    tenant_id=current_tenant_id()
                 )
                 code_eng_result = analysis.model_dump() if hasattr(analysis, "model_dump") else analysis.dict()
 
@@ -880,7 +1014,7 @@ class CoordinatorAgent:
                         from app.services.code_engineering.engineering_planner_service import engineering_planner_service
                         eng_plan = await engineering_planner_service.generate_plan(
                             ticket_id=issue_key,
-                            tenant_id=DEFAULT_TENANT_ID,
+                            tenant_id=current_tenant_id(),
                             ticket_context=ticket_context
                         )
                         code_eng_result["engineering_plan_id"] = eng_plan.metadata.plan_id

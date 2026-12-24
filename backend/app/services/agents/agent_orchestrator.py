@@ -41,106 +41,6 @@ class AgentOrchestrator:
             lines.append(f"| {s.step_number} | `{s.target_system}` | `{s.action}` | `{s.object_name}` | **{s.risk_level}** |")
         return "\n".join(lines)
 
-    async def _execute_simple_flow(self, ticket: Dict[str, Any], classification: Any) -> Dict[str, Any]:
-        """Autonomous execution path for low-risk, single-record operations."""
-        issue_key = (ticket.get("key") or ticket.get("id") or "").upper()
-        fields = ticket.get("fields", {}) if "fields" in ticket else ticket
-        summary = fields.get("summary", "") or ticket.get("summary", f"Incident {issue_key}")
-        description = fields.get("description", "") or summary
-        if isinstance(description, dict):
-            import json
-            description = json.dumps(description)
-
-        target_obj = "Case"
-        if classification.target_objects:
-            target_obj = classification.target_objects[0]
-
-        now = time.time()
-        run_id = f"run_{issue_key}_{int(now)}"
-        await run_blocking(agent_run_store.start_run, ticket_id=issue_key, summary=summary, priority="Medium")
-
-        sf_id = None
-        sf_url = None
-        action_name = f"Create {target_obj} Record"
-
-        try:
-            if target_obj == "Lead":
-                lead_data = {
-                    "FirstName": "Inbound",
-                    "LastName": "Verified Contact",
-                    "Company": "Enterprise Inbound",
-                    "Description": f"Jira Issue {issue_key}: {summary}",
-                    "Status": "Open - Not Contacted"
-                }
-                res = await run_blocking(salesforce_service.create_generic_record, "Lead", lead_data)
-            elif target_obj == "Account":
-                acc_data = {"Name": summary[:80], "Description": f"Ingested from Jira {issue_key}"}
-                res = await run_blocking(salesforce_service.create_generic_record, "Account", acc_data)
-            elif "cycle" in target_obj.lower() or "target" in target_obj.lower() or "cycle" in summary.lower() or "excel" in summary.lower():
-                target_obj = "Cycle_Plan__c"
-                from app.services.agents.data_loader_agent import data_loader_agent
-                loader_res = await data_loader_agent.load_from_jira_ticket(issue_key)
-                sf_id = loader_res.get("first_record_id")
-                is_loader_success = bool((loader_res.get("status") == "completed" or loader_res.get("inserted_count", 0) > 0) and sf_id)
-                sf_url = loader_res.get("first_record_url") or (f"{salesforce_service.base_lightning_url}/lightning/r/Cycle_Plan__c/{sf_id}/view" if sf_id else None)
-                res = {
-                    "success": is_loader_success,
-                    "id": sf_id,
-                    "salesforce_id": sf_id,
-                    "url": sf_url,
-                    "error": loader_res.get("error", "Data loader failed to produce a valid Salesforce record ID.") if not is_loader_success else None
-                }
-            else:
-                rec_payload = {
-                    "Subject": summary,
-                    "Description": str(description)[:32000]
-                } if target_obj == "Case" else {
-                    "Name": summary[:80],
-                    "Description": str(description)[:32000]
-                }
-                res = await run_blocking(salesforce_service.create_generic_record, target_obj, rec_payload)
-
-            if not res.get("success"):
-                raise Exception(res.get("error", "Salesforce record creation failed verification"))
-
-            sf_id = res.get("id") or res.get("salesforce_id")
-            sf_url = res.get("url") or f"{salesforce_service.base_lightning_url}/lightning/r/{target_obj}/{sf_id}/view"
-        except Exception as e:
-            logger.error(f"Salesforce live creation failed for {issue_key}: {e}")
-            sf_id = None
-            sf_url = f"{salesforce_service.base_lightning_url}/lightning/o/{target_obj}/home"
-            await run_blocking(agent_run_store.fail_run, run_id, str(e))
-            return {
-                "success": False,
-                "sf_id": None,
-                "url": sf_url,
-                "target_object": target_obj,
-                "action": action_name,
-                "error": str(e),
-                "autonomous": False
-            }
-
-        await run_blocking(agent_run_store.complete_run,
-            run_id=run_id,
-            tool_used=f"Autonomous Execution: create_{target_obj.lower()}_record",
-            salesforce_id=sf_id,
-            salesforce_url=sf_url
-        )
-        await run_blocking(agent_run_store.complete_approved_run,
-            ticket_id=issue_key,
-            tool_used=f"Autonomous Execution: create_{target_obj.lower()}_record",
-            salesforce_id=sf_id,
-            salesforce_url=sf_url
-        )
-
-        return {
-            "sf_id": sf_id,
-            "url": sf_url,
-            "target_object": target_obj,
-            "action": action_name,
-            "autonomous": True
-        }
-
     async def execute_approved_plan(self, plan: Dict[str, Any]) -> Dict[str, Any]:
         """
         Executes an approved resolution plan across target systems (Salesforce / Veeva / Jira).
@@ -287,7 +187,7 @@ class AgentOrchestrator:
 
         for idx, step in enumerate(raw_ops):
             target_sys = step.get("target_system", "Salesforce")
-            raw_action = step.get("action") or step.get("op") or step.get("tool") or "CREATE_RECORD"
+            raw_action = step.get("action") or step.get("op") or step.get("tool") or ""
             action = str(raw_action).upper()
             tool_name = str(step.get("tool") or "").lower()
             obj_name = step.get("object_name") or step.get("target_object") or step.get("object") or ""

@@ -27,11 +27,13 @@ export function AuthProvider({ children }) {
     refresh();
   }, [refresh]);
 
-  const login = useCallback(async (email, password) => {
-    const res = await apiService.login(email, password);
-    setUser(res.user);
-    return res.user;
-  }, []);
+  // Returns the workspaces to choose from when the account exists in several, otherwise null.
+  const login = useCallback(async (email, password, workspace) => {
+    const res = await apiService.login(email, password, workspace);
+    if (res.choose_workspace) return res.choose_workspace;
+    await refresh();
+    return null;
+  }, [refresh]);
 
   const logout = useCallback(async () => {
     await apiService.logout();

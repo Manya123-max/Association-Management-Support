@@ -141,37 +141,84 @@ Also still tied to the default tenant: the Jira webhook (one shared secret), the
 background scheduler (its search names project `KAN`), and new GitHub App
 installations.
 
-## Phase 2 — The connect flow
+## Phase 2 — The connect flow (done, 24 December 2026)
 
-Per provider, a customer admin authorises once.
+An administrator signs in once to Salesforce and once to Jira, under
+Profile > Connected Platforms. Tickets are then worked on in that org and site.
 
-1. "Connect your Salesforce" in the console starts OAuth against the customer's
-   own My Domain, requesting `refresh_token` in addition to the identity scopes.
-2. On callback, store a `PlatformConnection` row: tenant, provider, the
-   encrypted refresh token, `instance_url`, `external_org_id`.
-3. Verify immediately — one read-only call — and record `last_verified_at`.
-   A connection that has never been proven to work should not be shown as
-   connected.
-4. Show connection state per provider in the console, with a reconnect path for
-   a revoked or expired token.
+| Piece | Where |
+|---|---|
+| Signing in, checking, storing, renewing | `app/services/connector_oauth_service.py` |
+| Endpoints | `app/api/v1/connectors.py` |
+| Tests | `tests/test_connector_oauth.py` |
 
-Restrict this to admins. Granting the platform write access to a production
-Salesforce org is not an operator-level action.
+- **Administrators only**, and the sign-in must finish in the browser it began
+  in. Otherwise a link could attach one company's org to another's workspace.
+- **Checked before it is stored.** One read-only call must succeed, and lasting
+  access must have been granted. A failed attempt leaves the old one in place.
+- **One org, one customer.** Phase 3 finds the customer by their org.
+- **Changing org or site discards plans that are still waiting**, because they
+  were written for the old one. It is refused while a ticket is being worked on
+  (checked on the server handling the request).
+- **Renewed automatically.** If access is revoked, the card shows "Needs
+  Reconnecting". A broken connection stops the work; it never falls back to the
+  org in `.env`.
 
-## Phase 3 — Sign-in maps org to tenant
+Setup on our side, once:
 
-`salesforce_oauth_service.py:122` currently rejects any sign-in from an
-organization other than the single connected one. Correct today; in production
-it would reject every customer.
+- Salesforce connected app: add the callback
+  `<AMS_PUBLIC_URL>/api/v1/connectors/salesforce/callback` and the scopes `api`,
+  `refresh_token` and `id`. It uses `SF_OAUTH_CLIENT_ID`, else `SF_CLIENT_ID`.
+- Atlassian OAuth 2.0 (3LO) app: callback
+  `<AMS_PUBLIC_URL>/api/v1/connectors/jira/callback`, then set
+  `ATLASSIAN_CLIENT_ID` and `ATLASSIAN_CLIENT_SECRET`. Until then, Jira is
+  connected with an API token.
+- Set `CONNECTOR_ENCRYPTION_KEY`, the same on every machine that shares a
+  database. Without it the key comes from `JWT_SECRET`, and a machine with a
+  different one cannot use the stored connections.
 
-1. Look up the tenant by `organization_id` from the identity response.
-2. No match: refuse, and do not create an account. Self-signup must mean
-   "anyone in a *known* org", never "anyone with a Salesforce login".
-3. Keep role derivation per tenant, so a System Administrator at customer X is
-   not an admin at customer Y.
+GitHub installs are still assigned to the default tenant.
 
-The existing `_same_org` 15/18-character comparison stays — it is still needed,
-just against the matched tenant rather than a global.
+## Phase 3 — Sign-in finds the customer (done, 24 December 2026)
+
+Everyone uses the same console address. Salesforce sign-in opens the workspace
+whose connected org the person belongs to; email and password find it by the
+account.
+
+| Piece | Where |
+|---|---|
+| Org to workspace, creating and suspending customers | `app/services/identity/workspace_service.py` |
+| Salesforce sign-in | `app/services/identity/salesforce_oauth_service.py` |
+| One-time, browser-bound sign-in state (also used by Phase 2) | `app/core/oauth_state.py` |
+| Command to add customers | `app/scripts/customers.py` |
+| Tests | `tests/test_workspace_sign_in.py` |
+
+- **An unknown org gets nothing**: no account and no workspace. If the org in
+  `.env` cannot be reached, sign-in is refused, not allowed.
+- **Portal and community users are refused.** They share the org's id.
+- **An administrator reaches only their own workspace's accounts.** Before, the
+  account id alone was enough.
+- **Roles come from the person's own org.** If it cannot be read, roles stay as
+  they are, so an administrator can still get in to reconnect it.
+- **Disconnecting the org is refused** if no administrator has a password,
+  because nobody could sign in afterwards.
+- **Suspending a customer** ends their sessions, within 30 seconds on servers
+  other than the one that handled it.
+- **`AUTH_ALLOWED_EMAIL_DOMAINS` applies to the default workspace only.**
+
+Adding a customer, on the server:
+
+    docker exec -it cms_backend python -m app.scripts.customers create --name "Acme Corp" --admin-email pat@acme.com
+
+It prints a starting password once. The administrator signs in, chooses their
+own, and connects their org and Jira site. Their colleagues can then use Sign in
+with Salesforce.
+
+In production set `SF_OAUTH_LOGIN_URL=https://login.salesforce.com`. A customer
+whose org only allows its own address can enter it on the sign-in page.
+
+Still tied to the default workspace: new GitHub App installations, the Jira
+webhook and the background scheduler. Password guesses are counted per server.
 
 ## Phase 4 — Production hardening
 
@@ -198,7 +245,7 @@ Suggested order:
 1. Phase 1 request-scoped clients + async Salesforce calls *(done)*
 2. ~~Phase 1b: JSON-file state into Postgres, with a tenant on it~~ *(done)*
 3. Deploy to AWS single-tenant, prove it under load
-4. Phases 2 and 3 *(adds customers)*
+4. ~~Phase 2 and Phase 3~~ *(done)*
 5. Phase 4 *(before the first external customer)*
 
 More than one instance is now safe for approvals and runs, but see the end of
@@ -206,8 +253,8 @@ Phase 1b for what a second instance would not yet see.
 
 ## Decisions needed before coding
 
-- **Tenant identification.** Subdomain per customer, or org id alone? This
-  affects the callback URL and the sign-in lookup.
+- ~~**Tenant identification.** Subdomain per customer, or org id alone?~~ Org id
+  alone. One address for everyone, and one callback URL.
 - **One Jira app or per-customer?** Atlassian 3LO allows one app across sites,
   same as Salesforce, but distribution requires review if it goes public.
 - **Sandbox and production orgs for the same customer.** `PlatformConnection`

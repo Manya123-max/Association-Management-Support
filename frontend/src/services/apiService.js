@@ -476,10 +476,10 @@ export const apiService = {
     return await api('/auth/me');
   },
 
-  async login(email, password) {
+  async login(email, password, workspace) {
     return await api('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ email, password, workspace })
     });
   },
 
@@ -494,8 +494,9 @@ export const apiService = {
     });
   },
 
-  salesforceSignInUrl(nextPath = '/') {
-    return `${BACKEND_API_URL}/auth/salesforce/start?next=${encodeURIComponent(nextPath)}`;
+  // `where` is {} for the usual login page, { env } or { my_domain }, and { again } to pick another user.
+  salesforceSignInUrl(nextPath = '/', where = {}) {
+    return `${BACKEND_API_URL}/auth/salesforce/start?${new URLSearchParams({ next: nextPath, ...where })}`;
   },
 
   async listConsoleUsers() {
@@ -1103,12 +1104,15 @@ export const apiService = {
     return await api('/connectors');
   },
 
-  async getSalesforceAuthorizeUrl(env = 'sandbox') {
-    return await api(`/connectors/salesforce/authorize?env=${encodeURIComponent(env)}`);
+  async getSalesforceAuthorizeUrl({ env = 'sandbox', myDomain = '' } = {}) {
+    const query = new URLSearchParams({ env });
+    if (myDomain.trim()) query.set('my_domain', myDomain.trim());
+    return await api(`/connectors/salesforce/authorize?${query}`);
   },
 
-  async getJiraAuthorizeUrl() {
-    return await api('/connectors/jira/authorize');
+  async getJiraAuthorizeUrl(siteUrl = '') {
+    const query = siteUrl.trim() ? `?${new URLSearchParams({ site_url: siteUrl.trim() })}` : '';
+    return await api(`/connectors/jira/authorize${query}`);
   },
 
   async connectJiraWithToken(payload) {

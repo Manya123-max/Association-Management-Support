@@ -230,6 +230,11 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
               <span className="text-[10px] text-slate-400 truncate capitalize">
                 {userProfile?.job_title || (user?.role ? user.role.replace('_', ' ') : 'No role')}
               </span>
+              {user?.workspace && (
+                <span className="text-[10px] text-slate-400 truncate" title={`Workspace: ${user.workspace}`}>
+                  {user.workspace}
+                </span>
+              )}
             </div>
           </NavLink>
           {user && (

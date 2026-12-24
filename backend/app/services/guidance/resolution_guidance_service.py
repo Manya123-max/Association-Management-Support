@@ -232,7 +232,7 @@ class ResolutionGuidanceService:
                 diagnosis_res = await apex_diagnosis_engine.diagnose_ticket(
                     ticket_id=clean_key,
                     ticket_context=ticket_data or {"summary": summary, "description": description, "task_category": task_category},
-                    tenant_id="tenant_default",
+                    tenant_id=current_tenant_id(),
                     analysis_result=apex_res,
                     historical_context={"similar_tickets": stats.get("similar", [])},
                     include_runtime=getattr(settings, "salesforce_runtime_intelligence_enabled", False)

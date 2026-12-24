@@ -12,6 +12,43 @@ def _any_word(text: str, words) -> bool:
     return any(re.search(r"(?<![a-z0-9_])" + re.escape(w) + r"(?![a-z0-9_])", text) for w in words)
 
 
+_PROBLEM = re.compile(
+    r"\b(?:not able to|unable to|cannot|can not|can['’]?t|could ?n['’]?t|won['’]?t|"
+    r"(?:is|are|does|do|did)(?: not|n['’]?t) (?:work|show|appear|load|open|save|see|display|visible|respond|available|let|allow)\w*|"
+    r"not (?:visible|showing|appearing|working|loading|displayed)|"
+    r"no longer|stopped working|disappeared|missing (?:tab|app|button|page|menu|layout)s?)\b"
+)
+_ASKS_FOR_CHANGE = re.compile(
+    r"\b(?:create|add|update|change|modify|set|assign|grant|give|remove|delete|enable|disable|activate|deactivate|"
+    r"reactivate|reset|unlock|import|load|ingest|implement|build|provision|enforce|rename|merge|transfer)\b"
+)
+
+
+def reports_a_problem(summary: str, description: str = "") -> bool:
+    """
+    The ticket says something fails, as opposed to asking for a change. The title decides; the
+    description counts only when the title asks for nothing, because requests often explain what fails today.
+    """
+    title = (summary or "").lower()
+    if _PROBLEM.search(title):
+        return True
+    return not _ASKS_FOR_CHANGE.search(title) and bool(_PROBLEM.search((description or "").lower()))
+
+
+def asks_to_create(text: str, object_name: str) -> bool:
+    """
+    The ticket asks for a new record of this object ("create an Opportunity", "new account for Acme").
+    An object that is merely mentioned is not a request to create one.
+    """
+    name = object_name[:-3] if object_name.lower().endswith("__c") else object_name
+    label = r"[\s_]+".join(re.escape(w) for w in re.split(r"[\s_]+", name) if w)
+    verb = r"(?:create|creating|creation of|add|insert|log|raise|open|register|set up|new)"
+    return bool(re.search(
+        rf"\b{verb}\b(?:\W+[\w-]+){{0,4}}?\W+{label}(?:__c|e?s)?\b|\b{label}(?:__c)? (?:record )?creation\b",
+        text or "", re.IGNORECASE,
+    ))
+
+
 class ResolutionStep(BaseModel):
     step_number: int
     target_system: str  # "Salesforce" | "Veeva" | "Jira"
@@ -60,6 +97,10 @@ class TicketClassificationResult(BaseModel):
     sop_playbook_ref: Optional[str] = None
     recommended_tools: Optional[List[str]] = []
     in_situ_documents: Optional[List[Dict[str, Any]]] = []
+    # No exact change could be read from the ticket: look for the cause in the org, propose nothing.
+    needs_diagnosis: bool = False
+    # The kind of change is known but its values are not: a planner must read them from the ticket.
+    needs_plan: bool = False
 
 class TicketClassifier:
     """
@@ -68,6 +109,8 @@ class TicketClassifier:
     2. Agent Technical Effort & Step Complexity
     3. Human Effort Optimization (Less Manual Work / Interactive Approval Gate)
     """
+
+    STANDARD_OBJECTS = ["Account", "Contact", "Lead", "Opportunity", "Case", "Task", "Order", "Product2", "User", "Asset"]
 
     def extract_target_salesforce_objects(self, combined_text: str, project_config: Dict[str, Any]) -> List[str]:
         """
@@ -87,8 +130,7 @@ class TicketClassifier:
             return detected
 
         # Standard SFDC Object API names mentioned explicitly
-        standard_objs = ["Account", "Contact", "Lead", "Opportunity", "Case", "Task", "Order", "Product2", "User", "Asset"]
-        for s_obj in standard_objs:
+        for s_obj in self.STANDARD_OBJECTS:
             if re.search(rf"\b{s_obj}\b", combined_text, re.IGNORECASE):
                 logger.info(f"Target Object Extraction Layer 1 (Standard Object): [{s_obj}]")
                 return [s_obj]
@@ -121,6 +163,12 @@ class TicketClassifier:
         # Layer 4: System Fallback (Do NOT assume Case)
         logger.info("Target Object Extraction: No target object detected via rules.")
         return []
+
+    def _object_to_create(self, text: str, detected: List[str]) -> Optional[str]:
+        """"Create a Contact linked to an Account" is about a Contact, though both are mentioned."""
+        names = list(dict.fromkeys(detected + self.STANDARD_OBJECTS))
+        asked = [(text.lower().find(n.lower()), n) for n in names if asks_to_create(text, n)]
+        return min((a for a in asked if a[0] >= 0), default=(0, None))[1]
 
     def determine_cluster(self, combined_text: str, kb_matches: List[Dict[str, Any]]) -> Dict[str, Any]:
         """
@@ -385,6 +433,51 @@ class TicketClassifier:
 
         return result
 
+    @staticmethod
+    def _needs_diagnosis(project_id: str, reason: str, target_objects: Optional[List[str]] = None) -> TicketClassificationResult:
+        """No plan at all: a made-up step is worse than none, because someone may approve it."""
+        return TicketClassificationResult(
+            tier="L3",
+            execution_mode="HUMAN_ESCALATE_L3",
+            is_complex=True,
+            complexity_reason=reason,
+            confidence_score=0.5,
+            decision_explanation=f"[Tier 3 Escalation] {reason} The agent reads the org's settings to look for the cause and changes nothing.",
+            basis_breakdown=BasisExplanation(
+                security="Read-only. Nothing is changed in Salesforce.",
+                technical_effort="Needs an investigation before a fix can be named.",
+                governance_and_human_optimization="A person makes the change, using the cause and steps the agent reports.",
+            ),
+            target_objects=target_objects or [],
+            project_id=project_id,
+            security_eval=SecurityEvaluation(
+                security_risk_score=2, is_privilege_escalation=False, is_ddl_mutation=False),
+            agent_effort_eval=AgentEffortEvaluation(
+                agent_effort_score=5, step_count=0, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+            proposed_plan=[],
+            needs_diagnosis=True,
+        )
+
+    @staticmethod
+    def _needs_plan(project_id: str, reason: str, target_objects: Optional[List[str]] = None) -> TicketClassificationResult:
+        """The ticket asks for something these rules cannot spell out. The planner reads it; approval is always needed."""
+        return TicketClassificationResult(
+            tier="L2",
+            execution_mode="WARNING_POPUP_L2",
+            is_complex=True,
+            complexity_reason=reason,
+            confidence_score=0.5,
+            target_objects=target_objects or [],
+            project_id=project_id,
+            security_eval=SecurityEvaluation(
+                security_risk_score=5, is_privilege_escalation=False, is_ddl_mutation=False,
+                security_warning_notes="The plan was worked out from the ticket's wording. Check it before approving."),
+            agent_effort_eval=AgentEffortEvaluation(
+                agent_effort_score=5, step_count=0, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+            proposed_plan=[],
+            needs_plan=True,
+        )
+
     async def _classify_raw(self, ticket: Dict[str, Any], project_id_hint: Optional[str] = None) -> TicketClassificationResult:
         fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = fields.get("summary", "") or ticket.get("summary", "")
@@ -585,6 +678,7 @@ class TicketClassifier:
             )
 
             proposed_steps = []
+            needs_plan = False
             if has_financial_product:
                 proposed_steps = [
                     ResolutionStep(
@@ -647,6 +741,10 @@ class TicketClassifier:
                     except Exception as ex_ext:
                         logger.warning(f"Fallback access extraction failed: {ex_ext}")
 
+                if not perm_set or not user_email:
+                    return self._needs_plan(
+                        project_id, "The ticket is about a user's access but does not name both the user and the permission set.", ["User"])
+
                 proposed_steps = [
                     ResolutionStep(
                         step_number=1,
@@ -675,7 +773,11 @@ class TicketClassifier:
 
             elif has_ddl:
                 field_match = re.search(r"([a-zA-Z0-9_]+__c)", combined_text)
-                field_name = field_match.group(1) if field_match else "Custom_Field__c"
+                if not field_match:
+                    return self._needs_plan(
+                        project_id, "The ticket is about a custom field or object but does not give its API name.", [target_obj])
+                field_name = field_match.group(1)
+                needs_plan = True  # the object, type and label still have to be read from the ticket
                 proposed_steps = [
                     ResolutionStep(
                         step_number=1,
@@ -698,6 +800,8 @@ class TicketClassifier:
                 dyn_steps = self._build_spreadsheet_plan(issue_key, ticket)
                 if dyn_steps:
                     proposed_steps = dyn_steps
+                elif not has_sheet_attachment:
+                    return self._needs_plan(project_id, "The ticket is about loading data but has no spreadsheet attached.")
                 else:
                     proposed_steps = [
                         ResolutionStep(
@@ -759,12 +863,17 @@ class TicketClassifier:
                     requires_sandbox_dry_run=True,
                     requires_log_diagnostics=False
                 ),
-                proposed_plan=proposed_steps
+                proposed_plan=proposed_steps,
+                needs_plan=needs_plan
             )
 
         # -------------------------------------------------------------
         # 3. EVALUATE LOW SECURITY / LOW EFFORT (L1 Autonomous Execution)
         # -------------------------------------------------------------
+        if reports_a_problem(summary, description) and "password" not in text_lower:
+            return self._needs_diagnosis(
+                project_id, "Something is not working for a user, and the ticket does not say which setting to change.")
+
         # Password reset, lead capture, routine support case
         if "password" in text_lower or "reset" in text_lower or "unlock" in text_lower:
             return TicketClassificationResult(
@@ -835,7 +944,7 @@ class TicketClassifier:
                     )
                 ]
             )
-        elif "lead" in text_lower:
+        elif asks_to_create(combined_text, "Lead"):
             return TicketClassificationResult(
                 tier="L1",
                 execution_mode="AUTONOMOUS_L1",
@@ -872,7 +981,7 @@ class TicketClassifier:
             # Check if target Salesforce objects are detected (e.g. Account, Contact, Opportunity, Custom Object)
             detected_objs = self.extract_target_salesforce_objects(combined_text, project_config)
             if detected_objs:
-                target_obj = detected_objs[0]
+                target_obj = self._object_to_create(combined_text, detected_objs) or detected_objs[0]
                 # "Grant ... Edit Access" is a permissions request, NOT an update to an existing record.
                 # Never let it fall through to PATCH/CREATE_RECORD; hand it to a human with a clear reason.
                 if _any_word(text_lower, ["grant", "permission", "permissions", "field access", "edit access", "read access", "required access", "field level security", "fls"]):
@@ -934,29 +1043,12 @@ class TicketClassifier:
                                 break
 
                     if not search_name:
-                        return TicketClassificationResult(
-                            tier="L3",
-                            execution_mode="HUMAN_ESCALATE_L3",
-                            is_complex=True,
-                            complexity_reason=f"Target {target_obj} record name could not be identified from ticket text. Escalated for human clarification.",
-                            confidence_score=0.4,
-                            target_objects=[target_obj],
-                            project_id=project_id,
-                            security_eval=SecurityEvaluation(
-                                security_risk_score=3,
-                                is_privilege_escalation=False,
-                                is_ddl_mutation=False,
-                                prohibited_actions_detected=[],
-                                security_warning_notes="Missing target record identifier."
-                            ),
-                            agent_effort_eval=AgentEffortEvaluation(
-                                agent_effort_score=3,
-                                step_count=1,
-                                requires_sandbox_dry_run=False,
-                                requires_log_diagnostics=False
-                            ),
-                            proposed_plan=[]
-                        )
+                        return self._needs_plan(
+                            project_id, f"The ticket asks to update a {target_obj} record but does not clearly name it.", [target_obj])
+
+                    if not update_fields:
+                        return self._needs_plan(
+                            project_id, f"The ticket asks to update a {target_obj} record but does not give the new values.", [target_obj])
 
                     proposed_step = ResolutionStep(
                         step_number=1,
@@ -968,7 +1060,7 @@ class TicketClassifier:
                             "object_name": target_obj,
                             "search_field": "Name",
                             "search_value": search_name,
-                            "update_fields": update_fields or {"Description": f"Updated via Jira {issue_key}"},
+                            "update_fields": update_fields,
                             "project_id": project_id
                         },
                         risk_level="MEDIUM"
@@ -996,19 +1088,10 @@ class TicketClassifier:
                         ),
                         proposed_plan=[proposed_step]
                     )
+                elif not asks_to_create(combined_text, target_obj):
+                    return self._needs_plan(
+                        project_id, f"The ticket mentions {target_obj} but does not say exactly what to change.", [target_obj])
                 else:
-                    proposed_step = ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="CREATE_RECORD",
-                        object_name=target_obj,
-                        payload={
-                            "Name": summary[:80],
-                            "Description": description[:32000],
-                            "project_id": project_id
-                        },
-                        risk_level="LOW"
-                    )
                     return TicketClassificationResult(
                         tier="L1" if target_obj in ["Account", "Contact"] else "L2",
                         execution_mode="AUTONOMOUS_L1" if target_obj in ["Account", "Contact"] else "WARNING_POPUP_L2",
@@ -1030,41 +1113,11 @@ class TicketClassifier:
                             requires_sandbox_dry_run=False,
                             requires_log_diagnostics=False
                         ),
-                        proposed_plan=[proposed_step]
+                        proposed_plan=[],
+                        needs_plan=target_obj not in ["Account", "Contact"],
                     )
 
-            # Unrecognized intent fallback: Provide executable inspection step rather than empty plan
-            fallback_step = ResolutionStep(
-                step_number=1,
-                target_system="Salesforce",
-                action="VALIDATE_SCHEMA",
-                object_name="Account",
-                payload={"query": summary, "project_id": project_id},
-                risk_level="LOW"
-            )
-            return TicketClassificationResult(
-                tier="L2",
-                execution_mode="WARNING_POPUP_L2",
-                is_complex=True,
-                complexity_reason="Unclassified ticket intent: Requires human review & validation.",
-                confidence_score=0.5,
-                target_objects=["Account"],
-                project_id=project_id,
-                security_eval=SecurityEvaluation(
-                    security_risk_score=5,
-                    is_privilege_escalation=False,
-                    is_ddl_mutation=False,
-                    prohibited_actions_detected=[],
-                    security_warning_notes="Unrecognized ticket intent requiring planner validation."
-                ),
-                agent_effort_eval=AgentEffortEvaluation(
-                    agent_effort_score=5,
-                    step_count=1,
-                    requires_sandbox_dry_run=False,
-                    requires_log_diagnostics=False
-                ),
-                proposed_plan=[fallback_step]
-            )
+            return self._needs_plan(project_id, "The ticket does not name a change the agent recognises.")
 
     def _build_spreadsheet_plan(self, issue_key: str, ticket: Dict[str, Any]) -> List[ResolutionStep]:
         import os
@@ -1124,6 +1177,8 @@ def is_explicit_case_intent(summary: str, description: str = "") -> bool:
     Returns True ONLY if ticket explicitly asks to create a customer support Case.
     Prevents defaulting arbitrary tickets to Salesforce Case records.
     """
+    if reports_a_problem(summary, description):
+        return False  # "unable to create a case" is not a request to create one
     combined = f"{summary or ''} {description or ''}".lower()
     case_keywords = [
         "create a case", "create case", "open a case", "open case",

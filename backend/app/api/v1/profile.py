@@ -40,7 +40,7 @@ ROLE_CAPABILITIES = {
         "permissions": {
             "execute_l1_autonomous": True,
             "approve_l2_l3": True,
-            "manage_connectors": True,
+            "manage_connectors": False,
             "view_audit_logs": True,
             "manage_repositories": False,
         },

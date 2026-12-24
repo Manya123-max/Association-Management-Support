@@ -63,6 +63,8 @@ export function ProfileSettingsPage() {
 
   // Connector interaction states
   const [sfEnvChoice, setSfEnvChoice] = useState('sandbox');
+  const [sfMyDomain, setSfMyDomain] = useState('');
+  const [jiraSite, setJiraSite] = useState('');
   const [testingProvider, setTestingProvider] = useState(null);
   const [redirectingProvider, setRedirectingProvider] = useState(null);
   const [disconnectingProvider, setDisconnectingProvider] = useState(null);
@@ -81,7 +83,7 @@ export function ProfileSettingsPage() {
 
   const showNotice = useCallback((type, message) => {
     setNotice({ type, message });
-    setTimeout(() => setNotice(null), 6000);
+    setTimeout(() => setNotice(null), type === 'error' ? 12000 : 6000);
   }, []);
 
   const loadData = useCallback(async () => {
@@ -162,13 +164,17 @@ export function ProfileSettingsPage() {
     try {
       const res =
         provider === 'salesforce'
-          ? await apiService.getSalesforceAuthorizeUrl(sfEnvChoice)
-          : await apiService.getJiraAuthorizeUrl();
+          ? await apiService.getSalesforceAuthorizeUrl({
+              env: sfEnvChoice === 'production' ? 'production' : 'sandbox',
+              myDomain: sfEnvChoice === 'my_domain' ? sfMyDomain : ''
+            })
+          : await apiService.getJiraAuthorizeUrl(jiraSite);
 
       if (res?.authorize_url) {
         window.location.href = res.authorize_url;
       } else {
         showNotice('error', `Authorization URL unavailable for ${provider}.`);
+        setRedirectingProvider(null);
       }
     } catch (err) {
       showNotice('error', err.message || `Could not initiate ${provider} OAuth redirection.`);
@@ -183,13 +189,7 @@ export function ProfileSettingsPage() {
       if (res?.connected) {
         showNotice('success', `${provider.toUpperCase()} live connection verified successfully.`);
       } else {
-        const reason =
-          res?.health?.error_detail ||
-          res?.health?.error ||
-          res?.health?.sf_error_description ||
-          res?.health?.message ||
-          'Connection check returned disconnected.';
-        showNotice('error', `${provider.toUpperCase()} health check failed: ${reason}`);
+        showNotice('error', res?.error || 'The connection check failed.');
       }
       await loadData();
     } catch (err) {
@@ -200,6 +200,8 @@ export function ProfileSettingsPage() {
   };
 
   const handleDisconnect = async (provider) => {
+    const name = provider === 'salesforce' ? 'Salesforce' : 'Jira';
+    if (!window.confirm(`Disconnect ${name}? Tickets cannot be worked on in it until it is connected again.`)) return;
     setDisconnectingProvider(provider);
     try {
       await apiService.disconnectPlatformConnector(provider);
@@ -217,7 +219,11 @@ export function ProfileSettingsPage() {
     setSavingJiraToken(true);
     try {
       const res = await apiService.connectJiraWithToken(jiraTokenForm);
-      showNotice('success', `Connected Jira Cloud (${res.instance_url}) as ${res.email}.`);
+      showNotice(
+        'success',
+        `Connected Jira Cloud (${res.instance_url}) as ${res.email}.` +
+          (res.discarded_plans ? ` ${res.discarded_plans} waiting plan(s) made for the previous site were discarded.` : '')
+      );
       setJiraModalOpen(false);
       setJiraTokenForm({ site_url: '', email: '', api_token: '' });
       await loadData();
@@ -227,6 +233,8 @@ export function ProfileSettingsPage() {
       setSavingJiraToken(false);
     }
   };
+
+  const canManage = Boolean(profile?.permissions?.manage_connectors);
 
   const initials = (formState.full_name || profile?.username || 'AC')
     .split(/\s+/)
@@ -563,17 +571,20 @@ export function ProfileSettingsPage() {
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Connect or redirect directly to Salesforce, Jira Cloud, or GitHub to authorize workspace automation.
+              {canManage
+                ? 'Sign in once to each platform. Tickets are then worked on in the org and site you connect here.'
+                : 'Only an administrator can connect or change these.'}
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-5">
           {connectors.map((conn) => {
             const isSF = conn.provider === 'salesforce';
             const isJira = conn.provider === 'jira';
             const isGH = conn.provider === 'github';
             const isConnected = Boolean(conn.connected);
+            const needsReconnect = Boolean(conn.needs_reconnect);
             const isOAuthPersisted = conn.source === 'oauth_connection' || conn.source === 'oauth2_connection' || conn.source === 'api_token_connection';
 
             return (
@@ -583,7 +594,7 @@ export function ProfileSettingsPage() {
               >
                 <div className="space-y-3">
                   {/* Card Top Header */}
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <div
                         className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -616,21 +627,32 @@ export function ProfileSettingsPage() {
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
                         isConnected
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : needsReconnect
+                          ? 'bg-amber-50 text-amber-800 border-amber-300'
                           : 'bg-slate-100 text-slate-600 border-slate-200'
                       }`}
                     >
                       <span
                         className={`w-1.5 h-1.5 rounded-full ${
-                          isConnected ? 'bg-emerald-600' : 'bg-slate-400'
+                          isConnected ? 'bg-emerald-600' : needsReconnect ? 'bg-amber-500' : 'bg-slate-400'
                         }`}
                       />
                       {conn.status === 'connected_env'
                         ? 'Active (.env)'
                         : isConnected
                         ? 'Connected'
+                        : needsReconnect
+                        ? 'Needs Reconnecting'
                         : 'Not Connected'}
                     </span>
                   </div>
+
+                  {needsReconnect && conn.last_error && (
+                    <p role="alert" className="flex gap-1.5 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+                      <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                      <span>{conn.last_error}</span>
+                    </p>
+                  )}
 
                   {/* Connection Metadata */}
                   <div className="space-y-1.5 text-xs bg-white p-3 rounded-xl border border-slate-200/70">
@@ -652,31 +674,71 @@ export function ProfileSettingsPage() {
                         {conn.environment || 'cloud'}
                       </span>
                     </div>
+                    {conn.last_verified_at && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Last checked:</span>
+                        <span className="font-medium text-slate-700">
+                          {new Date(conn.last_verified_at).toLocaleString()}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Salesforce Sandbox / Production selector */}
-                  {isSF && (
-                    <div className="flex items-center justify-between text-xs px-1">
-                      <span className="text-slate-500 font-medium">OAuth Target Org:</span>
+                  {isSF && canManage && (
+                    <div className="space-y-2 text-xs px-1">
+                      <label htmlFor="sf-login" className="block text-slate-500 font-medium">Sign in at</label>
                       <select
+                        id="sf-login"
                         value={sfEnvChoice}
                         onChange={(e) => setSfEnvChoice(e.target.value)}
-                        className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
                       >
                         <option value="sandbox">Sandbox (test.salesforce.com)</option>
                         <option value="production">Production (login.salesforce.com)</option>
+                        <option value="my_domain">Your own My Domain address</option>
                       </select>
+                      {sfEnvChoice === 'my_domain' && (
+                        <input
+                          aria-label="My Domain address"
+                          placeholder="your-company.my.salesforce.com"
+                          value={sfMyDomain}
+                          onChange={(e) => setSfMyDomain(e.target.value)}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-900"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {isJira && canManage && conn.oauth_ready && (
+                    <div className="space-y-2 text-xs px-1">
+                      <label htmlFor="jira-site" className="block text-slate-500 font-medium">
+                        Site address (only if you use several)
+                      </label>
+                      <input
+                        id="jira-site"
+                        placeholder="your-company.atlassian.net"
+                        value={jiraSite}
+                        onChange={(e) => setJiraSite(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-900"
+                      />
                     </div>
                   )}
                 </div>
 
                 {/* Action Buttons */}
+                {canManage && (
                 <div className="space-y-2 pt-2 border-t border-slate-200/70">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleRedirectConnect(conn.provider)}
-                      disabled={redirectingProvider === conn.provider}
+                      onClick={() =>
+                        isJira && !conn.oauth_ready ? setJiraModalOpen(true) : handleRedirectConnect(conn.provider)
+                      }
+                      disabled={
+                        redirectingProvider === conn.provider ||
+                        (isSF && (!conn.oauth_ready || (sfEnvChoice === 'my_domain' && !sfMyDomain.trim())))
+                      }
                       className="flex-1 inline-flex items-center justify-center gap-1.5 bg-purple-600 hover:bg-purple-700 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
@@ -684,7 +746,7 @@ export function ProfileSettingsPage() {
                         ? 'Redirecting...'
                         : isGH
                         ? 'Open GitHub Integrations'
-                        : isConnected
+                        : isConnected || needsReconnect
                         ? `Reconnect ${isSF ? 'Salesforce' : 'Jira'}`
                         : `Connect ${isSF ? 'Salesforce' : 'Jira'}`}
                     </button>
@@ -705,7 +767,7 @@ export function ProfileSettingsPage() {
 
                   {/* Secondary Jira Token or Disconnect controls */}
                   <div className="flex items-center justify-between gap-2">
-                    {isJira && (
+                    {isJira && conn.oauth_ready && (
                       <button
                         type="button"
                         onClick={() => setJiraModalOpen(true)}
@@ -729,6 +791,7 @@ export function ProfileSettingsPage() {
                     )}
                   </div>
                 </div>
+                )}
               </div>
             );
           })}
