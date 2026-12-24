@@ -1,14 +1,14 @@
-# ResolveNow AI — AI-Led Autonomous Managed Services (AMS) Platform
+# ResolveNow — Autonomous Managed Services (AMS) Platform
 
-**ResolveNow AI** (by **4CECloud Labs**) is an autonomous and human-in-the-loop **Enterprise AI Managed Services (AMS)** orchestration platform. It connects **Jira Cloud**, **Salesforce CRM**, **GitHub**, **Confluence**, and **SharePoint** with **Anthropic Claude** and a deterministic **Policy & Governance Engine** to triage, diagnose, verify, and execute enterprise support tickets safely.
+**ResolveNow** (by **4CECloud Labs**) is an autonomous and human-in-the-loop **Enterprise AI Managed Services (AMS)** orchestration platform. It connects **Jira Cloud**, **Salesforce CRM**, **GitHub**, **Confluence**, and **SharePoint** with **Anthropic Claude** and a deterministic **Policy & Governance Engine** to triage, diagnose, verify, and execute enterprise support tickets safely.
 
-> **Deployment Scope (Single-Client)**: ResolveNow AI is engineered and supported as a **single-client (single-organization)** platform — one dedicated deployment per customer connecting that customer's Salesforce org, Jira Cloud workspace, and authorized GitHub repositories. Cross-organization multi-tenancy is intentionally deferred and not supported in this release.
+> **Deployment Scope (Single-Client)**: ResolveNow is engineered and supported as a **single-client (single-organization)** platform — one dedicated deployment per customer connecting that customer's Salesforce org, Jira Cloud workspace, and authorized GitHub repositories. Cross-organization multi-tenancy is intentionally deferred and not supported in this release.
 
 ---
 
 ## 1. What Is This Project?
 
-ResolveNow AI is an end-to-end **Support & Application Operations (AIOps / AMS)** console built around a **Service-as-Agentic-Outcome (SAO)** architecture. Instead of treating AI as a passive chatbot, ResolveNow acts as a governed digital engineering workspace that:
+ResolveNow is an end-to-end **Support & Application Operations (AIOps / AMS)** console built around a **Service-as-Agentic-Outcome (SAO)** architecture. Instead of treating AI as a passive chatbot, ResolveNow acts as a governed digital engineering workspace that:
 
 - **Ingests & Classifies Tickets Automatically**: Connects to Jira Cloud via real-time HMAC-verified webhooks, Atlassian Rovo MCP, or manual intake to classify incoming tickets across **L1 (Autonomous)**, **L2 (Plan Approval Required)**, and **L3 (High-Risk / Architectural Escalation)**.
 - **Orchestrates Domain Specialist Agents**: Routes work through dedicated agents covering Identity & Access Management, Salesforce Schema & Metadata DDL, Hierarchical Excel/CSV Bulk Data Loads, Apex/LWC Code Intelligence (via read-only GitHub App integration), Infrastructure/Certificates, Reporting, and Post-Execution SOQL Verification.
@@ -26,13 +26,13 @@ Analysis of **15,000+ real-world Jira and ServiceNow enterprise support tickets*
 3. **Context Switching & Tribal Knowledge Silos**: Support engineers must manually cross-reference Jira comments, Confluence/SharePoint SOPs, GitHub repositories (to inspect Apex validation rules or LWC field-level security), and live Salesforce org state before taking action.
 4. **Risk of Human Error & Compliance Gaps**: Unverified manual edits in Salesforce frequently trigger `FIELD_INTEGRITY_EXCEPTION` license errors, unintended Permission Set grants (`ModifyAllData` / `ViewAllData`), or broken audit trails without deterministic rollback verification.
 
-ResolveNow AI eliminates queue latency for low-risk L1 operations while wrapping sensitive L2/L3 changes in deterministic pre-flight validation, cryptographic approval gates, and immutable PostgreSQL audit logs.
+ResolveNow eliminates queue latency for low-risk L1 operations while wrapping sensitive L2/L3 changes in deterministic pre-flight validation, cryptographic approval gates, and immutable PostgreSQL audit logs.
 
 ---
 
 ## 3. System Architecture
 
-ResolveNow AI implements an **8-stage governed execution pipeline** backed by FastAPI async workers, PostgreSQL persistence, Redis caching/rate-limiting, Qdrant vector retrieval, and a React operations console behind Nginx.
+ResolveNow implements an **8-stage governed execution pipeline** backed by FastAPI async API and background worker processes, PostgreSQL persistence, Redis caching/rate-limiting/Pub-Sub, optional local Qdrant vector retrieval (`QDRANT_ENABLED=false` in production), and a React operations console behind Nginx / Caddy.
 
 ```mermaid
 flowchart TD
@@ -45,7 +45,7 @@ flowchart TD
     subgraph Brain["2. Coordinator & Governance Core"]
         COORD["CoordinatorAgent (3-Basis L1/L2/L3 Classifier)"]
         POL["Deterministic PolicyEngine & Guardrails"]
-        RAG["Qdrant Vector KB + Golden KB (4,340 Twin Tickets)"]
+        RAG["Golden KB & Playbooks (Optional Local Qdrant)"]
         FED["Federated MCP: Confluence, SharePoint, GitHub (Read-Only)"]
     end
 
@@ -85,9 +85,9 @@ flowchart TD
 2. **Coordinator & 3-Basis Governance Classifier**:
    - Evaluates **Scope/Blast Radius**, **Reversibility**, and **Security Sensitivity** alongside deterministic `PolicyEngine` rules and environment awareness (e.g., Sandbox vs. Production rules).
 3. **Knowledge Base & Federated Read-Only Retrieval**:
-   - Combines **Qdrant** vector search (historical resolved tickets, curated Golden KB clusters, SOPs) with tenant-scoped **Federated MCP** lookups into **Confluence**, **SharePoint**, and **GitHub repositories** (strictly read-only code diagnosis for Apex/LWC/Validation Rules).
-4. **Profile Settings & Multi-Tenant OAuth Connectors**:
-   - Users manage persona/role settings (`/profile`) and authorize **Salesforce** and **Atlassian Jira** via OAuth 2.0 Web Server Flow with CSRF `state` validation and **Fernet (AES-128-CBC + HMAC-SHA256)** encrypted token storage (`PlatformConnection`), falling back seamlessly to environment credentials when unlinked.
+   - Uses curated Golden KB runbooks and PostgreSQL persistence by default (with optional **Qdrant** vector search in local dev when `QDRANT_ENABLED=true`), alongside **Federated MCP** lookups into **Confluence**, **SharePoint**, and **GitHub repositories** (strictly read-only code diagnosis for Apex/LWC/Validation Rules).
+4. **Profile Settings & OAuth Connectors**:
+   - Users manage persona/role settings (`/profile`) and authorize **Salesforce** and **Atlassian Jira** via OAuth 2.0 Web Server Flow with browser-bound CSRF `state` validation and **Fernet (AES-128-CBC + HMAC-SHA256)** encrypted token storage (`PlatformConnection`), falling back seamlessly to environment credentials when unlinked.
 5. **Eight Specialist Agents + Post-Write SOQL Readback**:
    - `IdentityAccessAgent`, `SchemaAdminAgent`, `DataLoaderAgent`, `InfraCertAgent`, `SfdcSyncAgent`, `AppFeatureAgent`, `ReportingAgent`, and `CodeEngineeringAgent`.
    - Every Salesforce mutation is checked prior to execution (e.g., license capacity & FLS checks) and verified afterward via live SOQL readback before syncing results back to Jira.
@@ -99,13 +99,13 @@ flowchart TD
 | Layer | Technologies & Verified Versions |
 | :--- | :--- |
 | **Frontend Console** | **React** `18.3.1`, **Vite** `5.4.1`, **Tailwind CSS** `3.4.10`, **React Router DOM** `6.26.1`, **Lucide React** `1.67.0` |
-| **Reverse Proxy / Web Server** | **Nginx** (`nginx:alpine`) serving static build on port `3001` (`80` internal) with SSE-safe `/api/` proxying (`proxy_buffering off`, `86400s` read timeout) |
-| **Backend API & Orchestration** | **Python** `3.11`, **FastAPI** `0.115.0`, **Uvicorn** `0.30.6`, **Pydantic** `2.8.2` / `pydantic-settings` `2.4.0`, **HTTPX** `0.27.2` |
-| **AI & Machine Learning** | **Anthropic Claude SDK** (`anthropic==0.34.0`), **Model Context Protocol** (`mcp==1.1.2`), **Pure-NumPy GBDT + Ridge Regressor** (`effort_gbdt_model.py`, CPU `<2ms/ticket`, zero GPU required) |
-| **Enterprise Connectors** | **Salesforce** (`simple-salesforce==1.12.6`, REST/Tooling/Metadata), **Atlassian Jira Cloud** (REST v3, OAuth 2.0 & Rovo MCP), **GitHub App** (RS256 JWT via `PyJWT==2.9.0` + installation tokens), **Confluence & SharePoint** |
-| **Persistence, Cache & Vectors** | **PostgreSQL** `16.4-alpine` (`SQLAlchemy==2.0.35`, `asyncpg==0.29.0`, `alembic==1.13.2`), **Redis** `7.2-alpine` (`redis==5.0.8`), **Qdrant** `v1.11.1` (`qdrant-client==1.11.1`) |
-| **Data Parsing & Security** | **Pandas** `2.2.2`, **OpenPyXL** `3.1.5`, **python-docx** `1.2.0`, **cryptography** (`>=42.0.0`, Fernet token encryption), HMAC webhook verification |
-| **Containerization** | **Docker** & **Docker Compose** (5-service stack: `cms_frontend`, `cms_backend`, `cms_postgres`, `cms_redis`, `cms_qdrant`) |
+| **Reverse Proxy / Web Server** | **Nginx** (`nginx:alpine`) serving static build on port `3001` (`80` internal) with SSE-safe `/api/` proxying (`proxy_buffering off`, `86400s` read timeout); **Caddy** `2.8-alpine` HTTPS reverse proxy in production |
+| **Backend API & Orchestration** | **Python** `3.11`, **FastAPI** `0.168.4`, **Uvicorn** `0.30.6`, **Pydantic** `2.14.4` / `pydantic-settings` `2.14.0`, **HTTPX** `0.27.2`, dedicated `app.worker` runner |
+| **AI & Machine Learning** | **Anthropic Claude SDK** (`anthropic==0.34.0`), **Pure-NumPy GBDT + Ridge Regressor** (`effort_gbdt_model.py`, CPU `<2ms/ticket`, zero GPU required) |
+| **Enterprise Connectors** | **Salesforce** (`simple-salesforce==1.12.6`, REST/Tooling/Metadata), **Atlassian Jira Cloud** (REST v3, OAuth 2.0 & Rovo MCP), **GitHub App** (RS256 JWT via `PyJWT==2.15.1` + installation tokens), **Confluence & SharePoint** |
+| **Persistence, Cache & Vectors** | **PostgreSQL** `16.4-alpine` (`SQLAlchemy==2.0.35`, `asyncpg==0.29.0`, `alembic==1.13.2`), **Redis** `7.2-alpine` (`redis==5.0.8`), **Qdrant** `v1.11.1` *(optional local dev only)* |
+| **Data Parsing & Security** | **Pandas** `2.2.2`, **OpenPyXL** `3.1.5`, **python-docx** `1.2.0`, **cryptography** (`51.0.1`, Fernet token encryption), HMAC webhook verification |
+| **Containerization** | **Docker** & **Docker Compose** (Dev stack: `cms_frontend`, `cms_backend`, `cms_postgres`, `cms_redis`, `cms_qdrant`; Production stack [`docker-compose.prod.yml`](docker-compose.prod.yml): `caddy`, `cms_frontend`, `cms_backend`, `cms_worker`, `cms_postgres`, `cms_redis`) |
 
 ---
 
@@ -115,7 +115,7 @@ flowchart TD
 - **Zero Unreviewed Production Mutations**: High-risk schema DDL, bulk ingestion, and IAM/privilege changes are intercepted, staged with exact SOQL/API payloads, hashed (`SHA-256`), and routed for human sign-off.
 - **Proactive Error Interception**: Pre-flight org validation prevents downstream Salesforce exceptions (for example, catching `license_mismatch` before attempting invalid profile/role changes).
 - **Traceable End-to-End Auditability**: Every classification, KB citation, staged plan, approval timestamp, SOQL readback verification, and Jira comment is stored in PostgreSQL and surfaced in the **Audit History** and **Effort Benchmark** dashboards.
-- **Multi-Tenant Enterprise Readiness**: Tenant-scoped OAuth connectors, repository registries, and Qdrant/KB isolation enable different organizations or sandboxes to operate cleanly inside one deployment.
+- **Role-Scoped Governance & Auditability**: Supports admin, approver, operator, and viewer roles with independent peer-approval enforcement, preventing unreviewed or self-approved production mutations.
 
 ---
 
@@ -125,19 +125,17 @@ Based on empirical analysis in [`docs/RESOLVENOW_SAO_ARCHITECTURE_STRATEGY.md`](
 
 ### Macro Operational & Dataset Benchmarks
 
-| Metric | Traditional Manual AMS | ResolveNow AI Platform | Observed Improvement |
+| Metric | Traditional Manual AMS | ResolveNow Platform | Observed Improvement |
 | :--- | :--- | :--- | :--- |
 | **Repetitive Ticket Addressability** | Manual L1/L2 queue triage | **72%** of 15,000+ analyzed enterprise tickets eligible for autonomous/gated execution | Majority of routine backlog automated |
 | **End-to-End Resolution Window (MTTR)** | **4.8 – 26 hours** *(queue + handoff + config)* | **Seconds-scale execution** *(1.4 – 30s API mutations; 5.01s – 50.12s multi-step recorded runs)* | **>98% reduction** in queue/execution wait |
 | **Active Effort Across 4,375 Benchmarked Tickets** | **37.85 min/ticket** avg (**2,760.0 total human hrs**) | **1.02 min/ticket** avg (**74.2 total agent hrs**) | **97.31% active engineering effort reduction** |
 | **Unit Economics** | **$35 – $75 / ticket** *(manual MSP overhead)* | **<$5 / ticket** *(wholesale BYOL LLM API cost)* | **Up to ~85–93% lower cost per ticket** |
 
-### Recorded Runtime & Safety Telemetry (`agent_runs.json` & GBDT Model)
+### Recorded Runtime & Safety Telemetry (GBDT Model & Orchestration Runs)
 
-- **Recorded Orchestration Runs (`12` total runs in [`backend/data/agent_runs.json`](backend/data/agent_runs.json))**:
-  - **11 completed runs** (`KAN-501`, `KAN-502`, `DEEP-3` through `DEEP-11`), with multi-step logged timestamps spanning **5.01s (`KAN-501`)**, **9.77s – 23.84s (`DEEP-4` – `DEEP-11`)**, and **50.12s (`DEEP-3` hierarchical bulk cycle-plan load)**.
-  - **1 governance-intercepted run (`NRUC-7`)**: automatically paused in **`awaiting_approval`** state at **5.05s** to protect Salesforce org integrity pending human review.
-- **Effort Benchmark 2.0 Predictor**: Powered by a **Pure-NumPy GBDT + Ridge Regressor** ([`backend/app/services/effort_gbdt_model.py`](backend/app/services/effort_gbdt_model.py)) trained on the **4,375-ticket dataset**, delivering **<2 ms/ticket CPU inference** with zero GPU requirement.
+- **PostgreSQL-Persisted Orchestration Telemetry**: All agent run timelines, staged approvals, notifications, undo logs, and benchmark datasets persist in PostgreSQL (`alembic upgrade head`).
+- **Effort Benchmark 2.0 Predictor**: Powered by a **Pure-NumPy GBDT + Ridge Regressor** ([`backend/app/services/effort_gbdt_model.py`](backend/app/services/effort_gbdt_model.py)) trained on the **4,375-ticket dataset** ([`backend/data/effort_training_dataset.jsonl`](backend/data/effort_training_dataset.jsonl)), delivering **<2 ms/ticket CPU inference** with zero GPU requirement.
 
 ---
 
@@ -145,8 +143,8 @@ Based on empirical analysis in [`docs/RESOLVENOW_SAO_ARCHITECTURE_STRATEGY.md`](
 
 ### Prerequisites
 
-- **Docker Desktop** (recommended for full 5-service stack: Frontend, Backend, PostgreSQL, Redis, Qdrant)
-- *Or for local development without Docker*: **Python 3.11+**, **Node.js 20+**, and running instances of PostgreSQL, Redis, and Qdrant.
+- **Docker Desktop** (recommended: starts Frontend, Backend, PostgreSQL, Redis, and optional local dev Qdrant)
+- *Or for local development without Docker*: **Python 3.11+**, **Node.js 20+**, and running instances of **PostgreSQL** and **Redis** (Qdrant is optional unless `QDRANT_ENABLED=true`).
 - Service credentials:
   - **Anthropic API Key** (`ANTHROPIC_API_KEY`)
   - **Jira Cloud** URL, Email, API Token (or Atlassian OAuth credentials)
@@ -190,17 +188,19 @@ Based on empirical analysis in [`docs/RESOLVENOW_SAO_ARCHITECTURE_STRATEGY.md`](
 
 5. **Verify the deployment**:
    - **Frontend Console UI**: [http://localhost:3001](http://localhost:3001)
-   - **Backend Swagger / OpenAPI Docs**: [http://localhost:8001/docs](http://localhost:8001/docs)
-   - **Backend Health Check**: [http://localhost:8001/health](http://localhost:8001/health)
-   - **PostgreSQL Host Port**: `localhost:5434`
+   - **Backend Swagger / OpenAPI Docs** *(development mode only; disabled when `ENVIRONMENT=production`)*: [http://127.0.0.1:8001/docs](http://127.0.0.1:8001/docs)
+   - **Backend Health Check**: [http://127.0.0.1:8001/health](http://127.0.0.1:8001/health)
+   - **PostgreSQL Host Port**: `127.0.0.1:5434`
 
-   > **Safe Shutdown Note**: Use `docker compose down` to stop containers while preserving your PostgreSQL, Redis, Qdrant, and data volumes. **Never** pass `-v` (`docker compose down -v`) unless you intend to wipe all persistent database and vector storage.
+   > **Production Deployment**: See [`DEPLOY.md`](DEPLOY.md) and [`docker-compose.prod.yml`](docker-compose.prod.yml) for HTTPS Caddy reverse proxy, dedicated `cms-worker`, S3 backups, and AWS Secrets Manager setup (without Qdrant).
+
+   > **Safe Shutdown Note**: Use `docker compose down` to stop containers while preserving your PostgreSQL, Redis, and data volumes. **Never** pass `-v` (`docker compose down -v`) unless you intend to wipe all persistent storage.
 
 ---
 
 ### Option B: Local Development Mode (Without Docker)
 
-Ensure PostgreSQL, Redis, and Qdrant are running and update `backend/.env` with matching connection strings.
+Ensure PostgreSQL and Redis are running and update `backend/.env` with matching connection strings (enable Qdrant only if setting `QDRANT_ENABLED=true`).
 
 1. **Start the Backend (`FastAPI`)**:
    ```bash
@@ -209,22 +209,22 @@ Ensure PostgreSQL, Redis, and Qdrant are running and update `backend/.env` with 
    alembic upgrade head
    python -m uvicorn app.main:app --reload --port 8000
    ```
-   - Backend Swagger UI: [http://localhost:8000/docs](http://localhost:8000/docs)
+   - Backend Swagger UI *(when `ENVIRONMENT=development`)*: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 
 2. **Start the Frontend (`Vite + React`)**:
    ```bash
    cd frontend
    npm install
-   npm run dev
+   VITE_API_PROXY_TARGET=http://127.0.0.1:8000 npm run dev
    ```
-   - Vite dev server runs on its configured local port (default `http://localhost:5173`, proxying `/api` to backend `8000` if configured, or set `VITE_API_BASE_URL`).
+   - Vite dev server runs on **`http://localhost:3000`** (configured in [`frontend/vite.config.js`](frontend/vite.config.js), proxying `/api` to `http://127.0.0.1:8001` by default or `VITE_API_PROXY_TARGET`).
 
 ---
 
 ## 8. Additional Documentation
 
-- **[Backend Setup & API Reference](backend/README.md)** — Backend directory layout, migrations, and API route overview.
+- **[Production Deployment Guide](DEPLOY.md)** — Production single-node AWS EC2 deployment, Caddy TLS, worker service, backups, and admin bootstrap.
 - **[SAO Architecture Strategy](docs/RESOLVENOW_SAO_ARCHITECTURE_STRATEGY.md)** — 3-tier governance taxonomy, Golden KB clusters, specialist agents, and empirical benchmarks.
 - **[Technical & Product FAQ](docs/RESOLVENOW_TECHNICAL_AND_PRODUCT_FAQ.md)** — Answers covering System Architecture, LLMs & AI Cost Control, Ticketing Systems, and Knowledge Base Security.
-- **[Profile Settings & OAuth Connectors Architecture](docs/PROFILE_SETTINGS_CONNECTORS_ARCHITECTURE.md)** — Multi-tenant Fernet-encrypted Salesforce & Jira OAuth design.
+- **[Profile Settings & OAuth Connectors Architecture](docs/PROFILE_SETTINGS_CONNECTORS_ARCHITECTURE.md)** — Fernet-encrypted Salesforce & Jira OAuth design.
 - **[Salesforce Profile Hierarchy Multi-View Plan](docs/SALESFORCE_PROFILE_HIERARCHY_MULTI_VIEW_ARCHITECTURE.md)** — Role-based view partitioning and targeted approval routing blueprint.
