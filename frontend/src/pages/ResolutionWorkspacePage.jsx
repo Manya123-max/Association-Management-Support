@@ -6,6 +6,7 @@ import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
 import { PasswordResetModal } from '../components/PasswordResetModal';
 import { CodeEngineeringSection } from '../components/CodeEngineeringSection';
+import { EngineeringPlanCard } from '../components/workspace/EngineeringPlanCard';
 import { ImplementationReviewCard } from '../components/workspace/ImplementationReviewCard';
 import { formatErrorMessage, formatBlockerBanner } from '../utils/notificationUtils';
 
@@ -1030,6 +1031,7 @@ export function ResolutionWorkspacePage() {
 
           {isCodeEngineeringTicket ? (
             <>
+              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
               <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
               <CodeEngineeringSection
                 ticket={ticket}
@@ -1049,6 +1051,7 @@ export function ResolutionWorkspacePage() {
             </>
           ) : (
             <>
+              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
               <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
 
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
