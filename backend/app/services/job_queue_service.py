@@ -203,12 +203,70 @@ class JobQueueService:
             "duplicate_suppressed": False
         }
 
+    async def _rebuild_task_from_db(self, clean_key: str, task_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Rebuild missing in-memory task metadata from PostgreSQL (e.g. after worker restart)."""
+        rebuilt = dict(task_data or {})
+        rebuilt.setdefault("ticket_key", clean_key)
+        rebuilt.setdefault("task_id", f"task_{clean_key.lower()}_{uuid.uuid4().hex[:6]}")
+        rebuilt.setdefault("task_type", "TICKET_RESOLUTION")
+        rebuilt.setdefault("priority", "Medium")
+        rebuilt.setdefault("payload", {})
+        rebuilt.setdefault("attempt", 0)
+        rebuilt.setdefault("max_retries", MAX_TASK_RETRIES)
+        rebuilt.setdefault("enqueued_at", time.time())
+        rebuilt["status"] = "running"
+
+        try:
+            async with AsyncSessionLocal() as session:
+                run_stmt = select(AgentRun).where(AgentRun.ticket_id == clean_key).order_by(AgentRun.started_at.desc())
+                existing_run = (await session.execute(run_stmt)).scalars().first()
+                if existing_run:
+                    rebuilt.setdefault("run_id", existing_run.run_id)
+                    if not rebuilt.get("priority") and existing_run.priority:
+                        rebuilt["priority"] = existing_run.priority
+
+                ticket_row = (await session.execute(select(Ticket).where(Ticket.id == clean_key))).scalars().first()
+                if ticket_row and ticket_row.priority and rebuilt["priority"] == "Medium":
+                    rebuilt["priority"] = ticket_row.priority
+        except Exception as e:
+            logger.warning(f"[JobQueue] Could not enrich rebuilt task from DB for {clean_key}: {e}")
+
+        self._active_tasks[clean_key] = rebuilt
+        return rebuilt
+
+    async def _is_task_already_completed(self, clean_key: str, task_kind: str) -> Optional[Dict[str, Any]]:
+        """Check persistent DB / approval state before retrying a write/execution."""
+        if task_kind == "APPROVED_EXECUTION":
+            try:
+                from app.services.approval_store import approval_store
+                if approval_store.is_plan_executed(clean_key):
+                    return {"status": "already_executed", "ticket_key": clean_key}
+            except Exception as e:
+                logger.warning(f"[JobQueue] Approval store check failed for {clean_key}: {e}")
+
+        try:
+            async with AsyncSessionLocal() as session:
+                run_stmt = select(AgentRun).where(AgentRun.ticket_id == clean_key).order_by(AgentRun.started_at.desc())
+                run_rec = (await session.execute(run_stmt)).scalars().first()
+                if run_rec and str(run_rec.status or "").lower() in {"completed", "resolved", "executed_verified"}:
+                    return {"status": run_rec.status, "run_id": run_rec.run_id, "ticket_key": clean_key}
+
+                if task_kind != "APPROVED_EXECUTION":
+                    t_rec = (await session.execute(select(Ticket).where(Ticket.id == clean_key))).scalars().first()
+                    if t_rec and str(t_rec.status or "").lower() in {"resolved", "done", "closed"}:
+                        return {"status": t_rec.status, "ticket_key": clean_key}
+        except Exception as e:
+            logger.warning(f"[JobQueue] DB completion check failed for {clean_key}: {e}")
+        return None
+
     async def execute_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Executes a single task with mutual exclusion lock, retry handling, and PostgreSQL audit logging.
         """
-        clean_key = task_data["ticket_key"]
-        task_id = task_data["task_id"]
+        clean_key = task_data["ticket_key"].upper().strip()
+        task_data["ticket_key"] = clean_key
+        task_id = task_data.get("task_id") or f"task_{clean_key.lower()}_{uuid.uuid4().hex[:6]}"
+        task_data["task_id"] = task_id
         attempt = task_data.get("attempt", 0) + 1
         task_data["attempt"] = attempt
 
@@ -225,15 +283,27 @@ class JobQueueService:
             return {"status": "requeued", "reason": "lock_contention"}
 
         task_data["status"] = "running"
+        if clean_key not in self._active_tasks:
+            rebuilt = await self._rebuild_task_from_db(clean_key, task_data)
+            task_data.update({k: v for k, v in rebuilt.items() if k not in task_data})
         self._active_tasks[clean_key]["status"] = "running"
         start_time = time.time()
+
+        task_kind = task_data.get("task_type") or "TICKET_RESOLUTION"
+        if attempt > 1:
+            already = await self._is_task_already_completed(clean_key, task_kind)
+            if already:
+                logger.info(f"[JobQueue] Retry {attempt} skipped for {clean_key}: current state already completed ({already}).")
+                self._active_tasks[clean_key]["status"] = "completed"
+                await self.release_ticket_lock(clean_key)
+                if clean_key in self._active_tasks:
+                    del self._active_tasks[clean_key]
+                return {"status": "success", "already_completed": True, "state": already, "duration_ms": 0}
 
         try:
             logger.info(f"[JobQueue] Starting execution of task {task_id} for {clean_key} (Attempt {attempt}/{MAX_TASK_RETRIES})...")
             from app.services.agents.agent_orchestrator import agent_orchestrator
             from app.core.agent_limits import run_with_limits
-
-            task_kind = task_data.get("task_type") or "TICKET_RESOLUTION"
             if task_kind == "APPROVED_EXECUTION":
                 # Someone has approved; carry the plan out rather than classifying the ticket again.
                 from app.services.approval_execution_service import approval_execution_service
@@ -285,6 +355,12 @@ class JobQueueService:
         except Exception as e:
             duration_ms = int((time.time() - start_time) * 1000)
             logger.error(f"[JobQueue] Execution error on task {task_id} for {clean_key}: {e}")
+
+            already = await self._is_task_already_completed(clean_key, task_kind)
+            if already:
+                logger.info(f"[JobQueue] Error occurred for {clean_key}, but persistent state is already completed ({already}); skipping retry.")
+                task_data["status"] = "completed"
+                return {"status": "success", "already_completed": True, "state": already, "duration_ms": duration_ms}
 
             if attempt < MAX_TASK_RETRIES:
                 backoff_seconds = 2 ** attempt
