@@ -188,6 +188,13 @@ async def test_p7_db_state_stores_persist_in_postgres_and_migrate_json(tmp_path)
     ):
         assert hasattr(db_models, model_name), f"Missing ORM model {model_name}"
 
+    # Clean any prior test row so repeated runs test fresh + idempotent insert cleanly
+    async with AsyncSessionLocal() as session:
+        old = await session.get(db_models.AppNotificationRecord, "notif-mig-1")
+        if old is not None:
+            await session.delete(old)
+            await session.commit()
+
     # Write temporary JSON fixtures and verify idempotent migration into PostgreSQL
     notif_file = tmp_path / "notifications.json"
     notif_file.write_text(json.dumps([
@@ -246,7 +253,7 @@ async def test_p7_redis_tls_throttle_and_pubsub():
 
     # Events module exposes Redis Pub/Sub publish helper
     assert hasattr(events, "REDIS_EVENTS_CHANNEL")
-    await events.broadcast_event("p7_test_event", {"ok": True})
+    events.broadcast_event("p7_test_event", {"ok": True})
 
 
 # ---------------------------------------------------------------------------

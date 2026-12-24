@@ -7,6 +7,7 @@ Continuously or periodically scans Jira for newly raised tickets:
 import asyncio
 import time
 import logging
+import uuid
 from typing import Dict, Any, List, Optional
 
 from app.services.jira_service import jira_service
@@ -15,6 +16,9 @@ from app.services.notification_service import notification_service
 
 logger = logging.getLogger("autonomous_scheduler")
 logger.setLevel(logging.INFO)
+
+
+SCHEDULER_LOCK_KEY = "ams:lock:scheduler"
 
 
 class AutonomousSchedulerService:
@@ -58,7 +62,7 @@ class AutonomousSchedulerService:
             from app.models.db_models import Project
             from sqlalchemy import select
             async with AsyncSessionLocal() as session:
-                rows = (await session.execute(select(Project.jira_project_key).where(Project.is_active == True))).scalars().all()
+                rows = (await session.execute(select(Project.jira_project_key).where(Project.enabled == True))).scalars().all()
                 for pk in rows:
                     clean = str(pk or "").strip().upper()
                     if clean and clean not in keys:
@@ -70,15 +74,49 @@ class AutonomousSchedulerService:
             keys.append(str(jira_service.project_key).strip().upper())
         return keys or ["KAN"]
 
+    async def _acquire_scheduler_lock(self, ttl_seconds: int = 120) -> Optional[str]:
+        """Acquire a Redis distributed lock so only one worker replica schedules a batch at once."""
+        token = f"sched_{uuid.uuid4().hex[:12]}"
+        try:
+            from app.core.redis_client import get_async_redis
+            client = await get_async_redis()
+            if client is None:
+                return token  # Single-process fallback when Redis is unavailable
+            acquired = await client.set(SCHEDULER_LOCK_KEY, token, nx=True, ex=ttl_seconds)
+            return token if acquired else None
+        except Exception as e:
+            logger.debug(f"[Autonomous Queue] Redis lock check fallback: {e}")
+            return token
+
+    async def _release_scheduler_lock(self, token: Optional[str]) -> None:
+        if not token:
+            return
+        try:
+            from app.core.redis_client import get_async_redis
+            client = await get_async_redis()
+            if client is None:
+                return
+            current = await client.get(SCHEDULER_LOCK_KEY)
+            if current == token:
+                await client.delete(SCHEDULER_LOCK_KEY)
+        except Exception as e:
+            logger.debug(f"[Autonomous Queue] Redis lock release note: {e}")
+
     async def process_queue_once(self) -> Dict[str, Any]:
         """
         Processes open tickets in FIFO queue order across all configured Jira projects:
-        1. Pages through all backlog issues so waiting tickets never block newer ones.
-        2. Skips waiting/already-resolved/already-active tickets cleanly.
+        1. Acquires distributed Redis scheduler lock across worker replicas.
+        2. Pages through all backlog issues so waiting tickets never block newer ones.
+        3. Skips waiting/already-resolved/already-active tickets cleanly.
         """
         if self._is_processing:
             logger.info("Autonomous queue is already currently processing a batch. Skipping concurrent trigger.")
             return {"status": "in_progress", "message": "Queue already active"}
+
+        lock_token = await self._acquire_scheduler_lock(ttl_seconds=120)
+        if lock_token is None:
+            logger.info("[Autonomous Queue] Scheduler lock held by another worker replica; skipping cycle.")
+            return {"status": "locked_elsewhere", "message": "Scheduler lock held by another replica"}
 
         self._is_processing = True
         self.last_run_timestamp = time.time()
@@ -192,6 +230,7 @@ class AutonomousSchedulerService:
 
         finally:
             self._is_processing = False
+            await self._release_scheduler_lock(lock_token)
 
         return {
             "processed_count": len(results),

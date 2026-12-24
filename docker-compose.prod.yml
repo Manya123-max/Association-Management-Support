@@ -16,7 +16,43 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      cms-frontend:
+      cms-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cms_worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      cms-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      cms-backend:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - ENVIRONMENT=production
+      - ALLOW_MOCKS=false
+      - ALLOW_DEV_AUTH_FALLBACK=false
+      - ALLOW_UNSIGNED_WEBHOOKS=false
+      - QDRANT_ENABLED=false
+      - QDRANT_HOST=
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - AMS_PUBLIC_URL=${AMS_PUBLIC_URL:?set AMS_PUBLIC_URL in .env}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS in .env}
+      - APPROVAL_CONSOLE_BASE_URL=${APPROVAL_CONSOLE_BASE_URL:?set APPROVAL_CONSOLE_BASE_URL in .env}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
+      - SYNC_DATABASE_URL=${SYNC_DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
+    volumes:
+      - cms_data:/app/data
+      - ./secrets:/app/secrets:ro
+    networks:
+      - cms-network
+
+  cms-frontend:
         condition: service_started
       cms-backend:
         condition: service_healthy
@@ -84,6 +120,7 @@ services:
       - ALLOW_MOCKS=false
       - ALLOW_DEV_AUTH_FALLBACK=false
       - ALLOW_UNSIGNED_WEBHOOKS=false
+      - DISABLE_EMBEDDED_WORKERS=true
       - QDRANT_ENABLED=false
       - QDRANT_HOST=
       - REDIS_HOST=redis
@@ -105,6 +142,42 @@ services:
       timeout: 5s
       retries: 5
       start_period: 25s
+    networks:
+      - cms-network
+
+  cms-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cms_worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      cms-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      cms-backend:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - ENVIRONMENT=production
+      - ALLOW_MOCKS=false
+      - ALLOW_DEV_AUTH_FALLBACK=false
+      - ALLOW_UNSIGNED_WEBHOOKS=false
+      - QDRANT_ENABLED=false
+      - QDRANT_HOST=
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - AMS_PUBLIC_URL=${AMS_PUBLIC_URL:?set AMS_PUBLIC_URL in .env}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?set ALLOWED_ORIGINS in .env}
+      - APPROVAL_CONSOLE_BASE_URL=${APPROVAL_CONSOLE_BASE_URL:?set APPROVAL_CONSOLE_BASE_URL in .env}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
+      - SYNC_DATABASE_URL=${SYNC_DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
+    volumes:
+      - cms_data:/app/data
+      - ./secrets:/app/secrets:ro
     networks:
       - cms-network
 

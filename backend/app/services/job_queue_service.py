@@ -15,16 +15,18 @@ logger = logging.getLogger("job_queue_service")
 logger.setLevel(logging.INFO)
 
 REDIS_QUEUE_KEY = "ams:queue:tasks"
+REDIS_PROCESSING_KEY = "ams:queue:processing"
 REDIS_LOCK_PREFIX = "ams:lock:ticket:"
 MAX_TASK_RETRIES = 3
+MAX_CONCURRENT_JOBS = 5
 
 class JobQueueService:
     """
     Durable Asynchronous Job Queue & Idempotent Worker Engine:
-    - Backed by Redis with resilient in-memory fallback for local/offline environments.
+    - Backed by Redis with reliable processing-list ACK (`RPOPLPUSH` + `LREM`) and TLS support.
     - Enforces distributed idempotency locks to eliminate duplicate task executions.
+    - Supports up to MAX_CONCURRENT_JOBS (5) concurrent background jobs.
     - Persists task status, retry counts, and execution history in PostgreSQL (AgentRun & RunStep).
-    - Guarantees safe failure escalation and real-time SSE telemetry.
     """
 
     def __init__(self):
@@ -36,10 +38,12 @@ class JobQueueService:
         self._in_memory_locks: Dict[str, asyncio.Lock] = {}
         self._active_tasks: Dict[str, Dict[str, Any]] = {}
         self._worker_task: Optional[asyncio.Task] = None
+        self._semaphore: Optional[asyncio.Semaphore] = None
+        self._inflight_tasks: set = set()
         self._is_running = False
 
     async def _get_redis(self):
-        """Lazy-connects to Redis asynchronously; recreates client if running event loop changed."""
+        """Lazy-connects to Redis asynchronously (with optional TLS); recreates client if event loop changed."""
         try:
             current_loop_id = id(asyncio.get_running_loop())
         except RuntimeError:
@@ -57,23 +61,15 @@ class JobQueueService:
         self._last_redis_check = now
         try:
             import redis.asyncio as aioredis
-            redis_host = settings.redis_host
-            redis_port = settings.redis_port
-            redis_password = settings.redis_password or os.environ.get("REDIS_PASSWORD") or None
+            from app.core.redis_client import build_redis_connection_kwargs
 
-            client = aioredis.Redis(
-                host=redis_host,
-                port=redis_port,
-                password=redis_password,
-                socket_connect_timeout=2.0,
-                decode_responses=True
-            )
-            # Ping test
+            kwargs = build_redis_connection_kwargs()
+            client = aioredis.Redis(**kwargs)
             await client.ping()
             self._redis_client = client
             self._redis_loop_id = current_loop_id
             self._redis_available = True
-            logger.info(f"[JobQueue] Connected to Redis queue at {redis_host}:{redis_port}")
+            logger.info(f"[JobQueue] Connected to Redis queue at {kwargs.get('host')}:{kwargs.get('port')}")
             return self._redis_client
         except Exception as e:
             if self._redis_available is not False:
@@ -401,31 +397,102 @@ class JobQueueService:
             if clean_key in self._active_tasks and self._active_tasks[clean_key].get("status") in ["completed", "failed"]:
                 del self._active_tasks[clean_key]
 
+    async def _dequeue_reliable_task(self) -> Optional[Dict[str, Any]]:
+        """Atomically moves a task from REDIS_QUEUE_KEY into REDIS_PROCESSING_KEY until ACKed."""
+        client = await self._get_redis()
+        if not client:
+            return None
+        try:
+            raw = await client.rpoplpush(REDIS_QUEUE_KEY, REDIS_PROCESSING_KEY)
+            if not raw:
+                return None
+            task_data = json.loads(raw)
+            task_data["_raw_queue_item"] = raw
+            return task_data
+        except Exception as e:
+            logger.warning(f"[JobQueue] Reliable dequeue error: {e}")
+            return None
+
+    async def _ack_reliable_task(self, task_data: Optional[Dict[str, Any]]) -> None:
+        """Removes an acknowledged task from REDIS_PROCESSING_KEY after execution/requeue completes."""
+        if not isinstance(task_data, dict):
+            return
+        raw_item = task_data.pop("_raw_queue_item", None)
+        if not raw_item:
+            return
+        client = await self._get_redis()
+        if not client:
+            return
+        try:
+            await client.lrem(REDIS_PROCESSING_KEY, 1, raw_item)
+        except Exception as e:
+            logger.warning(f"[JobQueue] Reliable ACK error: {e}")
+
+    async def _recover_orphaned_processing_tasks(self) -> int:
+        """Requeues any unacknowledged jobs left in REDIS_PROCESSING_KEY after a worker crash."""
+        client = await self._get_redis()
+        if not client:
+            return 0
+        recovered = 0
+        try:
+            items = await client.lrange(REDIS_PROCESSING_KEY, 0, -1)
+            for raw_item in items:
+                try:
+                    parsed = json.loads(raw_item)
+                    t_key = str(parsed.get("ticket_key") or "").upper().strip()
+                    if t_key and await client.exists(f"{REDIS_LOCK_PREFIX}{t_key}"):
+                        continue
+                except Exception:
+                    pass
+                await client.lpush(REDIS_QUEUE_KEY, raw_item)
+                await client.lrem(REDIS_PROCESSING_KEY, 1, raw_item)
+                recovered += 1
+            if recovered:
+                logger.info(f"[JobQueue] Recovered {recovered} orphaned processing task(s) back to queue.")
+        except Exception as e:
+            logger.warning(f"[JobQueue] Orphan recovery warning: {e}")
+        return recovered
+
+    async def _run_worker_item(self, task_data: Dict[str, Any]) -> None:
+        try:
+            clean_payload = {k: v for k, v in task_data.items() if k != "_raw_queue_item"}
+            await self.execute_task(clean_payload)
+        finally:
+            await self._ack_reliable_task(task_data)
+            if self._semaphore is not None:
+                self._semaphore.release()
+
     async def _worker_loop(self):
-        """Continuous background task consumer loop."""
-        logger.info("[JobQueue] Background worker consumer loop started.")
+        """Continuous reliable background task consumer loop supporting up to MAX_CONCURRENT_JOBS workers."""
+        logger.info(f"[JobQueue] Background worker consumer loop started (concurrency={MAX_CONCURRENT_JOBS}).")
+        self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+        await self._recover_orphaned_processing_tasks()
+
         while self._is_running:
             try:
-                task_data = None
-                client = await self._get_redis()
-                if client:
-                    try:
-                        raw = await client.rpop(REDIS_QUEUE_KEY)
-                        if raw:
-                            task_data = json.loads(raw)
-                    except Exception as e:
-                        logger.warning(f"[JobQueue] Redis rpop error: {e}")
+                await self._semaphore.acquire()
+                acquired = True
+                try:
+                    task_data = await self._dequeue_reliable_task()
+                    if not task_data:
+                        try:
+                            task_data = await asyncio.wait_for(self._in_memory_queue.get(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            task_data = None
 
-                if not task_data:
-                    try:
-                        task_data = await asyncio.wait_for(self._in_memory_queue.get(), timeout=1.0)
-                    except asyncio.TimeoutError:
-                        task_data = None
-
-                if task_data:
-                    await self.execute_task(task_data)
-                else:
-                    await asyncio.sleep(0.5)
+                    if task_data:
+                        acquired = False  # Released by _run_worker_item
+                        worker_coro = self._run_worker_item(task_data)
+                        t = asyncio.create_task(worker_coro)
+                        self._inflight_tasks.add(t)
+                        t.add_done_callback(self._inflight_tasks.discard)
+                    else:
+                        self._semaphore.release()
+                        acquired = False
+                        await asyncio.sleep(0.25)
+                finally:
+                    if acquired:
+                        self._semaphore.release()
 
             except asyncio.CancelledError:
                 break
@@ -433,6 +500,8 @@ class JobQueueService:
                 logger.error(f"[JobQueue] Worker loop error: {e}")
                 await asyncio.sleep(1.0)
 
+        if self._inflight_tasks:
+            await asyncio.gather(*list(self._inflight_tasks), return_exceptions=True)
         logger.info("[JobQueue] Background worker consumer loop stopped.")
 
     def start_worker(self):
