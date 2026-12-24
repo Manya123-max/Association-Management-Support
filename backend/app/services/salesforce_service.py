@@ -1362,7 +1362,8 @@ class SalesforceService:
                                 if not skip_prequery and self.sf and self._connected:
                                     try:
                                         p_target_sobj = ref_f if ref_f.endswith("__c") else f"{ref_f.replace('Id', '')}"
-                                        p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{val_str}' OR Name = '{val_str}' LIMIT 1")
+                                        escaped_parent_val = _escape_soql_literal(val_str)
+                                        p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{escaped_parent_val}' OR Name = '{escaped_parent_val}' LIMIT 1")
                                         if p_res.get("records"):
                                             resolved_parent_id = p_res["records"][0]["Id"]
                                     except Exception:
@@ -1393,7 +1394,7 @@ class SalesforceService:
                             name_val = record.get("Name") or clean_rec.get("Name")
                             try:
                                 if name_val:
-                                    escaped_name = str(name_val).replace("'", "\\'")
+                                    escaped_name = _escape_soql_literal(str(name_val))
                                     q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE Name = '{escaped_name}' LIMIT 1")
                                     if q.get("records"):
                                         existing_id = q["records"][0]["Id"]
@@ -1402,7 +1403,7 @@ class SalesforceService:
                             
                             if not existing_id and ext_val:
                                 try:
-                                    escaped_ext = str(ext_val).replace("'", "\\'")
+                                    escaped_ext = _escape_soql_literal(str(ext_val))
                                     q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE External_Id__c = '{escaped_ext}' LIMIT 1")
                                     if q.get("records"):
                                         existing_id = q["records"][0]["Id"]
@@ -1430,7 +1431,8 @@ class SalesforceService:
                                 # If 204 No Content returned (or rec_id not extracted), query SF for 15/18-char ID
                                 if not rec_id and self.sf and self._connected:
                                     try:
-                                        q_res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {upsert_field} = '{ext_id_val}' LIMIT 1")
+                                        escaped_ext_id = _escape_soql_literal(str(ext_id_val))
+                                        q_res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {upsert_field} = '{escaped_ext_id}' LIMIT 1")
                                         if q_res.get("records"):
                                             rec_id = q_res["records"][0]["Id"]
                                     except Exception as q_err:
@@ -1619,16 +1621,27 @@ class SalesforceService:
         if self.sf and self._connected:
             sf_obj = getattr(self.sf, obj_api, None)
             ext_f = external_id_field or "External_Id__c"
+            if not re.match(r"^[A-Za-z][A-Za-z0-9_]*(__c)?$", str(ext_f)):
+                return {
+                    "success": False,
+                    "object_name": obj_api,
+                    "deleted_count": 0,
+                    "failed_count": len(records) or 1,
+                    "snapshots": [],
+                    "error": f"Invalid external_id_field '{ext_f}'.",
+                    "mock": False,
+                }
 
             for item in records:
                 try:
                     target_str = str(item).strip()
-                    if len(target_str) in [15, 18] and not target_str.startswith("EXT"):
+                    if len(target_str) in [15, 18] and re.match(r"^[a-zA-Z0-9]{15,18}$", target_str) and not target_str.startswith("EXT"):
                         sf_obj.delete(target_str)
                         snapshots.append({"object": obj_api, "id": target_str})
                         deleted_count += 1
                     else:
-                        res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {ext_f} = '{target_str}'")
+                        safe_target = _escape_soql_literal(target_str)
+                        res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {ext_f} = '{safe_target}'")
                         for rec in res.get("records", []):
                             sf_obj.delete(rec["Id"])
                             snapshots.append({"object": obj_api, "id": rec["Id"], "external_id": target_str})
@@ -1743,7 +1756,8 @@ class SalesforceService:
                     ]
                     profile_id = None
                     for prof_candidate in profile_candidates:
-                        p_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{prof_candidate}' LIMIT 1")
+                        escaped_prof = _escape_soql_literal(prof_candidate)
+                        p_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{escaped_prof}' LIMIT 1")
                         if p_res.get("records"):
                             profile_id = p_res["records"][0]["Id"]
                             break
@@ -1762,7 +1776,8 @@ class SalesforceService:
                             logger.warning(f"Salesforce license limit reached for profile '{clean_prof}'. Attempting platform/free profile fallback...")
                             fallback_profiles = ["Standard Platform User", "Identity User", "Chatter Free User"]
                             for f_prof in fallback_profiles:
-                                fp_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{f_prof}' LIMIT 1")
+                                escaped_f_prof = _escape_soql_literal(f_prof)
+                                fp_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{escaped_f_prof}' LIMIT 1")
                                 if fp_res.get("records"):
                                     user_data["ProfileId"] = fp_res["records"][0]["Id"]
                                     try:
@@ -1860,13 +1875,16 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_ps = _escape_soql_literal(permission_set_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
-                ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
+                ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{safe_ps}' OR Label = '{safe_ps}' LIMIT 1")
                 if not ps_res.get("records"):
                     raise Exception(f"PermissionSet '{permission_set_name}' not found in Salesforce")
 
                 ps_id = ps_res["records"][0]["Id"]
+                safe_ps_id = _escape_soql_literal(ps_id)
 
                 def _do_assign():
                     # Create PermissionSetAssignment
@@ -1890,7 +1908,8 @@ class SalesforceService:
                 if "DUPLICATE_VALUE" in str(e):
                     # Query existing assignment id
                     try:
-                        ex_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1")
+                        safe_ps_id_err = _escape_soql_literal(locals().get("ps_id", ""))
+                        ex_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{safe_uid}' AND PermissionSetId = '{safe_ps_id_err}' LIMIT 1")
                         ex_id = ex_res["records"][0]["Id"] if (ex_res and ex_res.get("records")) else "PSA_EXISTING"
                     except Exception:
                         ex_id = "PSA_EXISTING"
@@ -1929,15 +1948,18 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_ps = _escape_soql_literal(permission_set_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
                 def _do_remove():
-                    ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
+                    ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{safe_ps}' OR Label = '{safe_ps}' LIMIT 1")
                     if not ps_res.get("records"):
                         raise Exception(f"PermissionSet '{permission_set_name}' not found in Salesforce")
 
                     ps_id = ps_res["records"][0]["Id"]
-                    assign_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1")
+                    safe_ps_id = _escape_soql_literal(ps_id)
+                    assign_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{safe_uid}' AND PermissionSetId = '{safe_ps_id}' LIMIT 1")
                     if not assign_res.get("records"):
                         return {"success": True, "status": "already_done", "message": "Permission set was not assigned."}
 
@@ -1964,15 +1986,18 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_lic = _escape_soql_literal(license_developer_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
                 def _do_assign_license():
-                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{license_developer_name}' OR MasterLabel = '{license_developer_name}' LIMIT 1")
+                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{safe_lic}' OR MasterLabel = '{safe_lic}' LIMIT 1")
                     if not lic_res.get("records"):
                         raise Exception(f"PermissionSetLicense '{license_developer_name}' not found")
 
                     lic_id = lic_res["records"][0]["Id"]
-                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{user_id}' AND PermissionSetLicenseId = '{lic_id}' LIMIT 1")
+                    safe_lic_id = _escape_soql_literal(lic_id)
+                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{safe_uid}' AND PermissionSetLicenseId = '{safe_lic_id}' LIMIT 1")
                     if existing_assign.get("records"):
                         return {"success": True, "status": "already_done", "license": license_developer_name}
 
@@ -2003,15 +2028,18 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_lic = _escape_soql_literal(license_developer_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
                 def _do_remove_license():
-                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{license_developer_name}' OR MasterLabel = '{license_developer_name}' LIMIT 1")
+                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{safe_lic}' OR MasterLabel = '{safe_lic}' LIMIT 1")
                     if not lic_res.get("records"):
                         raise Exception(f"PermissionSetLicense '{license_developer_name}' not found")
 
                     lic_id = lic_res["records"][0]["Id"]
-                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{user_id}' AND PermissionSetLicenseId = '{lic_id}' LIMIT 1")
+                    safe_lic_id = _escape_soql_literal(lic_id)
+                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{safe_uid}' AND PermissionSetLicenseId = '{safe_lic_id}' LIMIT 1")
                     if not existing_assign.get("records"):
                         return {"success": True, "status": "already_done", "license": license_developer_name}
 

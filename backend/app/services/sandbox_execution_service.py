@@ -17,6 +17,7 @@ import re
 import stat
 import shutil
 import subprocess
+import tempfile
 import logging
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -256,15 +257,19 @@ class SandboxExecutionService:
         cmd: List[str],
         cwd: Path,
         timeout_seconds: int = 60,
-        env_overrides: Optional[Dict[str, str]] = None
+        env_overrides: Optional[Dict[str, str]] = None,
+        askpass_env: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Executes a single command under strict allowlist, timeout, and environment restrictions.
         """
         self.validate_command(cmd)
         clean_env = self.sanitize_environment(env_overrides)
+        if askpass_env:
+            clean_env.update(askpass_env)
 
-        logger.info(f"[Sandbox] Executing: {' '.join(cmd)} in {cwd} (Timeout: {timeout_seconds}s)")
+        redacted_cmd = " ".join(re.sub(r"://[^@\s]+@", "://***MASKED***@", str(a)) for a in cmd)
+        logger.info(f"[Sandbox] Executing: {redacted_cmd} in {cwd} (Timeout: {timeout_seconds}s)")
         start_time = datetime.now(timezone.utc)
 
         try:
@@ -554,31 +559,58 @@ class SandboxExecutionService:
         remote_name: str = "origin"
     ) -> Dict[str, Any]:
         """
-        Pushes the approved branch using GitHub App installation access token.
-        Sanitizes remote and logs to prevent credential leakage.
+        Pushes the approved branch using GitHub App installation access token via an ephemeral
+        GIT_ASKPASS helper so credentials never appear in CLI arguments, git config, or logs.
         """
-        if not re.match(r"^[a-zA-Z0-9_\-\./]+$", branch_name):
+        if not re.match(r"^[a-zA-Z0-9_\-\./]+$", branch_name or "") or ".." in branch_name or branch_name.startswith("-"):
             raise SandboxSecurityError(f"Invalid branch name '{branch_name}'.")
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", repo_owner or "") or repo_owner.startswith("-"):
+            raise SandboxSecurityError(f"Invalid repository owner '{repo_owner}'.")
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", repo_name or "") or repo_name.startswith("-"):
+            raise SandboxSecurityError(f"Invalid repository name '{repo_name}'.")
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", remote_name or "") or remote_name.startswith("-"):
+            raise SandboxSecurityError(f"Invalid remote name '{remote_name}'.")
 
-        auth_url = f"https://x-access-token:{installation_token}@github.com/{repo_owner}/{repo_name}.git"
+        clean_url = f"https://github.com/{repo_owner}/{repo_name}.git"
 
         # Check existing remotes
         remotes_res = self.execute_sandboxed_command(["git", "remote"], cwd=workspace_path)
         remotes = [r.strip() for r in remotes_res.get("stdout", "").splitlines() if r.strip()]
 
         if remote_name in remotes:
-            self.execute_sandboxed_command(["git", "remote", "set-url", remote_name, auth_url], cwd=workspace_path)
+            self.execute_sandboxed_command(["git", "remote", "set-url", remote_name, clean_url], cwd=workspace_path)
         else:
-            self.execute_sandboxed_command(["git", "remote", "add", remote_name, auth_url], cwd=workspace_path)
+            self.execute_sandboxed_command(["git", "remote", "add", remote_name, clean_url], cwd=workspace_path)
 
-        try:
+        with tempfile.TemporaryDirectory(prefix="nexus_git_auth_") as auth_dir:
+            auth_path = Path(auth_dir)
+            tok_file = auth_path / "tok"
+            tok_file.write_text(installation_token or "", encoding="utf-8")
+            os.chmod(tok_file, 0o600)
+
+            askpass_script = auth_path / "askpass.sh"
+            askpass_script.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  *Username*) printf "x-access-token\\n" ;;\n'
+                f'  *) cat "{tok_file}" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            os.chmod(askpass_script, 0o700)
+
             push_res = self.execute_sandboxed_command(
                 ["git", "push", "-u", remote_name, f"{branch_name}:{branch_name}"],
                 cwd=workspace_path,
-                timeout_seconds=60
+                timeout_seconds=60,
+                askpass_env={
+                    "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_ASKPASS": str(askpass_script),
+                },
             )
             if not push_res.get("success"):
-                err_msg = push_res.get("stderr", "").replace(installation_token, "***MASKED_TOKEN***")
+                raw_err = push_res.get("stderr", "") or ""
+                err_msg = raw_err.replace(installation_token, "***MASKED_TOKEN***") if installation_token else raw_err
                 raise RuntimeError(f"Git push failed: {err_msg}")
 
             return {
@@ -586,13 +618,6 @@ class SandboxExecutionService:
                 "branch": branch_name,
                 "remote": remote_name
             }
-        finally:
-            # Scrub remote URL so token never persists in workspace config
-            try:
-                scrubbed_url = f"https://github.com/{repo_owner}/{repo_name}.git"
-                self.execute_sandboxed_command(["git", "remote", "set-url", remote_name, scrubbed_url], cwd=workspace_path)
-            except Exception:
-                pass
 
     async def execute_code_task(
         self,
