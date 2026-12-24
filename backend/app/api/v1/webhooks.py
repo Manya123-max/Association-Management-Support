@@ -401,21 +401,30 @@ async def handle_github_webhook(
         final_state = "merged" if merged else pr_state
 
         if pr_number and repo_full:
-            from app.models.db_models import CodeExecutionTask
+            from app.models.db_models import CodeExecutionTask, GitHubRepository
             from app.services.jira_milestone_service import jira_milestone_service
             from datetime import datetime, timezone
+            from sqlalchemy.orm.attributes import flag_modified
             async with AsyncSessionLocal() as session:
-                stmt = select(CodeExecutionTask).where(CodeExecutionTask.pr_number == pr_number)
+                stmt = (
+                    select(CodeExecutionTask)
+                    .join(GitHubRepository, CodeExecutionTask.repository_id == GitHubRepository.id)
+                    .where(
+                        CodeExecutionTask.pr_number == pr_number,
+                        GitHubRepository.full_name == repo_full,
+                    )
+                )
                 task = (await session.execute(stmt)).scalars().first()
                 if task:
                     task.pr_status = final_state
-                    task.audit_events = (task.audit_events or []) + [{
+                    task.audit_events = list(task.audit_events or []) + [{
                         "event": "WEBHOOK_PR_UPDATED",
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                         "action": action,
                         "state": final_state,
                         "delivery_id": x_github_delivery
                     }]
+                    flag_modified(task, "audit_events")
                     await session.commit()
                     logger.info(f"[GitHub Webhook] Updated Task {task.id} with PR #{pr_number} state '{final_state}' ({action})")
 
@@ -444,24 +453,33 @@ async def handle_github_webhook(
     # Handle CI check runs and commit status events (Phase 6)
     if event_name in ["check_run", "status"]:
         commit_sha = body.get("commit", {}).get("sha") or body.get("check_run", {}).get("head_sha") or body.get("sha")
+        repo_full = body.get("repository", {}).get("full_name")
 
         if commit_sha:
-            from app.models.db_models import CodeExecutionTask
+            from app.models.db_models import CodeExecutionTask, GitHubRepository
             from datetime import datetime, timezone
+            from sqlalchemy.orm.attributes import flag_modified
             async with AsyncSessionLocal() as session:
                 stmt = select(CodeExecutionTask).where(CodeExecutionTask.commit_sha == commit_sha)
+                if repo_full:
+                    stmt = (
+                        stmt.join(GitHubRepository, CodeExecutionTask.repository_id == GitHubRepository.id)
+                        .where(GitHubRepository.full_name == repo_full)
+                    )
                 task = (await session.execute(stmt)).scalars().first()
                 if task:
-                    ci_status = task.ci_status or {}
+                    ci_status = dict(task.ci_status or {})
                     ci_status["latest_webhook_event"] = event_name
                     ci_status["state"] = body.get("state") or body.get("check_run", {}).get("conclusion") or "in_progress"
                     task.ci_status = ci_status
-                    task.audit_events = (task.audit_events or []) + [{
+                    flag_modified(task, "ci_status")
+                    task.audit_events = list(task.audit_events or []) + [{
                         "event": "WEBHOOK_CI_UPDATED",
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                         "event_name": event_name,
                         "delivery_id": x_github_delivery
                     }]
+                    flag_modified(task, "audit_events")
                     await session.commit()
                     logger.info(f"[GitHub Webhook] Updated Task {task.id} CI status for commit {commit_sha[:8]}")
 
