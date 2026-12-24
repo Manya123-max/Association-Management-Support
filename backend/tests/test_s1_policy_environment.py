@@ -49,34 +49,33 @@ def test_password_reset_respects_connected_org_environment(monkeypatch):
         return {"success": True, "user_id": "005xx0000001AAA"}
 
     monkeypatch.setattr(salesforce_service, "reset_user_password", _fake_reset)
-    client = TestClient(app)
-
     try:
-        app.dependency_overrides[get_current_user] = lambda: {
-            "id": "usr_op",
-            "username": "op",
-            "email": "op@ams.internal",
-            "role": "operator",
-            "tenant_id": "tenant_default",
-        }
+        with TestClient(app) as client:
+            app.dependency_overrides[get_current_user] = lambda: {
+                "id": "usr_op",
+                "username": "op",
+                "email": "op@ams.internal",
+                "role": "operator",
+                "tenant_id": "tenant_default",
+            }
 
-        # Case 1: Unknown / Production org -> policy blocks unapproved reset (403)
-        salesforce_service.clear_runtime_oauth()
-        monkeypatch.setattr(salesforce_service, "is_configured", lambda: False)
-        r_prod = client.post(
-            "/api/v1/tickets/KAN-PWD1/reset-password",
-            json={"username_or_email": "user@example.com", "new_password": "StrongPassword123"},
-        )
-        assert r_prod.status_code == 403
+            # Case 1: Unknown / Production org -> policy blocks unapproved reset (403)
+            salesforce_service.clear_runtime_oauth()
+            monkeypatch.setattr(salesforce_service, "is_configured", lambda: False)
+            r_prod = client.post(
+                "/api/v1/tickets/KAN-PWD1/reset-password",
+                json={"username_or_email": "user@example.com", "new_password": "StrongPassword123"},
+            )
+            assert r_prod.status_code == 403
 
-        # Case 2: Verified Sandbox org -> sets env='sandbox' and succeeds
-        salesforce_service.set_connected_org_metadata(org_id="00DSB0000000001", is_sandbox=True)
-        r_sb = client.post(
-            "/api/v1/tickets/KAN-PWD1/reset-password",
-            json={"username_or_email": "user@example.com", "new_password": "StrongPassword123"},
-        )
-        assert r_sb.status_code == 200
-        assert ("user@example.com", "sandbox") in called
+            # Case 2: Verified Sandbox org -> sets env='sandbox' and succeeds
+            salesforce_service.set_connected_org_metadata(org_id="00DSB0000000001", is_sandbox=True)
+            r_sb = client.post(
+                "/api/v1/tickets/KAN-PWD1/reset-password",
+                json={"username_or_email": "user@example.com", "new_password": "StrongPassword123"},
+            )
+            assert r_sb.status_code == 200
+            assert ("user@example.com", "sandbox") in called
     finally:
         app.dependency_overrides.clear()
         salesforce_service.clear_runtime_oauth()

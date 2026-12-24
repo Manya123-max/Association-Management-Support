@@ -4,7 +4,8 @@ from typing import AsyncGenerator
 from dotenv import load_dotenv
 
 # Ensure environment variables from workspace .env are loaded outside test runs
-if not ("pytest" in sys.modules or os.getenv("TESTING", "").strip().lower() in ("1", "true", "yes")):
+_IS_TEST_ENV = "pytest" in sys.modules or os.getenv("TESTING", "").strip().lower() in ("1", "true", "yes")
+if not _IS_TEST_ENV:
     load_dotenv(os.path.join(os.path.dirname(__file__), "../../../.env"))
     load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
     load_dotenv(".env")
@@ -65,14 +66,18 @@ if any(m in _ASYNC_URL for m in _POOLER_MARKERS) or os.getenv(
 
 engine_kwargs = {"echo": False, "future": True}
 if not DATABASE_URL.startswith("sqlite"):
-    # Several people sharing one hosted Postgres can exhaust a free-tier connection
-    # cap, so the pool is tunable per machine. pool_pre_ping discards connections the
-    # remote end has already dropped, which a local socket never needed.
-    engine_kwargs.update({
-        "pool_size": int(os.getenv("DB_POOL_SIZE", "10")),
-        "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "20")),
-        "pool_pre_ping": True,
-    })
+    if _IS_TEST_ENV:
+        from sqlalchemy.pool import NullPool
+        engine_kwargs["poolclass"] = NullPool
+    else:
+        # Several people sharing one hosted Postgres can exhaust a free-tier connection
+        # cap, so the pool is tunable per machine. pool_pre_ping discards connections the
+        # remote end has already dropped, which a local socket never needed.
+        engine_kwargs.update({
+            "pool_size": int(os.getenv("DB_POOL_SIZE", "10")),
+            "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "20")),
+            "pool_pre_ping": True,
+        })
 if _async_connect_args:
     engine_kwargs["connect_args"] = _async_connect_args
 
