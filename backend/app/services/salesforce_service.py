@@ -32,6 +32,42 @@ class SalesforceService:
         self._org_is_sandbox: Optional[bool] = None
         self._org_id: Optional[str] = None
 
+    @staticmethod
+    def _is_timeout_or_network_error(err: Exception) -> bool:
+        if isinstance(err, TimeoutError):
+            return True
+        msg = str(err or "").lower()
+        return any(tok in msg for tok in ("timeout", "timed out", "readtimeout", "connecttimeout", "connection aborted", "remote end closed"))
+
+    def _record_exists_after_write_error(
+        self,
+        obj_api: str,
+        clean_rec: Dict[str, Any],
+        raw_rec: Dict[str, Any],
+        upsert_field: Optional[str] = None,
+    ) -> Optional[tuple]:
+        """Check Salesforce current state before retrying a write (especially after timeout)."""
+        if not self.sf or not self._connected:
+            return None
+        candidates = []
+        if upsert_field and (clean_rec.get(upsert_field) or raw_rec.get(upsert_field)):
+            candidates.append((upsert_field, clean_rec.get(upsert_field) or raw_rec.get(upsert_field)))
+        for key in ("External_Id__c", "Name", "Subject"):
+            val = clean_rec.get(key) or raw_rec.get(key)
+            if val and not any(k == key for k, _ in candidates):
+                candidates.append((key, val))
+
+        for field_name, val in candidates:
+            try:
+                escaped = _escape_soql_literal(str(val))
+                res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {field_name} = '{escaped}' LIMIT 1")
+                recs = (res or {}).get("records") or []
+                if recs and recs[0].get("Id"):
+                    return (recs[0]["Id"], "verified_existing")
+            except Exception as q_err:
+                logger.debug(f"[SF State Check] Lookup skipped for {obj_api}.{field_name}: {q_err}")
+        return None
+
     def set_connected_org_metadata(
         self,
         org_id: Optional[str] = None,
@@ -830,22 +866,20 @@ class SalesforceService:
 
                     target_id = record_id
                     if not target_id and search_value:
-                        escaped_val = str(search_value).replace("'", "\\'")
-                        soql = f"SELECT Id FROM {obj_api} WHERE {search_field} = '{escaped_val}' LIMIT 1"
+                        escaped_val = _escape_soql_literal(str(search_value))
+                        soql = f"SELECT Id FROM {obj_api} WHERE {search_field} = '{escaped_val}' LIMIT 2"
                         query_res = self.sf.query(soql)
                         recs = query_res.get("records", [])
-                        if recs:
+                        if len(recs) == 1:
                             target_id = recs[0].get("Id")
-                        else:
-                            soql_like = f"SELECT Id FROM {obj_api} WHERE {search_field} LIKE '%{escaped_val}%' LIMIT 1"
-                            like_res = self.sf.query(soql_like)
-                            like_recs = like_res.get("records", [])
-                            if like_recs:
-                                target_id = like_recs[0].get("Id")
+                        elif len(recs) > 1:
+                            raise Exception(
+                                f"Ambiguous multiple exact matches ({len(recs)}+) found in '{obj_api}' for {search_field}='{search_value}'. Exact single match required."
+                            )
 
                     if not target_id:
                         search_desc = f"{search_field}='{search_value}'" if search_value else "provided identifier"
-                        raise Exception(f"No existing record found in '{obj_api}' matching {search_desc}. Fail-closed protection enforced.")
+                        raise Exception(f"No existing exact match found in '{obj_api}' matching {search_desc}. Fail-closed protection enforced.")
 
                     clean_update = {k: v for k, v in update_data.items() if v is not None}
                     sf_obj.update(target_id, clean_update)
@@ -1426,6 +1460,26 @@ class SalesforceService:
                             "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{rec_id}/view"
                         })
                     except Exception as first_err:
+                        existing_match = self._record_exists_after_write_error(obj_api, clean_rec, record, upsert_field)
+                        if existing_match:
+                            existing_rec_id, action_used = existing_match
+                            success_records.append({
+                                "index": idx + 1,
+                                "salesforce_id": existing_rec_id,
+                                "action": action_used,
+                                "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{existing_rec_id}/view"
+                            })
+                            continue
+
+                        if self._is_timeout_or_network_error(first_err):
+                            logger.warning(f"Write timed out/ambiguous for {obj_api} record #{idx+1} and no existing record found; aborting retry to prevent duplicate write: {first_err}")
+                            failed_records.append({
+                                "index": idx + 1,
+                                "record": clean_rec,
+                                "error": f"Write timeout / ambiguous state; retry aborted: {first_err}"
+                            })
+                            continue
+
                         logger.warning(f"Initial insert failed for {obj_api} record #{idx+1}: {first_err}. Attempting field cleanup retry...")
                         retry_rec = dict(clean_rec)
                         
@@ -1449,6 +1503,25 @@ class SalesforceService:
                                 "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{rec_id}/view"
                             })
                         except Exception as second_err:
+                            existing_after_second = self._record_exists_after_write_error(obj_api, clean_rec, record, upsert_field)
+                            if existing_after_second:
+                                existing_rec_id, action_used = existing_after_second
+                                success_records.append({
+                                    "index": idx + 1,
+                                    "salesforce_id": existing_rec_id,
+                                    "action": action_used,
+                                    "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{existing_rec_id}/view"
+                                })
+                                continue
+
+                            if self._is_timeout_or_network_error(second_err):
+                                failed_records.append({
+                                    "index": idx + 1,
+                                    "record": clean_rec,
+                                    "error": f"Retry write timeout; aborting fallback: {second_err}"
+                                })
+                                continue
+
                             def _do_fallback_write():
                                 sf_obj = getattr(self.sf, obj_api)
                                 is_case = (obj_api == "Case")
