@@ -10,6 +10,7 @@ import json
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.config import settings
 from app.db.session import AsyncSessionLocal
