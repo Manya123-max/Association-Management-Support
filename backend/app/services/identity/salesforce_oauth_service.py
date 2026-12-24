@@ -119,7 +119,16 @@ class SalesforceOAuthService:
 
         organization_id = info.get("organization_id")
         identity = await approver_directory_service.get_connection_identity()
-        if identity.salesforce_org_id and not _same_org(organization_id, identity.salesforce_org_id):
+        if not identity.salesforce_org_id or not organization_id:
+            logger.warning(
+                "Refused Salesforce sign-in: connected organization could not be identified "
+                "(connected=%s, user=%s).",
+                identity.salesforce_org_id, organization_id,
+            )
+            raise OAuthError(
+                "Salesforce sign-in is refused because the connected organization could not be identified."
+            )
+        if not _same_org(organization_id, identity.salesforce_org_id):
             logger.warning(
                 "Rejected Salesforce sign-in from organization %s; this platform is connected to %s.",
                 organization_id, identity.salesforce_org_id,
