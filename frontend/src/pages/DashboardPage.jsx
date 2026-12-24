@@ -103,10 +103,10 @@ export function DashboardPage() {
       }
     });
 
-    // Background interval to refresh health check every 15 seconds
+    // Slow fallback interval to refresh health check every 60 seconds
     const healthInterval = setInterval(() => {
       fetchHealth();
-    }, 15000);
+    }, 60000);
 
     return () => {
       unsubscribe();

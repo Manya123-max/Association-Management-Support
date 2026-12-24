@@ -64,10 +64,17 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
     };
     fetchUnread();
     fetchApprovals();
-    const interval = setInterval(fetchUnread, 3000);
-    const approvalsInterval = setInterval(fetchApprovals, 30000);
+    const unsubscribe = apiService.subscribeToEvents((event) => {
+      if (['ticket_created', 'ticket_updated', 'ticket_resolved', 'plan_staged', 'run_completed', 'approval_updated'].includes(event?.type)) {
+        fetchUnread();
+        fetchApprovals();
+      }
+    });
+    const interval = setInterval(fetchUnread, 45000);
+    const approvalsInterval = setInterval(fetchApprovals, 60000);
     return () => {
       isMounted = false;
+      unsubscribe();
       clearInterval(interval);
       clearInterval(approvalsInterval);
     };

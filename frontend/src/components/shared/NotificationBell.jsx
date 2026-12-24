@@ -26,8 +26,16 @@ export function NotificationBell() {
 
   useEffect(() => {
     fetchUnread();
-    const interval = setInterval(fetchUnread, 3000);
-    return () => clearInterval(interval);
+    const unsubscribe = apiService.subscribeToEvents((event) => {
+      if (['ticket_created', 'ticket_updated', 'ticket_resolved', 'plan_staged', 'run_completed', 'approval_updated'].includes(event?.type)) {
+        fetchUnread();
+      }
+    });
+    const interval = setInterval(fetchUnread, 45000);
+    return () => {
+      unsubscribe();
+      clearInterval(interval);
+    };
   }, [fetchUnread]);
 
   // Close on outside click or Escape key

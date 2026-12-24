@@ -314,13 +314,17 @@ export function ResolutionWorkspacePage() {
     setExecutionError(null);
     setActiveAgentStep(3);
 
+    const unsubscribe = apiService.subscribeToEvents(() => {
+      refreshWorkspaceData(true);
+    });
     const pollInterval = setInterval(() => {
       refreshWorkspaceData(true);
-    }, 400);
+    }, 5000);
 
     try {
       const payload = planData?.plan_hash ? { plan_hash: planData.plan_hash } : {};
       const res = await apiService.approvePlan(targetId, payload);
+      unsubscribe();
       clearInterval(pollInterval);
 
       if (res.status === 'needs_human') {
@@ -352,6 +356,7 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (e) {
+      unsubscribe();
       clearInterval(pollInterval);
       console.error("Failed to approve plan:", e);
       setExecutionError(formatErrorMessage(e, "Failed to approve plan on backend"));
@@ -533,12 +538,16 @@ export function ResolutionWorkspacePage() {
     setIsDismissedBanner(false);
     setActiveAgentStep(1);
 
+    const unsubscribe = apiService.subscribeToEvents(() => {
+      refreshWorkspaceData(true);
+    });
     const pollInterval = setInterval(() => {
       refreshWorkspaceData(true);
-    }, 400);
+    }, 5000);
 
     try {
       const res = await apiService.processTicket(targetId);
+      unsubscribe();
       clearInterval(pollInterval);
       if (res.plan) {
         setPlanData(res.plan);
@@ -580,6 +589,7 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (err) {
+      unsubscribe();
       clearInterval(pollInterval);
       console.error("Agent execution failed:", err);
       setExecutionError(formatErrorMessage(err, "Failed to execute agent resolution"));

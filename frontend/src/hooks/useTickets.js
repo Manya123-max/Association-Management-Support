@@ -1,8 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { apiService } from '../services/apiService';
 import { useSearch } from '../context/SearchContext';
+import { useTicketsContext } from '../context/TicketsContext';
 
 export function useTickets(initialFilters = {}) {
+  const shared = useTicketsContext();
+  const hasCustomInitial = initialFilters && Object.keys(initialFilters).length > 0;
+
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState(initialFilters);
@@ -11,21 +15,32 @@ export function useTickets(initialFilters = {}) {
   const activeSearch = filters.search !== undefined ? filters.search : searchTerm;
 
   const fetchTickets = useCallback(async (force = false) => {
+    if (shared && !hasCustomInitial) {
+      return shared.refreshTickets(force);
+    }
     setLoading(true);
     try {
-      const activeFilters = { ...filters, search: activeSearch, force: force };
+      const activeFilters = { ...filters, search: activeSearch, force };
       const data = await apiService.getTickets(activeFilters);
       setTickets(data);
+      return data;
     } catch (err) {
       console.error("Failed to load tickets", err);
+      return [];
     } finally {
       setLoading(false);
     }
-  }, [filters, activeSearch]);
+  }, [shared, hasCustomInitial, filters, activeSearch]);
 
   useEffect(() => {
-    fetchTickets();
-  }, [fetchTickets]);
+    if (!shared || hasCustomInitial) {
+      fetchTickets();
+    }
+  }, [shared, hasCustomInitial, fetchTickets]);
+
+  if (shared && !hasCustomInitial) {
+    return shared;
+  }
 
   const updateFilters = (newFilters) => {
     setFilters(prev => ({ ...prev, ...newFilters }));
@@ -44,13 +59,13 @@ export function useTickets(initialFilters = {}) {
       }
     }
     const res = await apiService.approveAgentAction(ticketId, payload);
-    await fetchTickets();
+    await fetchTickets(true);
     return res;
   };
 
   const simulateInflux = async () => {
     const newTicket = await apiService.simulateInflux();
-    await fetchTickets();
+    await fetchTickets(true);
     return newTicket;
   };
 
