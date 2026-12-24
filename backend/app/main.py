@@ -70,40 +70,15 @@ async def _check_database_health() -> dict:
 
 
 async def _check_redis_health() -> dict:
-    writer = None
     try:
-        from urllib.parse import urlsplit
-        parsed = urlsplit(settings.redis_url) if getattr(settings, "redis_url", "") else None
-        redis_host = (parsed.hostname if parsed and parsed.hostname else None) or settings.redis_host or os.environ.get("REDIS_HOST", "localhost")
-        redis_port = int((parsed.port if parsed and parsed.port else None) or settings.redis_port or os.environ.get("REDIS_PORT", 6379))
-        redis_password = (parsed.password if parsed and parsed.password else None) or settings.redis_password
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(redis_host, redis_port),
-            timeout=2.0,
-        )
-        if redis_password:
-            pwd_bytes = redis_password.encode("utf-8")
-            auth_cmd = f"*2\r\n$4\r\nAUTH\r\n${len(pwd_bytes)}\r\n".encode("ascii") + pwd_bytes + b"\r\n"
-            writer.write(auth_cmd)
-            await asyncio.wait_for(writer.drain(), timeout=2.0)
-            auth_resp = await asyncio.wait_for(reader.readline(), timeout=2.0)
-            if not auth_resp.startswith(b"+OK"):
-                return {"status": "unhealthy", "detail": "Redis AUTH failed"}
-        writer.write(b"*1\r\n$4\r\nPING\r\n")
-        await asyncio.wait_for(writer.drain(), timeout=2.0)
-        ping_resp = await asyncio.wait_for(reader.readline(), timeout=2.0)
-        if not ping_resp.strip().startswith(b"+PONG"):
-            return {"status": "unhealthy", "detail": "Unexpected Redis PING response"}
-        return {"status": "healthy"}
+        from app.core.redis_client import get_async_redis
+        client = await get_async_redis(force_reconnect=True)
+        if client is not None:
+            await asyncio.wait_for(client.ping(), timeout=2.0)
+            return {"status": "healthy"}
+        return {"status": "unhealthy", "detail": "Redis ping failed"}
     except Exception as exc:
         return {"status": "unhealthy", "detail": str(exc)[:120]}
-    finally:
-        if writer is not None:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
 
 
 @asynccontextmanager
@@ -135,21 +110,21 @@ async def lifespan(app: FastAPI):
             )
             raise RuntimeError(f"Startup aborted: database verification failed: {e}") from e
 
-    if "pytest" not in sys.modules:
-
+    embedded_workers_enabled = ("pytest" not in sys.modules) and (not getattr(settings, "disable_embedded_workers", False))
+    if embedded_workers_enabled:
         # The queue only carries out work someone explicitly asked for, such as a plan that has
         # just been approved, so it must run even when mock mode is on. The scheduler is
         # different: it starts work by itself, so it stays off in mock mode.
         job_queue_service.start_worker()
-    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+    if embedded_workers_enabled and (not getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.start()
-    if "pytest" not in sys.modules:
+    if embedded_workers_enabled:
         # Delivery depends only on a mail server being configured.
         email_service.start_worker()
     yield
-    if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
+    if embedded_workers_enabled and (not getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.stop()
-    if "pytest" not in sys.modules:
+    if embedded_workers_enabled:
         job_queue_service.stop_worker()
         email_service.stop_worker()
 
@@ -280,6 +255,30 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_key = _resolve_rate_limit_key(request)
+
+        try:
+            from app.core.redis_client import get_async_redis
+            redis_client = await get_async_redis()
+            if redis_client is not None:
+                now_ts = time.time()
+                cutoff_ts = now_ts - self.window_seconds
+                rkey = f"ams:rl:{client_key}"
+                member = f"{now_ts:.6f}:{time.monotonic_ns()}"
+                pipe = redis_client.pipeline()
+                pipe.zremrangebyscore(rkey, "-inf", cutoff_ts)
+                pipe.zcard(rkey)
+                pipe.zadd(rkey, {member: now_ts})
+                pipe.expire(rkey, int(self.window_seconds) + 5)
+                _, current_count, _, _ = await pipe.execute()
+                if int(current_count or 0) >= self.max_requests:
+                    return JSONResponse(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        content={"detail": "Rate limit exceeded. Please try again later."},
+                        headers={"Retry-After": str(max(1, int(self.window_seconds)))},
+                    )
+                return await call_next(request)
+        except Exception as rl_err:
+            logger.debug(f"[RateLimit] Redis rate limit fallback: {rl_err}")
 
         now = time.monotonic()
         cutoff = now - self.window_seconds

@@ -175,6 +175,10 @@ class Settings(BaseSettings):
     redis_port: int = Field(default=6379, env="REDIS_PORT")
     redis_password: str = Field(default="", env="REDIS_PASSWORD")
     redis_url: str = Field(default="", env="REDIS_URL")
+    redis_ssl: bool = Field(default=False, env="REDIS_SSL")
+    redis_ssl_ca_certs: Optional[str] = Field(default=None, env="REDIS_SSL_CA_CERTS")
+    redis_ssl_cert_reqs: str = Field(default="required", env="REDIS_SSL_CERT_REQS")
+    disable_embedded_workers: bool = Field(default=False, env="DISABLE_EMBEDDED_WORKERS")
 
     def validate_secrets(self) -> None:
         """

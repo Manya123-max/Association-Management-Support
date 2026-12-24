@@ -36,13 +36,43 @@ def _now() -> datetime:
 
 
 class _LoginThrottle:
-    """Slows down guessing per address. In-process; a shared store is needed once there are several workers."""
+    """
+    Slows down password guessing per address.
+    Uses Redis sorted sets when available so lockouts are shared across API replicas,
+    with an in-process thread-safe fallback when Redis is unreachable.
+    """
+
+    KEY_PREFIX = "ams:auth:fail:"
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._failures: Dict[str, List[float]] = {}
 
+    def _redis(self):
+        try:
+            from app.core.redis_client import get_sync_redis
+            return get_sync_redis()
+        except Exception:
+            return None
+
     def check(self, key: str) -> None:
+        client = self._redis()
+        if client is not None:
+            try:
+                rkey = f"{self.KEY_PREFIX}{key}"
+                cutoff = time.time() - settings.auth_login_lockout_seconds
+                pipe = client.pipeline()
+                pipe.zremrangebyscore(rkey, "-inf", cutoff)
+                pipe.zcard(rkey)
+                _, recent_count = pipe.execute()
+                if int(recent_count or 0) >= settings.auth_max_login_attempts:
+                    raise AuthError("Too many sign-in attempts. Please wait a few minutes and try again.")
+                return
+            except AuthError:
+                raise
+            except Exception as e:
+                logger.debug(f"[LoginThrottle] Redis check fallback: {e}")
+
         with self._lock:
             cutoff = time.monotonic() - settings.auth_login_lockout_seconds
             recent = [t for t in self._failures.get(key, []) if t > cutoff]
@@ -51,10 +81,32 @@ class _LoginThrottle:
                 raise AuthError("Too many sign-in attempts. Please wait a few minutes and try again.")
 
     def record_failure(self, key: str) -> None:
+        client = self._redis()
+        if client is not None:
+            try:
+                rkey = f"{self.KEY_PREFIX}{key}"
+                now = time.time()
+                member = f"{now:.6f}:{time.monotonic_ns()}"
+                ttl = max(60, int(settings.auth_login_lockout_seconds) + 5)
+                pipe = client.pipeline()
+                pipe.zadd(rkey, {member: now})
+                pipe.expire(rkey, ttl)
+                pipe.execute()
+                return
+            except Exception as e:
+                logger.debug(f"[LoginThrottle] Redis record fallback: {e}")
+
         with self._lock:
             self._failures.setdefault(key, []).append(time.monotonic())
 
     def clear(self, key: str) -> None:
+        client = self._redis()
+        if client is not None:
+            try:
+                client.delete(f"{self.KEY_PREFIX}{key}")
+            except Exception as e:
+                logger.debug(f"[LoginThrottle] Redis clear fallback: {e}")
+
         with self._lock:
             self._failures.pop(key, None)
 
