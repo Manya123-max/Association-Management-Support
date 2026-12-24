@@ -59,8 +59,6 @@ class StagePlanRequest(BaseModel):
 class ApprovePlanRequest(BaseModel):
     issue_key: str = Field(..., description="Jira issue key, e.g. 'KAN-42'")
     plan_hash: str = Field(..., description="SHA-256 hash of the exact approved plan")
-    reviewer_id: str = Field(..., description="Unique ID of human approver")
-    reviewer_email: str = Field(..., description="Email of human approver")
     comments: Optional[str] = Field(None, description="Optional review comments")
 
 
@@ -237,6 +235,9 @@ async def stage_code_plan(
             "repository_id": repo.id,
             "repository_name": repo.full_name,
             "branch": f"agentic/{payload.ticket_id}",
+            "requester_id": current_user.get("id") or current_user.get("username"),
+            "requester_email": current_user.get("email") or current_user.get("username"),
+            "requester_username": current_user.get("username"),
             "root_cause": analysis.root_cause,
             "relevant_files": analysis.relevant_files,
             "modified_files": analysis.relevant_files,
@@ -268,6 +269,8 @@ async def stage_code_plan(
                 "event": "PLAN_STAGED",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "user": current_user.get("username", "system"),
+                "user_id": current_user.get("id"),
+                "user_email": current_user.get("email"),
                 "plan_hash": plan_hash
             }]
         )
@@ -322,44 +325,69 @@ async def approve_code_plan(
     Enforces that plan hash matches exactly before granting approval.
     """
     _require_sandbox_execution_enabled()
-    try:
-        approval_res = approval_store.record_approval(
-            issue_key=payload.issue_key,
-            reviewer_id=payload.reviewer_id,
-            reviewer_email=payload.reviewer_email,
-            client_plan_hash=payload.plan_hash,
-            ttl_seconds=86400
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"[CodeExecutionAPI] Failed to record approval: {e}", exc_info=True)
+    reviewer_id = str(current_user.get("id") or current_user.get("username") or "").strip()
+    reviewer_email = str(current_user.get("email") or current_user.get("username") or "").strip()
+    reviewer_username = str(current_user.get("username") or "").strip()
+    if not reviewer_id or not reviewer_email:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Failed to record approval."
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Signed-in reviewer identity is required to approve a code plan.",
         )
 
-    approval_id = (
-        approval_res.get("approval_id")
-        if isinstance(approval_res, dict) and approval_res.get("approval_id")
-        else f"appr_{uuid.uuid4().hex[:12]}"
-    )
-
-    # Update task in DB
     async with AsyncSessionLocal() as session:
         stmt = select(CodeExecutionTask).where(
             CodeExecutionTask.ticket_id == payload.issue_key,
             CodeExecutionTask.plan_hash == payload.plan_hash,
-            CodeExecutionTask.tenant_id == tenant_id
+            CodeExecutionTask.tenant_id == tenant_id,
         )
         task = (await session.execute(stmt)).scalars().first()
+        if task:
+            for ev in task.audit_events or []:
+                if ev.get("event") == "PLAN_STAGED":
+                    ev_id = str(ev.get("user_id") or "").strip()
+                    ev_email = str(ev.get("user_email") or "").strip().lower()
+                    ev_user = str(ev.get("user") or "").strip().lower()
+                    if (
+                        (ev_id and ev_id == reviewer_id)
+                        or (ev_email and ev_email == reviewer_email.lower())
+                        or (reviewer_username and ev_user and ev_user == reviewer_username.lower())
+                    ):
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Self-Approval Forbidden: Reviewer cannot approve a code plan they staged.",
+                        )
+
+        try:
+            approval_res = approval_store.record_approval(
+                issue_key=payload.issue_key,
+                reviewer_id=reviewer_id,
+                reviewer_email=reviewer_email,
+                client_plan_hash=payload.plan_hash,
+                ttl_seconds=86400
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"[CodeExecutionAPI] Failed to record approval: {e}", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to record approval."
+            )
+
+        approval_id = (
+            approval_res.get("approval_id")
+            if isinstance(approval_res, dict) and approval_res.get("approval_id")
+            else f"appr_{uuid.uuid4().hex[:12]}"
+        )
+
         if task:
             task.status = "APPROVED"
             task.approval_id = approval_id
             task.audit_events = (task.audit_events or []) + [{
                 "event": "PLAN_APPROVED",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-                "approver": payload.reviewer_email,
+                "approver": reviewer_email,
+                "approver_id": reviewer_id,
                 "approval_id": approval_id
             }]
             await session.commit()
@@ -369,7 +397,7 @@ async def approve_code_plan(
             await jira_milestone_service.sync_milestone(
                 payload.issue_key,
                 "PLAN_APPROVED",
-                {"approver": payload.reviewer_email, "approval_id": approval_id, "plan_hash": payload.plan_hash}
+                {"approver": reviewer_email, "approval_id": approval_id, "plan_hash": payload.plan_hash}
             )
         except Exception as j_err:
             logger.debug(f"[CodeExecution] Jira sync notice on approve: {j_err}")
@@ -379,6 +407,7 @@ async def approve_code_plan(
         "ticket_id": payload.issue_key,
         "plan_hash": payload.plan_hash,
         "approval_id": approval_id,
+        "reviewer_email": reviewer_email,
         "message": "Plan successfully approved for isolated sandbox execution."
     }
 

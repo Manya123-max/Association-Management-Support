@@ -62,8 +62,6 @@ def test_code_execution_endpoints_blocked_when_disabled(monkeypatch):
                 payload=ApprovePlanRequest(
                     issue_key="KAN-101",
                     plan_hash="0" * 64,
-                    reviewer_id="usr_2",
-                    reviewer_email="rev@ams.internal",
                 ),
                 tenant_id="tenant_default",
                 current_user=user,

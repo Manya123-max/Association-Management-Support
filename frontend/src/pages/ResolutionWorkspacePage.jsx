@@ -468,8 +468,6 @@ export function ResolutionWorkspacePage() {
       await apiService.approveCodeExecutionPlan({
         issue_key: targetId,
         plan_hash: codeTask.plan_hash,
-        reviewer_id: 'user',
-        reviewer_email: 'reviewer@ams.internal'
       });
       await refreshWorkspaceData(true);
       if (refreshTickets) refreshTickets();
