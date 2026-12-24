@@ -124,11 +124,11 @@ def migrate_json_state_to_db(
 
             for raw_h in app_data.get("used_hashes", []) or []:
                 if isinstance(raw_h, (list, tuple)) and len(raw_h) >= 2:
-                    p_hash, issue_key = str(raw_h[0]), str(raw_h[1])
+                    issue_key, p_hash = str(raw_h[0]), str(raw_h[1])
                 elif isinstance(raw_h, (list, tuple)) and len(raw_h) == 1:
-                    p_hash, issue_key = str(raw_h[0]), ""
+                    issue_key, p_hash = "", str(raw_h[0])
                 else:
-                    p_hash, issue_key = str(raw_h), ""
+                    issue_key, p_hash = "", str(raw_h)
                 if not p_hash:
                     continue
                 stmt = pg_insert(ApprovalUsedHashRecord).values(

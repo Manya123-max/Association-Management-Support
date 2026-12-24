@@ -46,7 +46,7 @@ class ApprovalStore:
         with self._lock:
             if self._use_db():
                 try:
-                    from sqlalchemy import delete
+                    from sqlalchemy import delete, select
                     from app.db.session import SyncSessionLocal
                     from app.models.db_models import ApprovalStateRecord, ApprovalUsedHashRecord, utc_now
 
@@ -84,10 +84,21 @@ class ApprovalStore:
                         else:
                             session.execute(delete(ApprovalStateRecord))
 
+                        sync_hashes = set()
                         for h_pair in self._used_hashes:
-                            p_hash, ikey = (h_pair[0], h_pair[1]) if isinstance(h_pair, (tuple, list)) and len(h_pair) >= 2 else (str(h_pair), "")
-                            if p_hash and not session.get(ApprovalUsedHashRecord, (p_hash, ikey)):
-                                session.add(ApprovalUsedHashRecord(plan_hash=p_hash, issue_key=ikey, used_at=utc_now()))
+                            if isinstance(h_pair, (tuple, list)) and len(h_pair) >= 2:
+                                ikey, p_hash = str(h_pair[0]), str(h_pair[1])
+                            else:
+                                ikey, p_hash = "", str(h_pair)
+                            if p_hash:
+                                sync_hashes.add((p_hash, ikey))
+                                if not session.get(ApprovalUsedHashRecord, (p_hash, ikey)):
+                                    session.add(ApprovalUsedHashRecord(plan_hash=p_hash, issue_key=ikey, used_at=utc_now()))
+
+                        existing_hashes = session.execute(select(ApprovalUsedHashRecord)).scalars().all()
+                        for eh in existing_hashes:
+                            if (eh.plan_hash, eh.issue_key) not in sync_hashes:
+                                session.delete(eh)
 
                         session.commit()
                     return
@@ -166,7 +177,7 @@ class ApprovalStore:
                             else:
                                 self._approvals[rec.issue_key] = rec.approval_record
                     for h in hashes:
-                        self._used_hashes.add((h.plan_hash, h.issue_key))
+                        self._used_hashes.add((h.issue_key, h.plan_hash))
                     return
                 except Exception as e:
                     logger.warning(f"[ApprovalStore] PostgreSQL load fallback note: {e}")
@@ -276,11 +287,34 @@ class ApprovalStore:
 
         return plan_hash
 
+    def _load_issue_from_db(self, clean_key: str) -> None:
+        if not self._use_db():
+            self._load_from_disk()
+            return
+        try:
+            from app.db.session import SyncSessionLocal
+            from app.models.db_models import ApprovalStateRecord
+
+            with SyncSessionLocal() as session:
+                rec = session.get(ApprovalStateRecord, clean_key)
+                if rec:
+                    if rec.state_kind == "pending":
+                        self._pending_plans[rec.issue_key] = rec.plan_payload or {}
+                    else:
+                        self._resolved_plans[rec.issue_key] = rec.plan_payload or {}
+                    if rec.approval_record is not None:
+                        if rec.plan_hash:
+                            self._approvals[(rec.issue_key, rec.plan_hash)] = rec.approval_record
+                        else:
+                            self._approvals[rec.issue_key] = rec.approval_record
+        except Exception as e:
+            logger.debug(f"[ApprovalStore] Single-issue DB lookup note for {clean_key}: {e}")
+
     def get_pending_plan(self, issue_key: str, include_resolved: bool = False) -> Optional[Dict[str, Any]]:
         clean_key = issue_key.upper().strip()
         with self._lock:
             if clean_key not in self._pending_plans:
-                self._load_from_disk()
+                self._load_issue_from_db(clean_key)
             if clean_key in self._pending_plans:
                 return self._pending_plans[clean_key]
             if include_resolved and clean_key in self._resolved_plans:
