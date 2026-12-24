@@ -35,6 +35,77 @@ import asyncio
 from app.db.session import async_engine
 import app.models.db_models
 
+async def _verify_database_on_startup(engine=None, max_attempts: int = 5, delay_seconds: float = 2.0) -> Optional[str]:
+    """Require a reachable, Alembic-migrated PostgreSQL database before serving requests."""
+    target_engine = engine or async_engine
+    last_error = None
+    for attempt in range(max_attempts):
+        try:
+            async with target_engine.connect() as probe:
+                await probe.execute(text("SELECT 1"))
+            last_error = None
+            break
+        except Exception as wait_err:
+            last_error = wait_err
+            logger.info(f"[Database] Not ready yet (attempt {attempt + 1}/{max_attempts}): {wait_err}")
+            if delay_seconds > 0:
+                await asyncio.sleep(delay_seconds)
+    if last_error is not None:
+        raise last_error
+
+    async with target_engine.connect() as conn:
+        ver_res = await conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+        rev = ver_res.scalar_one_or_none()
+        logger.info(f"[Database] Verified PostgreSQL connectivity (Alembic revision: {rev}).")
+        return rev
+
+
+async def _check_database_health() -> dict:
+    try:
+        async with async_engine.connect() as conn:
+            await asyncio.wait_for(conn.execute(text("SELECT 1")), timeout=2.0)
+        return {"status": "healthy"}
+    except Exception as exc:
+        return {"status": "unhealthy", "detail": str(exc)[:120]}
+
+
+async def _check_redis_health() -> dict:
+    writer = None
+    try:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(settings.redis_url) if getattr(settings, "redis_url", "") else None
+        redis_host = (parsed.hostname if parsed and parsed.hostname else None) or settings.redis_host or os.environ.get("REDIS_HOST", "localhost")
+        redis_port = int((parsed.port if parsed and parsed.port else None) or settings.redis_port or os.environ.get("REDIS_PORT", 6379))
+        redis_password = (parsed.password if parsed and parsed.password else None) or settings.redis_password
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(redis_host, redis_port),
+            timeout=2.0,
+        )
+        if redis_password:
+            pwd_bytes = redis_password.encode("utf-8")
+            auth_cmd = f"*2\r\n$4\r\nAUTH\r\n${len(pwd_bytes)}\r\n".encode("ascii") + pwd_bytes + b"\r\n"
+            writer.write(auth_cmd)
+            await asyncio.wait_for(writer.drain(), timeout=2.0)
+            auth_resp = await asyncio.wait_for(reader.readline(), timeout=2.0)
+            if not auth_resp.startswith(b"+OK"):
+                return {"status": "unhealthy", "detail": "Redis AUTH failed"}
+        writer.write(b"*1\r\n$4\r\nPING\r\n")
+        await asyncio.wait_for(writer.drain(), timeout=2.0)
+        ping_resp = await asyncio.wait_for(reader.readline(), timeout=2.0)
+        if not ping_resp.strip().startswith(b"+PONG"):
+            return {"status": "unhealthy", "detail": "Unexpected Redis PING response"}
+        return {"status": "healthy"}
+    except Exception as exc:
+        return {"status": "unhealthy", "detail": str(exc)[:120]}
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup validation
@@ -43,28 +114,11 @@ async def lifespan(app: FastAPI):
         logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
 
-    # Verify database connectivity and Alembic schema state (migrations run via deploy step, not app startup)
-    try:
-        import sys
-        if "pytest" not in sys.modules:
-            last_error = None
-            for attempt in range(5):
-                try:
-                    async with async_engine.connect() as probe:
-                        await probe.execute(text("SELECT 1"))
-                    last_error = None
-                    break
-                except Exception as wait_err:          # the database may still be starting
-                    last_error = wait_err
-                    logger.info(f"[Database] Not ready yet (attempt {attempt + 1}/5): {wait_err}")
-                    await asyncio.sleep(2)
-            if last_error is not None:
-                raise last_error
-
-            async with async_engine.connect() as conn:
-                ver_res = await conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
-                rev = ver_res.scalar_one_or_none()
-                logger.info(f"[Database] Verified PostgreSQL connectivity (Alembic revision: {rev}).")
+    # Verify database connectivity and Alembic schema state; fail fast if database is unavailable
+    import sys
+    if "pytest" not in sys.modules:
+        try:
+            await _verify_database_on_startup(async_engine, max_attempts=5, delay_seconds=2.0)
 
             # Ensure canonical default tenant exists
             from app.db.session import AsyncSessionLocal
@@ -72,12 +126,12 @@ async def lifespan(app: FastAPI):
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
             await connectors.restore_active_runtime_connectors("tenant_default")
-    except Exception as e:
-        logger.error(
-            "[Database] Could not verify PostgreSQL connectivity or Alembic schema: %s. "
-            "Run 'alembic upgrade head' before starting the server.",
-            e, exc_info=True,
-        )
+        except Exception as e:
+            logger.error(
+                "[Database] Startup aborted: PostgreSQL connectivity or schema verification failed: %s",
+                e, exc_info=True,
+            )
+            raise RuntimeError(f"Startup aborted: database verification failed: {e}") from e
 
     if "pytest" not in sys.modules:
 
@@ -255,7 +309,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 
 # CORS Origins Middleware - Enforces whitelisted origins and development localhost ports
-cors_origins = settings.allowed_origins_list or ["http://localhost:3000", "http://localhost:3001", "http://localhost:5173"]
+default_cors = (
+    ["http://localhost:3000", "http://localhost:3001", "http://localhost:5173"]
+    if str(settings.environment).lower() == "development"
+    else ([settings.ams_public_url.rstrip("/")] if settings.ams_public_url else [])
+)
+cors_origins = settings.allowed_origins_list or default_cors
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -305,7 +364,22 @@ app.include_router(approvals.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])
 async def health_check():
-    return {"status": "healthy", "service": "NexusOps API Gateway"}
+    db_check, redis_check = await asyncio.gather(
+        _check_database_health(),
+        _check_redis_health(),
+    )
+    all_ok = db_check.get("status") == "healthy" and redis_check.get("status") == "healthy"
+    payload = {
+        "status": "healthy" if all_ok else "unhealthy",
+        "service": "NexusOps API Gateway",
+        "checks": {
+            "database": db_check,
+            "redis": redis_check,
+        },
+    }
+    if not all_ok:
+        return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content=payload)
+    return payload
 
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
