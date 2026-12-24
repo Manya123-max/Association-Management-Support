@@ -1,10 +1,12 @@
 import logging
 import time
 from typing import Dict, Any, Optional, List
+from app.config import settings
 from app.services.agents.ticket_classifier import ticket_classifier, TicketClassificationResult, ResolutionStep
 from app.services.project_context_service import project_context_service
 from app.services.agent_run_store import agent_run_store
 from app.services.jira_service import jira_service
+from app.services.salesforce_service import salesforce_service
 from app.services.notification_service import notification_service
 from app.services.access_extractor_service import access_extractor_service
 from app.services.access_resolver_service import access_resolver_service
@@ -618,7 +620,6 @@ class CoordinatorAgent:
 
         if is_verified_success:
             sf_id = verify_res.get("record_id") or exec_res.get("first_record_id") or exec_res.get("user_id") or exec_res.get("salesforce_result", {}).get("salesforce_id") or exec_res.get("run_id")
-            from app.services.salesforce_service import salesforce_service
             sf_url = exec_res.get("first_record_url") or exec_res.get("salesforce_result", {}).get("url") or f"{salesforce_service.base_lightning_url}"
 
             # Set authorized Coordinator context for status transition to Resolved
@@ -976,7 +977,6 @@ class CoordinatorAgent:
 
     async def verify_salesforce_execution(self, exec_res: Dict[str, Any]) -> Dict[str, Any]:
         """Performs explicit post-write readback verification against Salesforce CRM API."""
-        from app.services.salesforce_service import salesforce_service
 
         user_id = exec_res.get("user_id")
         ps_name = exec_res.get("permission_set")
@@ -1252,7 +1252,6 @@ class CoordinatorAgent:
                     first_sf_url = r_item.get("salesforce_url")
                     break
 
-        from app.services.salesforce_service import salesforce_service
         sf_base_url = f"{salesforce_service.base_lightning_url}"
 
         # 4. Fail-closed parent transition logic: Resolve parent ONLY if 100% of subtasks succeeded
