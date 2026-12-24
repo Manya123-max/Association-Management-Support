@@ -30,7 +30,7 @@ logger = logging.getLogger("nexusops")
 from sqlalchemy import text
 import asyncio
 
-from app.db.session import async_engine, Base
+from app.db.session import async_engine
 import app.models.db_models
 
 @asynccontextmanager
@@ -41,10 +41,7 @@ async def lifespan(app: FastAPI):
         logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
 
-    # Auto-initialize database tables and column additions if not existing
-    # The schema must exist whatever ALLOW_MOCKS says: mock mode is about external APIs
-    # (Jira, Salesforce), not about this application's own database. Gating schema creation on
-    # it left a fresh database permanently empty, and every write then failed at runtime.
+    # Verify database connectivity and Alembic schema state (migrations run via deploy step, not app startup)
     try:
         import sys
         if "pytest" not in sys.modules:
@@ -62,36 +59,10 @@ async def lifespan(app: FastAPI):
             if last_error is not None:
                 raise last_error
 
-            async with async_engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-                alter_statements = [
-                    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64) NOT NULL DEFAULT 'tenant_default';",
-                    "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 1;",
-                    "ALTER TABLE project_repository_mappings ADD COLUMN IF NOT EXISTS allow_multi_project_mapping BOOLEAN NOT NULL DEFAULT FALSE;",
-                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS owner VARCHAR(255);",
-                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS visibility VARCHAR(32) NOT NULL DEFAULT 'private';",
-                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS primary_language VARCHAR(64);",
-                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMP WITH TIME ZONE;",
-                    "ALTER TABLE github_repositories ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;",
-                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS commit_sha VARCHAR(64);",
-                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_number INTEGER;",
-                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_url VARCHAR(512);",
-                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS pr_status VARCHAR(32);",
-                    "ALTER TABLE code_execution_tasks ADD COLUMN IF NOT EXISTS ci_status JSON DEFAULT '{}'::json;",
-                    "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_hash VARCHAR(64);",
-                    "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_expires_at TIMESTAMP WITH TIME ZONE;",
-                    "ALTER TABLE approval_recipients ADD COLUMN IF NOT EXISTS link_token_used_at TIMESTAMP WITH TIME ZONE;",
-                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS from_name VARCHAR(255);",
-                    "ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS reply_to VARCHAR(255);",
-                    "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT FALSE;",
-                    "ALTER TABLE tickets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE;"
-                ]
-                for stmt in alter_statements:
-                    try:
-                        await conn.execute(text(stmt))
-                    except Exception as ex:
-                        logger.debug(f"[Database] Schema auto-patch notice: {ex}")
-            logger.info("[Database] Verified PostgreSQL schema tables and columns.")
+            async with async_engine.connect() as conn:
+                ver_res = await conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+                rev = ver_res.scalar_one_or_none()
+                logger.info(f"[Database] Verified PostgreSQL connectivity (Alembic revision: {rev}).")
 
             # Ensure canonical default tenant exists
             from app.db.session import AsyncSessionLocal
@@ -100,20 +71,13 @@ async def lifespan(app: FastAPI):
                 await tenant_repository_service.ensure_default_tenant(session)
             await connectors.restore_active_runtime_connectors("tenant_default")
     except Exception as e:
-        # Without a schema nothing can be stored, so make this impossible to miss in the logs.
         logger.error(
-            "[Database] Could not verify or create the schema: %s. "
-            "The API will start, but anything that stores data will fail until this is fixed.",
+            "[Database] Could not verify PostgreSQL connectivity or Alembic schema: %s. "
+            "Run 'alembic upgrade head' before starting the server.",
             e, exc_info=True,
         )
 
     if "pytest" not in sys.modules:
-        try:
-            async with async_engine.begin() as conn:
-                await conn.run_sync(app.models.db_models.UserProfileSetting.__table__.create, checkfirst=True)
-                await conn.run_sync(app.models.db_models.PlatformConnection.__table__.create, checkfirst=True)
-        except Exception as tbl_err:
-            logger.debug(f"[Database] Profile/Connector table check notice: {tbl_err}")
 
         # The queue only carries out work someone explicitly asked for, such as a plan that has
         # just been approved, so it must run even when mock mode is on. The scheduler is

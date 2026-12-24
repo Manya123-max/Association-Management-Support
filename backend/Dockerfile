@@ -31,5 +31,5 @@ RUN mkdir -p /app/data
 # Expose port
 EXPOSE 8000
 
-# Start Uvicorn server
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run database migrations as a deploy step, then start Uvicorn server
+CMD ["sh", "-c", "python -m app.db.migrate && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
