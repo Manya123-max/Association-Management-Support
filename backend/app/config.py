@@ -11,6 +11,9 @@ _IS_TEST_ENV = (
 )
 
 class Settings(BaseSettings):
+    # Optional vector retrieval flag (disabled when Qdrant container is absent)
+    qdrant_enabled: bool = Field(default=False, env="QDRANT_ENABLED")
+
     jira_base_url: str = Field(default="https://your-company.atlassian.net", env="JIRA_BASE_URL")
     jira_user_email: str = Field(default="admin@your-company.com", env="JIRA_USER_EMAIL")
     jira_api_token: str = Field(default="", env="JIRA_API_TOKEN")
@@ -284,8 +287,29 @@ class Settings(BaseSettings):
         return self.sf_oauth_client_secret or self.sf_client_secret
 
     @property
+    def resolved_sf_oauth_redirect_uri(self) -> str:
+        configured = (self.sf_oauth_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/auth/salesforce/callback"
+
+    @property
+    def resolved_sf_redirect_uri(self) -> str:
+        configured = (self.sf_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/connectors/salesforce/callback"
+
+    @property
+    def resolved_jira_redirect_uri(self) -> str:
+        configured = (self.jira_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/connectors/jira/callback"
+
+    @property
     def salesforce_oauth_ready(self) -> bool:
-        return bool(self.sf_oauth_enabled and self.salesforce_oauth_client_id and self.sf_oauth_redirect_uri)
+        return bool(self.sf_oauth_enabled and self.salesforce_oauth_client_id and self.resolved_sf_oauth_redirect_uri)
 
     @property
     def allowed_origins_list(self) -> List[str]:

@@ -59,6 +59,7 @@ services:
       - BACKEND_PORT=8000
       - ENVIRONMENT=${ENVIRONMENT:-development}
       - JIRA_WEBHOOK_SECRET=${JIRA_WEBHOOK_SECRET:?set JIRA_WEBHOOK_SECRET in .env}
+      - QDRANT_ENABLED=true
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
       - REDIS_HOST=redis

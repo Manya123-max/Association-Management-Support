@@ -76,7 +76,7 @@ class SalesforceOAuthService:
         query = urlencode({
             "response_type": "code",
             "client_id": settings.salesforce_oauth_client_id,
-            "redirect_uri": settings.sf_oauth_redirect_uri,
+            "redirect_uri": settings.resolved_sf_oauth_redirect_uri,
             "scope": "openid email profile",
             "state": state,
             "code_challenge": challenge,
@@ -94,7 +94,7 @@ class SalesforceOAuthService:
             "grant_type": "authorization_code",
             "code": code,
             "client_id": settings.salesforce_oauth_client_id,
-            "redirect_uri": settings.sf_oauth_redirect_uri,
+            "redirect_uri": settings.resolved_sf_oauth_redirect_uri,
             "code_verifier": pending["verifier"],
         }
         if settings.salesforce_oauth_client_secret:

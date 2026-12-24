@@ -96,17 +96,11 @@ async def _consume_oauth_state(state: str) -> Optional[Dict[str, Any]]:
 
 
 def _sf_redirect_uri() -> str:
-    configured = (getattr(settings, "sf_redirect_uri", "") or "").strip()
-    if configured:
-        return configured
-    return f"{settings.ams_public_url.rstrip('/')}/api/v1/connectors/salesforce/callback"
+    return settings.resolved_sf_redirect_uri
 
 
 def _jira_redirect_uri() -> str:
-    configured = (getattr(settings, "jira_redirect_uri", "") or "").strip()
-    if configured:
-        return configured
-    return f"{settings.ams_public_url.rstrip('/')}/api/v1/connectors/jira/callback"
+    return settings.resolved_jira_redirect_uri
 
 
 def _profile_redirect(provider: str, status_str: str, message: Optional[str] = None) -> RedirectResponse:
