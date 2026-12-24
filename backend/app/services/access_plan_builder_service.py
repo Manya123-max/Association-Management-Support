@@ -23,18 +23,18 @@ OP_TO_TOOL_MAP = {
 class AccessPlanBuilderService:
     """
     Plan Builder & Tier Decision Engine:
-    Constructs an immutable execution plan detailing 'before' state, exact ordered DML operations, 
+    Constructs an immutable execution plan detailing 'before' state, exact ordered DML operations,
     and 'expected_after' state. Evaluates deterministic policy & per-project config tier rules.
     """
 
     def build_plan(
-        self, 
-        issue_key: str, 
-        req: AccessRequest, 
-        res: AccessResolutionResult, 
+        self,
+        issue_key: str,
+        req: AccessRequest,
+        res: AccessResolutionResult,
         project_config: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        
+
         project_config = project_config or {}
         jira_key = (issue_key.split("-")[0] if "-" in issue_key else issue_key).upper()
         from app.services.salesforce_service import salesforce_service

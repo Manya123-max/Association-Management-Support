@@ -32,7 +32,7 @@ class JiraWebhookService:
         event = payload.get("webhookEvent") or payload.get("event") or "jira_event"
         issue_key = payload.get("issue", {}).get("key", "")
         timestamp = payload.get("timestamp") or str(payload.get("issue", {}).get("fields", {}).get("updated", ""))
-        
+
         raw_str = f"{event}:{issue_key}:{timestamp}"
         return hashlib.sha256(raw_str.encode("utf-8")).hexdigest()
 
@@ -97,7 +97,7 @@ class JiraWebhookService:
         # 4. Event Processing
         if event_type in ["jira:issue_created", "jira:issue_updated", "issue_created", "issue_updated"]:
             parsed = jira_sync_service.parse_issue_payload(issue_dict)
-            
+
             # Upsert into tickets
             t_stmt = pg_insert(Ticket).values(
                 id=parsed["id"],

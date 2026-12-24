@@ -104,7 +104,7 @@ class AccessVerifierService:
                 # Compare PermissionSets
                 expected_ps = set(expected_after.get("permission_sets", []))
                 live_ps_set = set(live_ps_labels)
-                
+
                 missing_ps = expected_ps - live_ps_set
                 if missing_ps:
                     mismatches.append(f"Missing expected permission set(s) in live readback: {list(missing_ps)}")

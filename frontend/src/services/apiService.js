@@ -318,7 +318,7 @@ export const apiService = {
               isResolvedByClaude = true;
               const match = bodyText.match(/(500[A-Za-z0-9]+|01I[A-Za-z0-9]+|00N[A-Za-z0-9]+|a04[A-Za-z0-9]+|001[A-Za-z0-9]+|00Q[A-Za-z0-9]+)/);
               if (match) sfdcCaseId = match[0];
-              const urlMatch = bodyText.match(/https:\/\/[^\s\)\n]+/);
+              const urlMatch = bodyText.match(/https:\/\/[^\s)\n]+/);
               if (urlMatch) sfdcUrl = urlMatch[0];
             }
           });

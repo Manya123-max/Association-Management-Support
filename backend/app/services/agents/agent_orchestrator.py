@@ -1,7 +1,7 @@
 import logging
 import time
 from typing import Dict, Any, List, Optional
-from app.services.agents.ticket_classifier import ticket_classifier, ResolutionStep
+from app.services.agents.ticket_classifier import ResolutionStep
 from app.services.agent_run_store import agent_run_store
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service

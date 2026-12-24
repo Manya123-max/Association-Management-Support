@@ -11,7 +11,7 @@ class SalesforceMCPToolRegistry:
     Exposes Salesforce REST & Metadata API operations to Model Context Protocol (MCP) compatible AI Agent clients.
     Implements standard MCP tool descriptors and dynamic execution dispatch for connection verification, read, and write operations.
     """
-    
+
     @staticmethod
     def get_tool_definitions() -> List[Dict[str, Any]]:
         """Return MCP Tool Manifest for Salesforce Agent Tool Calling."""
@@ -334,7 +334,7 @@ class SalesforceMCPToolRegistry:
     async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Dispatch Salesforce MCP tool execution requested by AI Agent with mandatory Policy Engine Gateway check."""
         logger.info(f"Executing Salesforce MCP Tool '{tool_name}' with args: {arguments}")
-        
+
         # 1. Mandatory Policy & Approval Engine Gateway Check
         from app.services.policy import policy_engine, PolicyViolationError, PolicyApprovalRequiredError
         try:

@@ -54,7 +54,7 @@ class ProjectContextService:
 
     def resolve_project_id(self, key_or_id: str) -> str:
         """
-        Resolves a Jira issue key (e.g. 'KAN-104' -> 'KAN') 
+        Resolves a Jira issue key (e.g. 'KAN-104' -> 'KAN')
         or project key to a valid project_id/jira_project_key.
         """
         if not key_or_id:
@@ -86,7 +86,7 @@ class ProjectContextService:
             from app.db.session import SyncSessionLocal
             from app.models.db_models import ProjectConfig
             from sqlalchemy import select
-            
+
             with SyncSessionLocal() as session:
                 stmt = select(ProjectConfig).where(
                     (ProjectConfig.jira_project_key == clean_key) | (ProjectConfig.jira_project_key == project_id)

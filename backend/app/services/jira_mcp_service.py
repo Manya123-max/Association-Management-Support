@@ -11,7 +11,7 @@ class JiraMCPToolRegistry:
     Exposes Jira REST API tools to Model Context Protocol (MCP) compatible AI Agent clients.
     Implements standard MCP tool descriptors and dynamic execution dispatch.
     """
-    
+
     @staticmethod
     def get_tool_definitions() -> List[Dict[str, Any]]:
         """Return MCP Tool Manifest for Agent Tool Calling."""
@@ -150,7 +150,7 @@ class JiraMCPToolRegistry:
     async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Dispatch tool execution requested by AI Agent."""
         logger.info(f"Executing MCP Tool '{tool_name}' with args: {arguments}")
-        
+
         try:
             if tool_name == "jira_list_projects":
                 projects = await jira_service.get_projects()
@@ -161,13 +161,13 @@ class JiraMCPToolRegistry:
                 issue_key = arguments.get("issue_key")
                 result = await jira_service.get_issue(issue_key)
                 return {"success": True, "result": result}
-                
+
             elif tool_name == "jira_search_issues":
                 jql = arguments.get("jql")
                 max_results = arguments.get("max_results", 10)
                 result = await jira_service.search_issues(jql, max_results)
                 return {"success": True, "result": result}
-                
+
             elif tool_name == "jira_create_issue":
                 req = JiraIssueCreateRequest(
                     summary=arguments.get("summary"),
@@ -177,13 +177,13 @@ class JiraMCPToolRegistry:
                 )
                 result = await jira_service.create_issue(req)
                 return {"success": True, "result": result}
-                
+
             elif tool_name == "jira_add_comment":
                 issue_key = arguments.get("issue_key")
                 comment = arguments.get("comment")
                 result = await jira_service.add_comment(issue_key, comment)
                 return {"success": True, "result": result}
-                
+
             elif tool_name == "jira_transition_issue":
                 issue_key = arguments.get("issue_key")
                 target_status = arguments.get("target_status")
@@ -213,10 +213,10 @@ class JiraMCPToolRegistry:
                 transition_id = arguments.get("transition_id")
                 result = await jira_service.update_issue(issue_key=issue_key, fields=fields, transition_id=transition_id)
                 return {"success": True, "result": result}
-                
+
             else:
                 return {"success": False, "error": f"Unknown MCP tool '{tool_name}'"}
-                
+
         except Exception as e:
             logger.error(f"MCP Tool execution error ({tool_name}): {e}")
             return {"success": False, "error": str(e)}

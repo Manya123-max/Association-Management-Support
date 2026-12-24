@@ -178,7 +178,7 @@ class CoordinatorAgent:
         Enforces HARD RULE 7: Posts result comment and transitions ticket ONLY if post-write readback matches expected_after.
         """
         logger.info(f"[Coordinator] Starting Access Pipeline for {issue_key}...")
-        
+
         # 1. Fetch raw issue from Jira
         ticket = await jira_service.get_issue(issue_key)
         project_id = project_context_service.resolve_project_id(issue_key)
@@ -254,7 +254,7 @@ class CoordinatorAgent:
         # 5. Build Execution Plan
         agent_run_store.update_step(run_id, 3, "running", "Synthesizing execution plan & evaluating governance rules...")
         plan = access_plan_builder_service.build_plan(issue_key, req, res, project_config)
-        
+
         # 6. Post Plan Comment to Jira
         plan_comment = access_comment_service.format_plan_comment(plan)
         await jira_service.add_comment(issue_key, plan_comment)
@@ -318,7 +318,7 @@ class CoordinatorAgent:
         agent_run_store.update_step(run_id, 5, "running", "Executing mutations via Ops MCP Gateway...")
         set_execution_context(actor="coordinator", env=plan.get("env"), approver=plan.get("approver_email"))
         exec_res = await access_executor_service.execute_plan(plan, actor="coordinator")
-        
+
         if not exec_res.get("success"):
             error_msg = exec_res.get("error", "Execution failed")
             is_policy_blocked = exec_res.get("status") == "policy_blocked" or "require_approval" in str(error_msg).lower() or "sfdc-" in str(error_msg).lower()
@@ -477,7 +477,7 @@ class CoordinatorAgent:
                         }
                 except Exception as ex:
                     logger.warning(f"Note checking existing plan content hash: {ex}")
-        
+
         # 0. Check if ticket contains child subtasks
         try:
             subtasks = await jira_service.get_subtasks(issue_key)
@@ -490,7 +490,7 @@ class CoordinatorAgent:
         # 1. Fetch raw issue from Jira Service
         ticket = await jira_service.get_issue(issue_key)
         session_id = f"sess_{issue_key}"
-        
+
         try:
             # Check if Access Control / User Management ticket first (unless it requires code/repo engineering)
             try:
@@ -532,10 +532,10 @@ class CoordinatorAgent:
             # 2. Resolve Project Context & Security Policies
             project_id = project_context_service.resolve_project_id(issue_key)
             project_config = project_context_service.get_project_config(project_id)
-            
+
             # 3. Perform 3-Basis Classification with Cluster & Twin Routing
             classification: TicketClassificationResult = await ticket_classifier.classify(ticket, project_id_hint=project_id)
-            
+
             logger.info(
                 f"[Coordinator] Ticket {issue_key} classified as Tier: {classification.tier} | "
                 f"Cluster {classification.cluster_id}: {classification.cluster_name} | "
@@ -568,7 +568,7 @@ class CoordinatorAgent:
     ) -> Dict[str, Any]:
         """Executes low-risk L1 ticket autonomously and verifies Salesforce record creation."""
         logger.info(f"[Coordinator] Executing Tier 1 (L1) autonomous flow for {issue_key}.")
-        
+
         raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = raw_fields.get("summary") or ticket.get("summary") or f"Incident {issue_key}"
         description = raw_fields.get("description", "") or ticket.get("description", "")
@@ -690,7 +690,7 @@ class CoordinatorAgent:
     ) -> Dict[str, Any]:
         """Creates pending approval plan & triggers Warning Pop-Up Window in UI."""
         logger.info(f"[Coordinator] Tier 2 (L2) detected for {issue_key}. Triggering Warning Pop-Up Gate.")
-        
+
         plan_id = f"plan_{issue_key}"
         classification_dict = classification.model_dump() if hasattr(classification, "model_dump") else classification.dict()
         proposed_steps_dict = [
@@ -842,7 +842,7 @@ class CoordinatorAgent:
     ) -> Dict[str, Any]:
         """Escalates critical Tier 3 ticket to Human Engineer with AI Co-Pilot Summary or CodeEngineeringAgent Plan."""
         logger.info(f"[Coordinator] Tier 3 (L3) Critical Escalation for {issue_key}.")
-        
+
         raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = raw_fields.get("summary") or ticket.get("summary") or f"Incident {issue_key}"
 
@@ -918,7 +918,7 @@ class CoordinatorAgent:
             root_cause = code_eng_result.get("root_cause")
             proposed_changes = code_eng_result.get("proposed_changes", [])
             test_recs = code_eng_result.get("test_recommendations", [])
-            
+
             changes_summary = "\n".join([f"- `{c.get('file_path')}` ({c.get('action')}): {c.get('description')}" for c in proposed_changes])
             tests_summary = "\n".join([f"- {t}" for t in test_recs])
 
@@ -1073,7 +1073,7 @@ class CoordinatorAgent:
         """
         clean_parent = parent_key.upper().strip()
         logger.info(f"[Coordinator] Starting batch subtask resolution for parent {clean_parent} ({len(subtasks)} subtask(s))...")
-        
+
         from app.services.agent_run_store import agent_run_store
         parent_ticket = await jira_service.get_issue(clean_parent)
         p_fields = parent_ticket.get("fields", {}) if isinstance(parent_ticket, dict) else {}

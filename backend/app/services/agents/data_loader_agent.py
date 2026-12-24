@@ -79,7 +79,7 @@ class DataLoaderAgent:
     def _extract_target_object(self, text: str, labels: List[str] = None) -> str:
         """Parse target Salesforce object from ticket description, summary, or labels."""
         combined = f"{text} {' '.join(labels or [])}".lower()
-        
+
         # Explicit pattern: "Target Object: Lead" or "Target-Object: Account" or "Target Objects: Cycle_Plan__c"
         match = re.search(r"target[\s_-]*objects?\s*[:=]?\s*([a-zA-Z0-9_]+__c|[a-zA-Z0-9_]+)", text, re.IGNORECASE)
         if match:
@@ -108,7 +108,7 @@ class DataLoaderAgent:
             return "Opportunity"
         elif "equipment" in combined:
             return "Equipment_Order__c"
-        
+
         return "Account"
 
     def _extract_upsert_field(self, text: str) -> Optional[str]:
@@ -138,7 +138,7 @@ class DataLoaderAgent:
             fields = jira_issue.get("fields", {})
             summary = fields.get("summary", "")
             raw_desc = fields.get("description", "")
-            
+
             # Format description string
             if isinstance(raw_desc, dict):
                 import json
@@ -221,10 +221,10 @@ class DataLoaderAgent:
 
             # ── STEP 3: Claude Dynamic Field Mapping & Execution ───────────────
             run_store.update_step(run_id, 2, "running", f"Claude AI mapping {len(columns)} headers to {target_object} fields...")
-            
+
             client = self._get_anthropic_client()
             mapped_records = []
-            
+
             if client:
                 try:
                     system_prompt = (
@@ -394,18 +394,18 @@ class DataLoaderAgent:
             child_target_links = []
             sheet_dict = parsed.get("sheet_data", {})
             stage_metrics = []
-            
+
             if sheet_dict and len(sheet_dict) > 1:
                 try:
                     from app.services.topological_data_planner import topological_data_planner
                     from app.services.access_verifier_service import access_verifier_service
-                    
+
                     logger.info(f"TopologicalDataPlanner analyzing {len(sheet_dict)} sheets for universal multi-object ingestion...")
                     stages = topological_data_planner.plan_execution_stages(sheet_dict)
-                    
+
                     # Maintain in-memory mapping of SObject -> External ID -> Created Salesforce ID
                     ext_to_sf_id: Dict[str, Dict[str, str]] = {}
-                    
+
                     # Pre-populate pre-existing master records from Salesforce Org (e.g. Cycle__c, Cycle_Plan__c)
                     for master_sobj in ["Cycle__c", "Cycle_Plan__c", "Account", "Contact", "User", "Product2"]:
                         try:
@@ -440,7 +440,7 @@ class DataLoaderAgent:
                     inserted_count = 0
                     failed_count = 0
                     total_rows = sum(len(stg.get("records", [])) for stg in stages)
-                    
+
                     for stg in stages:
                         stg_obj = stg["object_name"]
                         stg_sheet = stg["sheet_name"]
@@ -457,7 +457,7 @@ class DataLoaderAgent:
                         stg_msg = f"Stage {stg['stage_number']}/{len(stages)}: Ingesting {len(stg_records)} records into {stg_obj} (Sheet: '{stg_sheet}')..."
                         logger.info(stg_msg)
                         run_store.update_step(run_id, 5, "running", stg_msg)
-                        
+
                         # Map relationship fields dynamically
                         mapped_stg_records = []
                         stg_rel_info = salesforce_service.get_sobject_relationships(stg_obj)
@@ -533,10 +533,10 @@ class DataLoaderAgent:
                                                 resolved_sf_id = ext_to_sf_id[p_obj].get(fk_val) or ext_to_sf_id[p_obj].get(fk_val.lower())
                                                 if resolved_sf_id:
                                                     break
-                                        
+
                                         if resolved_sf_id:
                                             m_row[lk_field] = resolved_sf_id
-                                        
+
                                         # 3. Org User / Account queries by email / name
                                         elif ("user" in k_clean or "owner" in k_clean or "email" in k_clean or lk_field == "OwnerId") and "@" in fk_val:
                                             try:
@@ -571,10 +571,10 @@ class DataLoaderAgent:
                         stg_res = salesforce_service.bulk_insert_or_upsert(stg_obj, mapped_stg_records, upsert_field=stg_upsert_field, skip_prequery=True)
                         stg_ins = stg_res.get("inserted_count", 0)
                         stg_fail = stg_res.get("failed_count", 0)
-                        
+
                         inserted_count += stg_ins
                         failed_count += stg_fail
-                        
+
                         stage_metrics.append({
                             "stage": stg["stage_number"],
                             "sheet_name": stg_sheet,
@@ -583,7 +583,7 @@ class DataLoaderAgent:
                             "inserted": stg_ins,
                             "failed": stg_fail
                         })
-                        
+
                         # Populate created IDs into ext_to_sf_id map for downstream stages
                         if stg_obj not in ext_to_sf_id:
                             ext_to_sf_id[stg_obj] = {}

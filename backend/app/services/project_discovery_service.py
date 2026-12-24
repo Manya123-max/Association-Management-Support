@@ -24,7 +24,7 @@ class ProjectDiscoveryService:
         """
         logger.info("Executing Jira Project Discovery via Jira API / MCP...")
         live_jira_projects = await jira_service.get_projects()
-        
+
         # Guard: if Jira API was unreachable and get_projects() returned only local fallback mocks,
         # do NOT wipe out existing live projects/tickets from PostgreSQL.
         fallback_mock_keys = {"DEEP", "ALPHA", "BETA", "GAMMA"}
@@ -42,7 +42,7 @@ class ProjectDiscoveryService:
         if is_fallback_only and any(k not in fallback_mock_keys for k in db_projects):
             logger.warning("[ProjectDiscovery] Jira API unreachable (fallback mocks returned); preserving existing DB projects.")
             return [p for p in db_projects.values() if p.jira_project_key not in fallback_mock_keys]
-        
+
         updated_projects = []
         live_keys = set()
 
@@ -116,7 +116,7 @@ class ProjectDiscoveryService:
                 cfg_stmt = select(ProjectConfig).where(ProjectConfig.jira_project_key == key)
                 cfg_res = await session.execute(cfg_stmt)
                 existing_cfg = cfg_res.scalar_one_or_none()
-                
+
                 sf_org = folder_cfg.get("salesforce_org", {})
                 if existing_cfg:
                     existing_cfg.salesforce_org_id = sf_org.get("org_id")

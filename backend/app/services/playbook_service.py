@@ -50,7 +50,7 @@ class PlaybookService:
             try:
                 with open(file_path, "r", encoding="utf-8") as f:
                     raw_data = yaml.safe_load(f)
-                
+
                 if not raw_data or not isinstance(raw_data, dict):
                     continue
 

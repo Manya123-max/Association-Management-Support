@@ -26,7 +26,7 @@ class AccessExtractorService:
             return None
 
         clean_text = text.strip()
-        
+
         # Helper regex extractors
         def extract_pattern(pattern: str, src: str) -> Optional[str]:
             m = re.search(pattern, src, re.IGNORECASE)

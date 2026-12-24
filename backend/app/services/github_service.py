@@ -1058,9 +1058,9 @@ class GitHubService:
             status_data = await self.get_commit_status(session, tenant_id, owner, repo, head_sha)
             check_runs = status_data.get("check_runs", [])
             ci_state = status_data.get("state", "pending")
-            
+
             all_passed = (
-                ci_state in ["success", "pending"] and 
+                ci_state in ["success", "pending"] and
                 all(cr.get("conclusion") in ["success", "neutral", "skipped", None] for cr in check_runs)
             )
             ci_summary = {

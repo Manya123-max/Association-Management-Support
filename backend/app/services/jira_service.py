@@ -145,7 +145,7 @@ class JiraService:
     def search_project_keys(self) -> List[str]:
         """The projects the ticket queue searches."""
         return settings.jira_project_keys_list
-        
+
     def _get_headers(self) -> Dict[str, str]:
         """Construct auth header using either OAuth2 Bearer or Basic email + API token."""
         if self._override_token and self._override_auth_type == "bearer":
@@ -231,7 +231,7 @@ class JiraService:
                 "connected": False,
                 "project_key": self.project_key
             }
-        
+
         url = f"{self.base_url}/rest/api/3/myself"
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
@@ -1047,9 +1047,9 @@ class JiraService:
                 res = await client.get(trans_url, headers=self._get_headers())
                 res.raise_for_status()
                 transitions = res.json().get("transitions", [])
-                
+
                 matching = [t for t in transitions if t.get("name", "").strip().lower() == target_status.strip().lower()]
-                
+
                 # Step 1b: If exact match not found, check workflow alias fallbacks
                 if not matching:
                     aliases = {
@@ -1082,10 +1082,10 @@ class JiraService:
 
                 if not matching:
                     raise ValueError(f"Transition '{target_status}' not available for issue {issue_key}. Available: {[t.get('name') for t in transitions]}")
-                
+
                 transition_id = matching[0]["id"]
                 applied_status = matching[0].get("name", target_status)
-                
+
                 # Step 2: Post the selected transition
                 post_payload = {"transition": {"id": transition_id}}
                 post_res = await client.post(trans_url, headers=self._get_headers(), json=post_payload)
@@ -1164,7 +1164,7 @@ class JiraService:
         jira_issue = await self.get_issue(clean_key)
         fields = jira_issue.get("fields", {}) if isinstance(jira_issue, dict) else {}
         attachments = fields.get("attachment", [])
-        
+
         result = []
         for att in attachments:
             result.append({
@@ -1189,7 +1189,7 @@ class JiraService:
 
         attachments = await self.list_attachments(issue_key)
         target = next((a for a in attachments if str(a["id"]) == str(attachment_id) or a["filename"] == attachment_id), None)
-        
+
         if not target and attachments:
             target = attachments[0]
 
@@ -1213,7 +1213,7 @@ class JiraService:
 
         # Parse text using document reader service
         raw_text = document_reader_service.read_document_text(tmp_path)
-        
+
         # Sanitize PII / tokens via Log Sanitizer
         sanitized = log_sanitizer_agent.sanitize_text_regex(raw_text or f"[Metadata for file {target['filename']} size: {target['size_bytes']} bytes]")
         truncated = sanitized[:max_chars]

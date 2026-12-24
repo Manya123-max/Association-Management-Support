@@ -21,7 +21,6 @@ import numpy as np
 from app.models.effort_benchmark_models import (
     MeasurementSource,
     CapabilityCategory,
-    OutcomeCategory,
     PredictionTarget,
     PredictionStatus,
     AgentExecutionPredictability,

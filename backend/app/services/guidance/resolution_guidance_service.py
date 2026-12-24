@@ -63,7 +63,7 @@ class ResolutionGuidanceService:
         """
         data = self._get_historical_data()
         jira_tickets = data.get("jira_resolution_kb", [])
-        
+
         turnaround_values = []
         matching_tickets = []
         cat_lower = (task_category or "").lower()

@@ -22,10 +22,7 @@ from app.services.policy import policy_engine, set_execution_context
 from app.services.sandbox_execution_service import (
     sandbox_execution_service,
     scan_for_accidental_secrets,
-    SandboxSecurityError,
-    ScopeViolationError,
-    SecretLeakPreventedError,
-    ExecutionTimeoutError
+    SandboxSecurityError
 )
 from app.services.agents.code_engineering_agent import code_engineering_agent
 from app.services.github_service import github_service

@@ -161,7 +161,7 @@ async def get_analytics_overview(
     for i in range(interval_count):
         b_start = cutoff + timedelta(seconds=i * bucket_step)
         b_end = b_start + timedelta(seconds=bucket_step)
-        
+
         # Label format
         if interval_unit == "hour":
             label = b_start.strftime("%H:%M")
@@ -269,7 +269,7 @@ async def get_analytics_overview(
         spec = r.get("specialist_agent") or r.get("agent_type")
         st = r.get("status")
         is_succ = st == "completed"
-        
+
         target_key = "IdentityAccessAgent (Cluster 1)"
         if spec:
             for k in agent_counts.keys():

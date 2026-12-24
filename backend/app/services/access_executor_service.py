@@ -45,7 +45,7 @@ class AccessExecutorService:
 
         for idx, op_def in enumerate(plan.get("operations", [])):
             op_type = op_def.get("op")
-            
+
             # If plan builder already identified operation as already done
             if op_def.get("status") == "already_done":
                 already_done_count += 1
@@ -76,7 +76,7 @@ class AccessExecutorService:
 
             # Execute DML via MCP Gateway
             res = await ops_mcp_registry.execute_tool(tool_name, args)
-            
+
             if res.get("status") == "already_done":
                 already_done_count += 1
 

@@ -12,8 +12,7 @@ from app.models.engineering_plan_models import (
     EngineeringPlan,
     EngineeringPlanValidationReport,
     FileAction,
-    RiskSeverity,
-    PlanStatus
+    RiskSeverity
 )
 
 logger = logging.getLogger("engineering_plan_validator")

@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import re
-import time
 from fastapi import APIRouter, HTTPException, Body, Depends, status, Query
 from pydantic import BaseModel
 from typing import Dict, Any, List, Optional
@@ -75,7 +74,7 @@ async def list_tickets(
             await jira_sync_service.sync_all_enabled_projects(session)
 
         base_stmt = select(Ticket).where(Ticket.is_deleted.is_(False))
-        
+
         if project_key and project_key.upper() != "ALL":
             clean_pk = project_key.upper().strip()
             base_stmt = base_stmt.where(Ticket.jira_project_key == clean_pk)
@@ -511,7 +510,7 @@ async def approve_and_execute_plan(
         client_plan_hash=client_plan_hash
     )
     agent_run_store.set_plan_approved_sync(clean_key, reviewer_email, client_plan_hash)
-    
+
     from app.services.policy import set_execution_context
     set_execution_context(actor="coordinator", env=staged_plan.get("env"), approver=reviewer_email)
 
@@ -569,7 +568,7 @@ async def approve_and_execute_plan(
             await jira_service.update_status(clean_key, "Needs Human")
         except Exception:
             pass
-        
+
         sanitized_failure = (
             f"⚠️ **[NexusOps] Execution Unverified - Escalated to Needs Human**\n\n"
             f"The resolution plan was approved by `{reviewer_email}`, but post-execution verification failed.\n"
@@ -678,7 +677,7 @@ async def get_ticket_resolution_guidance(
     """
     clean_key = issue_key.upper().strip()
     from app.services.guidance.resolution_guidance_service import resolution_guidance_service
-    
+
     ticket_data = {}
     async with AsyncSessionLocal() as session:
         stmt = select(Ticket).where(Ticket.id == clean_key, Ticket.is_deleted.is_(False))

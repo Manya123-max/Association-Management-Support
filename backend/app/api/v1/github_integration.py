@@ -14,8 +14,7 @@ from app.services.github_auth_service import (
 from app.services.github_service import github_service
 from app.services.tenant_repository_service import (
     tenant_repository_service,
-    CrossTenantAccessError,
-    TenantNotFoundError
+    CrossTenantAccessError
 )
 
 logger = logging.getLogger("github_integration_api")

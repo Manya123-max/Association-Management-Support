@@ -22,17 +22,16 @@ from datetime import datetime, timezone
 from app.config import settings
 from app.models.implementation_models import (
     ImplementationSession, ImplementationSessionStatus, FileOperation, CheckStatus,
-    AllowedFileScope, FileChangeManifestItem, ImplementationStepResult,
-    ValidationCheckResult, ImplementationMetrics, ImplementationAuthorizationRecord,
-    utc_now
+    FileChangeManifestItem, ImplementationStepResult,
+    ValidationCheckResult, ImplementationMetrics, ImplementationAuthorizationRecord
 )
 from app.services.code_engineering.implementation_scope_manager import (
     implementation_scope_manager, ImplementationScopeManager
 )
 from app.services.code_engineering.engineering_planner_service import engineering_planner_service
 from app.services.sandbox_execution_service import (
-    SandboxExecutionService, SandboxSecurityError, ScopeViolationError,
-    SecretLeakPreventedError, scan_for_accidental_secrets
+    SandboxExecutionService, ScopeViolationError,
+    scan_for_accidental_secrets
 )
 
 logger = logging.getLogger("nexusops.implementation_agent")

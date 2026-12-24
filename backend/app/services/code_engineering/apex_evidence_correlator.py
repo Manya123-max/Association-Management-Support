@@ -10,11 +10,7 @@ import logging
 from typing import Dict, Any, List, Optional
 
 from app.models.apex_intelligence_models import (
-    ApexCodeAnalysisResult,
-    ApexDiagnosticFinding,
-    ApexSymbol,
-    ApexDependency,
-    ApexSourceFile
+    ApexCodeAnalysisResult
 )
 from app.models.apex_diagnosis_models import ApexEvidenceItem
 from app.models.salesforce_runtime_models import SalesforceRuntimeAnalysis
@@ -264,7 +260,7 @@ class ApexEvidenceCorrelator:
             log_id = runtime_analysis.log_id
             is_mock = getattr(runtime_analysis, "is_mock", False)
             mock_prefix = "[SIMULATED DATA] " if is_mock else ""
-            
+
             # G1. Log Provenance
             meta = runtime_analysis.log_metadata
             provenance_desc = f"{mock_prefix}Analyzed Salesforce ApexLog {log_id}"

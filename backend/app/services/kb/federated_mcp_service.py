@@ -1,7 +1,6 @@
 import os
 import re
 import time
-import json
 import base64
 import logging
 import xml.etree.ElementTree as ET

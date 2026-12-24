@@ -395,7 +395,7 @@ class EngineeringPlanningContextBuilder:
                 for sf in analysis_result.source_files:
                     clean_content, warns = self.sanitize_untrusted_input(sf.content or "")
                     all_warnings.extend(warns)
-                    
+
                     # Extract target symbols and line ranges
                     symbols = [sf.primary_symbol] if sf.primary_symbol else []
                     line_ranges = []
@@ -404,7 +404,7 @@ class EngineeringPlanningContextBuilder:
 
                     snippet = clean_content[:4000] # Bounded snippet
                     item_bytes = len(snippet.encode("utf-8"))
-                    
+
                     if current_bytes + item_bytes <= max_context_bytes:
                         relevant_files.append(RelevantSourceContext(
                             file_path=sf.file_path,

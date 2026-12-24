@@ -11,9 +11,9 @@ Orchestrates AI-driven code change planning:
 import uuid
 import json
 import logging
-from typing import Dict, Any, List, Optional, Set
+from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
-from sqlalchemy import select, update, func
+from sqlalchemy import select, func
 
 from app.config import settings
 from app.db.session import AsyncSessionLocal
@@ -33,7 +33,6 @@ from app.models.engineering_plan_models import (
     RollbackPlan,
     AcceptanceCriteriaItem,
     HumanReviewChecklist,
-    EngineeringPlanValidationReport,
     EngineeringPlanReviewRecord,
     PlanStatus,
     PlanReviewDecision

@@ -52,8 +52,8 @@ class AccessCommentService:
         reasons_text = "\n".join([f"- {r}" for r in reasons]) if reasons else ""
 
         comment = (
-            f"⚠️ **NexusOps AI Agent — Action Required (Needs Info)**\n\n"
-            f"The AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n"
+            "⚠️ **NexusOps AI Agent — Action Required (Needs Info)**\n\n"
+            "The AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n"
             + (f"**Missing Required Fields**:\n{missing_text}\n\n" if missing_text else "")
             + (f"**Details / Ambiguities**:\n{reasons_text}\n\n" if reasons_text else "")
             + "Please update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"

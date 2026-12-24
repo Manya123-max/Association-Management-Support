@@ -139,7 +139,7 @@ async def list_all_mcp_tools(current_user: Dict[str, Any] = Depends(get_current_
     sf_tools = salesforce_mcp_registry.get_tool_definitions()
     ops_tools = ops_mcp_registry.get_tool_definitions()
     federated_tools = federated_mcp_registry.get_tool_definitions()
-    
+
     runbook_service.discover_tools()
 
     return {
@@ -177,7 +177,7 @@ async def execute_mcp_tool(
 ):
     """
     Dynamically executes an MCP tool call on behalf of an authenticated principal.
-    
+
     SECURITY CONTROLS:
     - IGNORES client-supplied 'context' completely.
     - Derived Actor: 'admin_http' for admin role, 'http_user' otherwise. 'coordinator' is IMPOSSIBLE via HTTP.
@@ -319,7 +319,7 @@ async def verify_all_mcp_connections(current_user: Dict[str, Any] = Depends(get_
     """Performs connection verification for both Jira Cloud REST API and Salesforce OAuth."""
     jira_health = await jira_service.test_connection()
     sf_health = await asyncio.to_thread(salesforce_service.test_connection)
-    
+
     return {
         "mcp_status": "operational",
         "jira": jira_health,

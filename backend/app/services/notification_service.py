@@ -325,7 +325,7 @@ class NotificationService:
         _load_from_disk()
         initial_len = len(_notifications)
         _notifications = [
-            n for n in _notifications 
+            n for n in _notifications
             if n.get("ticketId", "").upper() != clean_id and n.get("ticket_id", "").upper() != clean_id
         ]
         if len(_notifications) != initial_len:
@@ -339,7 +339,7 @@ class NotificationService:
         uppercase_valid = {k.upper() for k in valid_ticket_keys}
         initial_len = len(_notifications)
         _notifications = [
-            n for n in _notifications 
+            n for n in _notifications
             if (n.get("ticketId", "").upper() in uppercase_valid or n.get("ticket_id", "").upper() in uppercase_valid or (time.time() - n.get("timestamp", 0) < 86400 * 7))
         ]
         if len(_notifications) != initial_len:

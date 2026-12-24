@@ -274,7 +274,7 @@ class ApprovalStore:
             self._pending_plans[clean_key] = staged_plan
             self._save_to_disk()
             logger.info(f"[ApprovalStore] Staged plan for {clean_key} (Hash: {plan_hash[:12]}..., Status: PENDING_APPROVAL)")
-        
+
         try:
             from app.api.v1.events import broadcast_event
             broadcast_event("plan_staged", {

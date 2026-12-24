@@ -11,14 +11,14 @@ class PolicyDecision(str, Enum):
     REQUIRE_APPROVAL = "REQUIRE_APPROVAL"
 
 RESTRICTED_OBJECTS = {
-    "user", "permissionsetassignment", "permissionsetlicenseassign", 
+    "user", "permissionsetassignment", "permissionsetlicenseassign",
     "userrole", "profile", "groupmember", "organization"
 }
 
 RESTRICTED_ENTITLEMENT_KEYWORDS = ["clm", "docusign"]
 
 KNOWN_MCP_TOOLS = {
-    "jira_get_issue", "jira_search_issues", "jira_create_issue", "jira_add_comment", 
+    "jira_get_issue", "jira_search_issues", "jira_create_issue", "jira_add_comment",
     "jira_transition_issue", "jira_update_issue", "jira_list_attachments", "jira_get_attachment", "jira_add_attachment",
     "salesforce_verify_connection", "salesforce_get_schema", "salesforce_query_records", "soql_query", "report_aggregate",
     "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
@@ -106,7 +106,7 @@ def get_execution_context() -> Dict[str, Any]:
 class PolicyEngine:
     """
     Centralized Security & Governance Policy Evaluator.
-    Enforces deterministic safety boundaries, Tier 3 deletion gating, Production write controls, 
+    Enforces deterministic safety boundaries, Tier 3 deletion gating, Production write controls,
     Prompt Injection / Secret exfiltration rejection, and Role / Object DML restrictions.
     """
 
@@ -179,8 +179,8 @@ class PolicyEngine:
 
         # Guardrail 0.5: Explicit Case Intent Enforcement (Hard Rule R1)
         is_case_op = (
-            tool == "salesforce_create_case" or 
-            (tool in ["salesforce_create_record", "salesforce_resolve_missing_field_and_create_record"] and 
+            tool == "salesforce_create_case" or
+            (tool in ["salesforce_create_record", "salesforce_resolve_missing_field_and_create_record"] and
              PolicyEngine._normalize_object_name(args.get("object_name", "")) == "case")
         )
         if is_case_op and not ctx.get("explicit_case_intent"):
@@ -212,11 +212,11 @@ class PolicyEngine:
 
         # Guardrail 2: Destructive Deletion / Deactivation -> Mandatory Tier 3 Approval Rule
         tier3_deletion_tools = {
-            "salesforce_bulk_delete_records", "ops_deactivate_user", 
+            "salesforce_bulk_delete_records", "ops_deactivate_user",
             "ops_remove_permission_set", "ops_remove_permission_set_license"
         }
         is_delete_op = (
-            tool in tier3_deletion_tools or 
+            tool in tier3_deletion_tools or
             any(k in tool for k in ["delete", "drop", "truncate", "deactivate"]) or
             args.get("action") in ["delete", "drop", "truncate", "deactivate"] or
             args.get("op") in ["delete", "drop", "truncate", "deactivate"]
@@ -252,7 +252,7 @@ class PolicyEngine:
 
         # Guardrail 5: DDL Schema Mutations & User/Entitlement Writes Require Tier 2 Approval
         tier2_approval_tools = {
-            "salesforce_create_custom_object", "salesforce_create_custom_field", 
+            "salesforce_create_custom_object", "salesforce_create_custom_field",
             "salesforce_resolve_missing_field_and_create_record",
             "ops_hierarchical_bulk_load", "ops_load_cycle_plan_excel"
         }
@@ -335,7 +335,7 @@ class PolicyEngine:
 
             # Check PolicyEngine evaluation
             eval_res = PolicyEngine.evaluate(tool_name, payload, ctx)
-            
+
             # Additional operation classification
             if eval_res["decision"] == PolicyDecision.DENY or action in ["DELETE", "DROP", "TRUNCATE"] or eval_res.get("tier") == 3:
                 highest_tier = 3

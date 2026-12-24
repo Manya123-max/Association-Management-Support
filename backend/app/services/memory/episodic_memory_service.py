@@ -160,7 +160,7 @@ class EpisodicMemoryService:
         """
         matching = [
             t for t in self._trajectories
-            if t.get("category", "").lower() == category.lower() 
+            if t.get("category", "").lower() == category.lower()
             and t.get("project_id", "").lower() == project_id.lower()
             and t.get("execution_outcome") == "SUCCESS"
         ]

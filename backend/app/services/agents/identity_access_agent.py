@@ -18,7 +18,7 @@ class IdentityAccessAgent:
     async def execute_identity_task(self, task_action: str, payload: Dict[str, Any], project_id: str) -> Dict[str, Any]:
         """Executes identity and permission tasks for the target project org."""
         logger.info(f"[IdentityAccessAgent] Executing action '{task_action}' for project '{project_id}'...")
-        
+
         project_config = project_context_service.get_project_config(project_id)
         instance_url = project_config.get("salesforce_org", {}).get("instance_url", salesforce_service.base_lightning_url)
 

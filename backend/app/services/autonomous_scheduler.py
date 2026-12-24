@@ -166,9 +166,9 @@ class AutonomousSchedulerService:
                     comments = fields.get("comment", {}).get("comments", [])
                     has_approval_request = any(
                         any(marker in str(c.get("body", "")).upper() for marker in [
-                            "APPROVAL REQUIRED", 
-                            "AI RESOLUTION PLAN GENERATED", 
-                            "AWAITING L1/L2 APPROVAL", 
+                            "APPROVAL REQUIRED",
+                            "AI RESOLUTION PLAN GENERATED",
+                            "AWAITING L1/L2 APPROVAL",
                             "PENDING APPROVAL"
                         ])
                         for c in comments
@@ -176,7 +176,7 @@ class AutonomousSchedulerService:
                     has_resolved_comment = any(
                         any(marker in str(c.get("body", "")).upper() for marker in [
                             "AUTONOMOUS RESOLUTION COMPLETE",
-                            "AI AGENT - LIVE REASONING", 
+                            "AI AGENT - LIVE REASONING",
                             "HUMAN APPROVAL GRANTED",
                             "RESOLUTION PLAN APPROVED",
                             "SALESFORCE LIVE METADATA DEPLOYED"

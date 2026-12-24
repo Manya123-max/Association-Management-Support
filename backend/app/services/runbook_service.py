@@ -177,7 +177,7 @@ class RunbookService:
     def match_runbook_for_ticket(self, summary: str, description: str = "") -> Dict[str, Any]:
         """Matches a Jira ticket payload to a specific Runbook Manifest family."""
         text = f"{summary} {description}".lower()
-        
+
         # Check specific keywords first
         if "clm" in text or "docusign" in text:
             return self.runbooks["clm_docusign_access"]
@@ -198,7 +198,7 @@ class RunbookService:
         Checks:
         1. Tool availability in tool registry
         2. Policy SFDC-SEC-POL-202 (CLM / DocuSign restricted entitlement)
-        
+
         Returns tuple: (status, failure_reason, missing_tools)
         """
         registry = self.get_registered_tools()

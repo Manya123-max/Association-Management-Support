@@ -57,7 +57,7 @@ class FallbackDiagnosticService:
             remediation_steps = [
                 f"Navigate to Setup → Object Manager → {target_object} → Validation Rules in Salesforce.",
                 "Review the active rule criteria and note the required field value.",
-                f"Update the ticket with the required value, or temporarily deactivate the rule."
+                "Update the ticket with the required value, or temporarily deactivate the rule."
             ]
             direct_url = f"{base_sf_url}/lightning/setup/ObjectManager/{target_object}/ValidationRules/view"
 
@@ -91,7 +91,7 @@ class FallbackDiagnosticService:
         elif any(k in err_str for k in ["storage_limit_exceeded", "license_limit_exceeded", "storage quota"]):
             category = "Storage or License Quota Exceeded"
             root_cause = (
-                f"The target Salesforce organization has exceeded its available data/file storage or license limit."
+                "The target Salesforce organization has exceeded its available data/file storage or license limit."
             )
             remediation_steps = [
                 "Navigate to Setup → Company Information → Storage Usage in Salesforce.",

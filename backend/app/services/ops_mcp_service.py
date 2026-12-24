@@ -22,7 +22,7 @@ def validate_non_empty(val: Any) -> bool:
 
 class OpsMCPToolRegistry:
     """
-    Exposes deterministic operational workflows (Excel Data Loader, Idempotent User Provisioning, 
+    Exposes deterministic operational workflows (Excel Data Loader, Idempotent User Provisioning,
     Deactivation, and Policy-Guarded Entitlements) as narrow, typed MCP tools.
     """
 

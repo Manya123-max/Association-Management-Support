@@ -674,7 +674,8 @@ class ClaudeAgentService:
         elif pol_res["decision"] == PolicyDecision.REQUIRE_APPROVAL:
             clean_key = issue_key.upper().strip()
             from app.services.approval_store import approval_store
-            import time, hashlib
+            import time
+            import hashlib
             sig = f"{summary}|{desc_text}".strip()
             c_hash = hashlib.sha256(sig.encode("utf-8")).hexdigest()
             ops_planned = [{

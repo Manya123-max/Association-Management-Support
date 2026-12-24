@@ -137,7 +137,7 @@ class TicketClassifier:
         }
 
         text_lower = combined_text.lower()
-        
+
         # 1. Domain Intent Classification
         c_id = None
         if any(w in text_lower for w in ["sync", "middleware", "integration", "handshake", "cdc", "outbound message"]):
@@ -389,7 +389,7 @@ class TicketClassifier:
         fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = fields.get("summary", "") or ticket.get("summary", "")
         description_raw = fields.get("description", "") or ticket.get("description", "")
-        
+
         # Determine project context
         issue_key = (ticket.get("key") or ticket.get("id") or "").upper()
         project_id = project_context_service.resolve_project_id(project_id_hint or issue_key)
@@ -405,7 +405,7 @@ class TicketClassifier:
             description = jira_service.parse_adf_text(description_raw)
         else:
             description = str(description_raw or "")
-        
+
         combined_text = f"{summary}\n{description}".strip()
         text_lower = combined_text.lower()
 
@@ -464,7 +464,7 @@ class TicketClassifier:
             is_priv_esc = True
             prohibited = detected_prohibited or ["Modify All Data"]
             warning_notes = f"Prohibited admin privilege request detected: {prohibited}. Escalating to Human Engineer."
-            
+
             return TicketClassificationResult(
                 tier="L3",
                 execution_mode="HUMAN_ESCALATE_L3",
@@ -576,7 +576,7 @@ class TicketClassifier:
             is_priv_esc = has_perm_set or has_clm_docusign
 
             target_obj = "Product2" if has_financial_product else ("ReferenceData" if has_iso_country else ("CustomField" if has_ddl else ("Cycle_Plan__c, Cycle_Plan_Target__c" if has_cycle_plan else ("PermissionSet" if has_perm_set else "Account"))))
-            
+
             warning_msg = (
                 f"[COMPLIANCE WARNING] Product/Country Reference Data modification on project '{project_id}'."
                 if (has_financial_product or has_iso_country)

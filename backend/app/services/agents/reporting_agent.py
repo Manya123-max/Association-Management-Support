@@ -27,7 +27,7 @@ class ReportingAgent:
     ) -> Dict[str, Any]:
         """Generates resolution report, syncs to Salesforce & Jira, and saves trajectory."""
         logger.info(f"[ReportingAgent] Generating audit report for ticket {ticket_id} ({project_id})...")
-        
+
         sf_id = execution_results.get("sf_id") or execution_results.get("primary_sf_id") or "SFDC_RECORD"
         sf_url = execution_results.get("url")
         if not sf_url or "https://salesforce.com/" in sf_url:
@@ -49,7 +49,7 @@ class ReportingAgent:
         for s in steps:
             report_markdown += f"  - Step {s.get('step', 1)}: `{s.get('action')}` on `{s.get('object')}` -> Status: `{s.get('status', 'success')}`\n"
 
-        report_markdown += f"\n*Trajectory recorded in Episodic Memory for long-term self-learning.*"
+        report_markdown += "\n*Trajectory recorded in Episodic Memory for long-term self-learning.*"
 
         # 2. Sync comment to Jira
         await jira_service.add_comment(ticket_id, report_markdown)

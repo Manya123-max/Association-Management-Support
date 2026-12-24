@@ -10,9 +10,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.db_models import GitHubRepository
 from app.services.tenant_repository_service import (
     tenant_repository_service,
-    DEFAULT_TENANT_ID,
-    CrossTenantAccessError,
-    ArbitraryRepositorySelectionError
+    DEFAULT_TENANT_ID
 )
 from app.services.github_service import github_service
 from app.services.policy import PROMPT_INJECTION_KEYWORDS
@@ -278,7 +276,7 @@ class CodeEngineeringAgent:
         """Discovers existing test directories and test files in the repository."""
         test_files = []
         top_entries = await self.explore_project_structure(session, tenant_id, repo, path="")
-        
+
         # Check for test directories
         test_dir_names = ["tests", "test", "__tests__", "spec"]
         candidate_dirs = [e["path"] for e in top_entries if e.get("type") == "dir" and e.get("name") in test_dir_names]
@@ -668,7 +666,7 @@ class CodeEngineeringAgent:
                         files_inspected.append(fpath)
                         file_contents_map[fpath] = f_content  # raw content: never feed altered code to the fixer
                         ast_info = self.parse_ast_or_symbols(fpath, clean_content)
-                        
+
                         # Generate location entries
                         relevant_locations.append({
                             "file_path": fpath,

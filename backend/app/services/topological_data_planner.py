@@ -145,7 +145,7 @@ class TopologicalDataPlanner:
             for sobj in current_batch:
                 processed.add(sobj)
                 info = sheet_obj_map[sobj]
-                
+
                 stages.append({
                     "stage_number": stage_num,
                     "sheet_name": info["sheet_name"],
@@ -156,7 +156,7 @@ class TopologicalDataPlanner:
                     "external_id_field": info["external_id_field"],
                     "parent_sobjects": list(info["parents"])
                 })
-                
+
                 for other_obj, other_info in sheet_obj_map.items():
                     if sobj in other_info["parents"] and other_obj in in_degree:
                         in_degree[other_obj] = max(0, in_degree[other_obj] - 1)

@@ -16,7 +16,7 @@ class SchemaAdminAgent:
 
     async def execute_schema_task(self, task_action: str, object_name: str, payload: Dict[str, Any], project_id: str) -> Dict[str, Any]:
         logger.info(f"[SchemaAdminAgent] Executing DDL action '{task_action}' on {object_name} for project '{project_id}'...")
-        
+
         project_config = project_context_service.get_project_config(project_id)
         instance_url = project_config.get("salesforce_org", {}).get("instance_url", salesforce_service.base_lightning_url)
 

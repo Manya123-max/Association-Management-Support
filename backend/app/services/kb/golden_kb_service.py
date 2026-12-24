@@ -279,25 +279,25 @@ class GoldenKBService:
         Caches results ephemerally in RAM for the lifetime of that ticket session.
         """
         from app.services.kb.federated_mcp_service import federated_mcp_registry
-        
+
         # 1. Search Confluence
         conf_res = await federated_mcp_registry.execute_tool(
             "confluence_search",
             {"cql": query_text, "limit": top_k, "session_id": session_id}
         )
-        
+
         # 2. Search SharePoint
         sp_res = await federated_mcp_registry.execute_tool(
             "sharepoint_search",
             {"query": query_text, "limit": top_k, "session_id": session_id}
         )
-        
+
         # 3. Search Code Repository & Metadata
         repo_res = await federated_mcp_registry.execute_tool(
             "repo_search_code",
             {"query": query_text, "session_id": session_id}
         )
-        
+
         return {
             "query": query_text,
             "project_id": project_id,

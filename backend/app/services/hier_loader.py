@@ -1,7 +1,7 @@
 """
 Hierarchical Loader (hier_loader) Package
 Universal Relational Multi-Object Data Ingestion Engine for Salesforce.
-Orchestrates topological dependency sorting, parent-before-child resolution, 
+Orchestrates topological dependency sorting, parent-before-child resolution,
 in-memory ID mapping, external ID lookups, and multi-layer readback verification.
 """
 
@@ -51,7 +51,7 @@ class HierarchicalLoader:
         elif isinstance(stages, dict):
             if not target_issue:
                 target_issue = stages.get("issue_key") or stages.get("payload", {}).get("issue_key")
-            
+
             if stages.get("stages") and isinstance(stages["stages"], list):
                 stage_list = stages["stages"]
             elif stages.get("payload", {}).get("stages") and isinstance(stages["payload"]["stages"], list):

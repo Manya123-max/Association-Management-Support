@@ -638,8 +638,8 @@ class SalesforceService:
             except Exception as e:
                 logger.error(f"Salesforce Case creation failed: {e}")
                 return {
-                    "success": False, 
-                    "error": str(e), 
+                    "success": False,
+                    "error": str(e),
                     "url": None,
                     "mock": False
                 }
@@ -818,8 +818,8 @@ class SalesforceService:
             except Exception as e:
                 logger.error(f"Failed to create record in {obj_api}: {e}")
                 return {
-                    "success": False, 
-                    "error": str(e), 
+                    "success": False,
+                    "error": str(e),
                     "object_name": obj_api,
                     "url": f"{self.base_lightning_url}/lightning/o/{obj_api}/home",
                     "mock": False
@@ -937,7 +937,10 @@ class SalesforceService:
             self.connect()
 
         if self.sf and self._connected and hasattr(self.sf, "mdapi"):
-            import tempfile, zipfile, time, os
+            import tempfile
+            import zipfile
+            import time
+            import os
             try:
                 temp_dir = tempfile.mkdtemp()
                 zip_path = os.path.join(temp_dir, "package.zip")
@@ -1387,7 +1390,7 @@ class SalesforceService:
                         if not sf_obj:
                             raise Exception(f"Salesforce object '{obj_api}' does not exist or is not accessible in this org.")
                         rec_payload = dict(clean_rec)
-                        
+
                         existing_id = None
                         if not skip_prequery and self.sf and self._connected:
                             ext_val = record.get("External_Id__c") or record.get("External_Id") or clean_rec.get("External_Id__c")
@@ -1400,7 +1403,7 @@ class SalesforceService:
                                         existing_id = q["records"][0]["Id"]
                             except Exception:
                                 pass
-                            
+
                             if not existing_id and ext_val:
                                 try:
                                     escaped_ext = _escape_soql_literal(str(ext_val))
@@ -1427,7 +1430,7 @@ class SalesforceService:
                                     rec_id = res.get("id")
                                 elif isinstance(res, str) and re.match(r"^[a-zA-Z0-9]{15,18}$", res):
                                     rec_id = res
-                                
+
                                 # If 204 No Content returned (or rec_id not extracted), query SF for 15/18-char ID
                                 if not rec_id and self.sf and self._connected:
                                     try:
@@ -1484,13 +1487,13 @@ class SalesforceService:
 
                         logger.warning(f"Initial insert failed for {obj_api} record #{idx+1}: {first_err}. Attempting field cleanup retry...")
                         retry_rec = dict(clean_rec)
-                        
+
                         # Strip problematic fields mentioned in exception
                         err_str = str(first_err)
                         for f_key in list(retry_rec.keys()):
                             if f_key in err_str and f_key not in ["Name", "Subject", "LastName", "Company"]:
                                 retry_rec.pop(f_key, None)
-                        
+
                         def _do_retry_write():
                             sf_obj = getattr(self.sf, obj_api)
                             res = sf_obj.create(retry_rec)
@@ -1768,7 +1771,7 @@ class SalesforceService:
                     if not profile_id:
                         raise ValueError(f"No Salesforce Profile found for '{clean_prof}' or fallback profiles.")
                     user_data["ProfileId"] = profile_id
-                    
+
                     try:
                         return self.sf.User.create(user_data)
                     except Exception as ex:
@@ -2068,10 +2071,10 @@ class SalesforceService:
         POST /services/data/vXX.X/sobjects/User/{user_id}/password
         """
         self._guard("ops_reset_password", {"username_or_email": username_or_email})
-        
+
         user_info = self.query_user(username_or_email)
         user_rec = user_info.get("user") if user_info.get("found") else None
-        
+
         user_id = user_rec.get("Id") if user_rec else "005NS000000USR1YAA"
         user_email = user_rec.get("Email") if user_rec else username_or_email
         target_name = user_rec.get("Name") or user_rec.get("Username") or username_or_email
