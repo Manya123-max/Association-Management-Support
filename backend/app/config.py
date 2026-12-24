@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     sf_client_id: str = Field(default="", env="SF_CLIENT_ID")
     sf_client_secret: str = Field(default="", env="SF_CLIENT_SECRET")
     sf_domain: str = Field(default="login", env="SF_DOMAIN")
+    sf_expected_org_id: str = Field(default="", env="SF_EXPECTED_ORG_ID")
 
     # Federated In-Situ Zero-Copy MCP Integration
     confluence_base_url: str = Field(default="", env="CONFLUENCE_BASE_URL")

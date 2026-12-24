@@ -24,6 +24,7 @@ from app.core.auth import get_current_user, get_current_tenant_id, require_role
 from app.core.crypto import encrypt_secret, decrypt_secret
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import PlatformConnection, GitHubInstallation, utc_now
+from app.services.approval_store import approval_store
 from app.services.github_auth_service import github_auth_service
 from app.services.jira_service import jira_service
 from app.services.job_queue_service import job_queue_service
@@ -113,14 +114,23 @@ async def restore_active_runtime_connectors(tenant_id: str = "tenant_default") -
                 if not token:
                     continue
                 if row.provider == "salesforce" and row.instance_url:
+                    expected_org = (getattr(settings, "sf_expected_org_id", "") or "").strip()
+                    if expected_org and row.external_org_id and row.external_org_id != expected_org:
+                        logger.warning(
+                            f"[Connectors] Refusing Salesforce restore for {tenant_id}: org {row.external_org_id} does not match pinned {expected_org}."
+                        )
+                        continue
                     try:
+                        sf_env = row.environment if row.environment in ("sandbox", "production") else None
                         salesforce_service.set_runtime_oauth(
                             row.instance_url,
                             token,
                             refresh_token=refresh_tok,
-                            env=row.environment or "sandbox",
+                            env=sf_env,
                             tenant_id=tenant_id,
                         )
+                        if row.external_org_id:
+                            salesforce_service.set_connected_org_metadata(org_id=row.external_org_id)
                         logger.info(f"[Connectors] Restored runtime Salesforce OAuth connection for {tenant_id}.")
                     except Exception as sf_err:
                         logger.warning(f"[Connectors] Could not restore Salesforce runtime session: {sf_err}")
@@ -143,6 +153,16 @@ class JiraTokenConnectRequest(BaseModel):
     site_url: str = Field(..., description="Jira Cloud site URL e.g. https://your-team.atlassian.net")
     email: str = Field(..., description="Atlassian account email")
     api_token: str = Field(..., min_length=4, description="Jira Cloud API token")
+
+
+class SalesforceOrgChangeRequest(BaseModel):
+    new_org_id: str = Field(..., min_length=15, max_length=32, description="Target Salesforce 15/18-char Organization ID")
+    reason: Optional[str] = Field(default=None, description="Justification for changing the pinned Salesforce org")
+
+
+class SalesforceOrgChangeApproveRequest(BaseModel):
+    new_org_id: str = Field(..., min_length=15, max_length=32)
+    plan_hash: str = Field(..., min_length=32)
 
 
 @router.get("", response_model=Dict[str, Any])
@@ -279,10 +299,10 @@ async def list_platform_connectors(
 @router.get("/salesforce/authorize", response_model=Dict[str, Any])
 async def get_salesforce_authorize_url(
     env: str = Query(default="sandbox", description="Target Salesforce org environment: sandbox or production"),
-    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"])),
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
-    """Generates a CSRF-protected Salesforce OAuth 2.0 Web Server authorization URL for browser redirection."""
+    """Generates a CSRF-protected Salesforce OAuth 2.0 Web Server authorization URL (admin only)."""
     client_id = (settings.sf_client_id or "").strip()
     client_secret = (settings.sf_client_secret or "").strip()
     if not client_id or not client_secret:
@@ -300,6 +320,7 @@ async def get_salesforce_authorize_url(
             "provider": "salesforce",
             "tenant_id": tenant_id,
             "user_id": current_user.get("id") or "usr_admin_01",
+            "user_role": current_user.get("role"),
             "env": clean_env,
         },
     )
@@ -321,6 +342,72 @@ async def get_salesforce_authorize_url(
     }
 
 
+@router.post("/salesforce/request-org-change", response_model=Dict[str, Any])
+async def request_salesforce_org_change(
+    payload: SalesforceOrgChangeRequest,
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    """Stages an approval request before replacing the tenant's pinned Salesforce Organization ID."""
+    new_org_id = payload.new_org_id.strip()
+    async with AsyncSessionLocal() as session:
+        stmt = select(PlatformConnection).where(
+            PlatformConnection.tenant_id == tenant_id,
+            PlatformConnection.provider == "salesforce",
+        )
+        conn = (await session.execute(stmt)).scalar_one_or_none()
+        old_org_id = (getattr(settings, "sf_expected_org_id", "") or "").strip() or (
+            conn.external_org_id if conn else None
+        )
+
+    org_change_key = f"SFDC-ORG-CHANGE-{tenant_id.upper()}"
+    plan_data = {
+        "family": "connector_org_pin",
+        "old_org_id": old_org_id,
+        "new_org_id": new_org_id,
+        "reason": payload.reason or "Change pinned Salesforce org",
+        "requester_id": current_user.get("id"),
+        "requester_email": current_user.get("email"),
+        "operations": [{"op": "change_salesforce_org", "old_org_id": old_org_id, "new_org_id": new_org_id}],
+    }
+    plan_hash = approval_store.stage_pending_plan(org_change_key, plan_data)
+    return {
+        "ticket_id": org_change_key,
+        "plan_hash": plan_hash,
+        "old_org_id": old_org_id,
+        "new_org_id": new_org_id,
+        "status": "PENDING_APPROVAL",
+    }
+
+
+@router.post("/salesforce/approve-org-change", response_model=Dict[str, Any])
+async def approve_salesforce_org_change(
+    payload: SalesforceOrgChangeApproveRequest,
+    current_user: Dict[str, Any] = Depends(require_role(["admin"])),
+    tenant_id: str = Depends(get_current_tenant_id),
+):
+    """Approves a pending Salesforce org change request (requires a different admin from the requester)."""
+    org_change_key = f"SFDC-ORG-CHANGE-{tenant_id.upper()}"
+    staged = approval_store.get_pending_plan(org_change_key)
+    if not staged or staged.get("new_org_id") != payload.new_org_id.strip():
+        raise HTTPException(status_code=404, detail="No matching pending Salesforce org-change request found.")
+
+    appr = approval_store.record_approval(
+        issue_key=org_change_key,
+        reviewer_id=current_user.get("id") or "",
+        reviewer_email=current_user.get("email") or "",
+        client_plan_hash=payload.plan_hash,
+        ttl_seconds=3600,
+    )
+    return {
+        "status": "APPROVED",
+        "ticket_id": org_change_key,
+        "new_org_id": payload.new_org_id.strip(),
+        "approval_id": appr.get("approval_id"),
+        "plan_hash": appr.get("plan_hash"),
+    }
+
+
 @router.get("/salesforce/callback")
 async def salesforce_oauth_callback(
     code: Optional[str] = Query(default=None),
@@ -328,13 +415,15 @@ async def salesforce_oauth_callback(
     error: Optional[str] = Query(default=None),
     error_description: Optional[str] = Query(default=None),
 ):
-    """Handles Salesforce OAuth 2.0 redirect callback, exchanges code for tokens, and stores encrypted connection."""
+    """Handles Salesforce OAuth 2.0 redirect callback, validates admin/org pin, and stores encrypted connection."""
     if error:
         return _profile_redirect("salesforce", "error", error_description or error)
 
     state_data = await _consume_oauth_state(state or "")
     if not state_data or state_data.get("provider") != "salesforce":
         return _profile_redirect("salesforce", "error", "Invalid or expired OAuth state token.")
+    if state_data.get("user_role") != "admin":
+        return _profile_redirect("salesforce", "error", "Only administrators may connect or replace Salesforce.")
     if not code:
         return _profile_redirect("salesforce", "error", "Missing Salesforce authorization code.")
 
@@ -379,8 +468,13 @@ async def salesforce_oauth_callback(
                     ext_email = id_json.get("email") or id_json.get("username")
                     org_name = id_json.get("display_name")
 
+        if not org_id:
+            return _profile_redirect("salesforce", "error", "Could not verify Salesforce Organization ID.")
+
         tenant_id = state_data["tenant_id"]
         user_id = state_data["user_id"]
+        org_change_key = f"SFDC-ORG-CHANGE-{tenant_id.upper()}"
+        consumed_org_change = False
 
         async with AsyncSessionLocal() as session:
             stmt = select(PlatformConnection).where(
@@ -389,6 +483,36 @@ async def salesforce_oauth_callback(
             )
             res = await session.execute(stmt)
             conn = res.scalar_one_or_none()
+
+            pinned_org_id = (getattr(settings, "sf_expected_org_id", "") or "").strip() or (
+                conn.external_org_id if conn else None
+            )
+            if pinned_org_id and org_id != pinned_org_id:
+                staged = approval_store.get_pending_plan(org_change_key)
+                appr = approval_store.get_approval(org_change_key, staged.get("plan_hash") if staged else None)
+                is_approved_swap = bool(
+                    staged
+                    and appr
+                    and appr.get("status") == "APPROVED"
+                    and not appr.get("used")
+                    and float(appr.get("expires_at") or 0) > time.time()
+                    and staged.get("plan_hash")
+                    and appr.get("plan_hash") == staged.get("plan_hash")
+                    and (org_change_key, staged.get("plan_hash")) not in approval_store._used_hashes
+                    and staged.get("new_org_id") == org_id
+                    and (not getattr(settings, "sf_expected_org_id", "").strip())
+                )
+                if not is_approved_swap:
+                    if conn:
+                        conn.last_error = f"Blocked unapproved org change from {pinned_org_id} to {org_id}."
+                        await session.commit()
+                    return _profile_redirect(
+                        "salesforce",
+                        "error",
+                        f"Salesforce org mismatch: pinned org is {pinned_org_id}, got {org_id}. Approval required to change.",
+                    )
+                consumed_org_change = True
+
             if not conn:
                 conn = PlatformConnection(
                     id=str(uuid.uuid4()),
@@ -415,6 +539,13 @@ async def salesforce_oauth_callback(
             conn.updated_at = utc_now()
             await session.commit()
 
+        if consumed_org_change:
+            approval_store.mark_execution_result(
+                org_change_key,
+                verified=True,
+                exec_result={"new_org_id": org_id},
+            )
+
         if instance_url and access_token:
             salesforce_service.set_runtime_oauth(
                 instance_url,
@@ -423,6 +554,7 @@ async def salesforce_oauth_callback(
                 env=env_name,
                 tenant_id=tenant_id,
             )
+            salesforce_service.set_connected_org_metadata(org_id=org_id)
 
         return _profile_redirect("salesforce", "success", "Salesforce connected successfully.")
     except Exception as e:
@@ -709,6 +841,8 @@ async def disconnect_platform_connector(
     prov = provider.lower().strip()
     if prov not in ("salesforce", "jira"):
         raise HTTPException(status_code=400, detail="Use /integrations to manage GitHub App installations.")
+    if prov == "salesforce" and current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only administrators may disconnect Salesforce.")
 
     async with AsyncSessionLocal() as session:
         stmt = select(PlatformConnection).where(
