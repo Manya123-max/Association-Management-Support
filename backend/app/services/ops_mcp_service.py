@@ -308,3 +308,6 @@ class OpsMCPToolRegistry:
 
 ops_mcp_registry = OpsMCPToolRegistry()
 ops_mcp_service = ops_mcp_registry
+
+# Imported after registry binding to avoid circular import chains while exposing module-level symbol
+from app.services.agents.data_loader_agent import data_loader_agent  # noqa: E402
