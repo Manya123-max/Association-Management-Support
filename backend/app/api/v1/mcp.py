@@ -1,6 +1,7 @@
 import logging
 from fastapi import APIRouter, HTTPException, Body, Depends, status
 from typing import Dict, Any, List, Optional
+from app.core.blocking import run_blocking
 from app.core.auth import get_current_user, require_role
 from app.config import settings
 from app.services.jira_mcp_service import jira_mcp_registry
@@ -208,7 +209,7 @@ async def list_runbook_manifests(current_user: Dict[str, Any] = Depends(get_curr
 async def verify_all_mcp_connections(current_user: Dict[str, Any] = Depends(get_current_user)):
     """Performs connection verification for both Jira Cloud REST API and Salesforce OAuth."""
     jira_health = await jira_service.test_connection()
-    sf_health = salesforce_service.test_connection()
+    sf_health = await run_blocking(salesforce_service.test_connection)
     
     return {
         "mcp_status": "operational",
@@ -220,4 +221,4 @@ async def verify_all_mcp_connections(current_user: Dict[str, Any] = Depends(get_
 @router.get("/schema/{object_name}", response_model=Dict[str, Any])
 async def get_sobject_mcp_schema(object_name: str, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Fetches SObject field schema metadata."""
-    return salesforce_service.get_object_schema(object_name)
+    return await run_blocking(salesforce_service.get_object_schema, object_name)

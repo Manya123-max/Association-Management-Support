@@ -172,7 +172,7 @@ class JiraSyncService:
                 synced_at=utc_now(),
                 raw_jira_fields=parsed["raw_jira_fields"]
             ).on_conflict_do_update(
-                index_elements=["id"],
+                index_elements=["id", "tenant_id"],
                 set_={
                     "summary": parsed["summary"],
                     "description": parsed["description"],
@@ -201,7 +201,7 @@ class JiraSyncService:
                         mime_type=att.get("mimeType"),
                         size_bytes=att.get("size", 0),
                         content_url=att.get("content")
-                    ).on_conflict_do_nothing(index_elements=["id"])
+                    ).on_conflict_do_nothing(index_elements=["id", "tenant_id"])
                     await session.execute(att_stmt)
 
             ingested_count += 1
@@ -288,7 +288,7 @@ class JiraSyncService:
                 synced_at=utc_now(),
                 raw_jira_fields=parsed["raw_jira_fields"]
             ).on_conflict_do_update(
-                index_elements=["id"],
+                index_elements=["id", "tenant_id"],
                 set_={
                     "summary": parsed["summary"],
                     "description": parsed["description"],

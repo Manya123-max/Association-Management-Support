@@ -91,6 +91,18 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
     }
 
 
+async def _act_for_tenant(user: Dict[str, Any]) -> Dict[str, Any]:
+    """From here on, this request reaches only the signed-in account's own Salesforce and Jira."""
+    tenant_id = user.get("tenant_id")
+    if tenant_id:
+        from app.services.tenant_connection_service import TenantConnectionUnavailable, tenant_connection_service
+        try:
+            await tenant_connection_service.act_for(tenant_id)
+        except TenantConnectionUnavailable as e:
+            raise HTTPException(status_code=503, detail=str(e))
+    return user
+
+
 async def get_current_user(
     request: Request,
     bearer: Optional[HTTPAuthorizationCredentials] = Depends(security_bearer),
@@ -101,21 +113,21 @@ async def get_current_user(
     """
     session_cookie = request.cookies.get(settings.auth_cookie_name) if request else None
     if session_cookie:
-        return await _user_from_session_token(session_cookie)
+        return await _act_for_tenant(await _user_from_session_token(session_cookie))
 
     if bearer and bearer.credentials:
-        return await _user_from_session_token(bearer.credentials)
+        return await _act_for_tenant(await _user_from_session_token(bearer.credentials))
 
     # The only way in without a session, and only in local development: config.validate_secrets
     # refuses to start outside development while this is on.
     if getattr(settings, "allow_dev_auth_fallback", False):
-        return {
+        return await _act_for_tenant({
             "id": "usr_admin_01",
             "username": "admin_user",
             "email": "admin@company.com",
             "role": "admin",
             "tenant_id": "tenant_default"
-        }
+        })
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

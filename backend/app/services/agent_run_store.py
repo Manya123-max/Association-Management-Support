@@ -1,28 +1,27 @@
 """
-Persistent & in-memory store for live agent run history.
-Records are appended on every agent execution, saved to disk,
-and retained across server reloads.
+Live agent run history, one current run per ticket.
+
+Stored in Postgres and limited to the current tenant. The plain functions block: from async code,
+use run_blocking.
 """
-import os
+import copy
 import json
+import logging
 import time
 import uuid
-import logging
-import threading
-import tempfile
-from typing import Dict, Any, List, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
+
+from sqlalchemy import delete, or_, select
+
+from app.core.blocking import run_blocking
+from app.db.session import SyncSessionLocal
+from app.models.db_models import AgentRunLog
 
 logger = logging.getLogger(__name__)
 
-DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-DATA_FILE = os.path.join(DATA_DIR, "agent_runs.json")
-OLD_DATA_FILE = os.path.join(os.path.dirname(__file__), "agent_runs.json")
-MAX_RUNS = 200
-
-# In-memory list — newest runs first
-_lock = threading.RLock()
-_runs: List[Dict[str, Any]] = []
-_pending_plans: Dict[str, Dict[str, Any]] = {}
+MAX_RUNS = 200  # per tenant
+AWAITING = ("awaiting_approval", "PENDING_APPROVAL")
 
 TEST_TICKET_PREFIXES = ("TEST-", "DEMO-", "MOCK-", "PARENT-")
 
@@ -35,97 +34,64 @@ def is_test_or_obsolete_ticket(ticket_id: Optional[str]) -> bool:
     return any(t.startswith(p) for p in TEST_TICKET_PREFIXES)
 
 
-def _load_from_disk():
-    global _runs, _pending_plans
-    with _lock:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        
-        # Auto-migrate old file if new location doesn't exist yet
-        if not os.path.exists(DATA_FILE) and os.path.exists(OLD_DATA_FILE):
-            try:
-                import shutil
-                shutil.copy2(OLD_DATA_FILE, DATA_FILE)
-                logger.info(f"Migrated legacy agent_runs.json to {DATA_FILE}")
-            except Exception as e:
-                logger.warning(f"Could not migrate legacy agent runs: {e}")
-
-        target_file = DATA_FILE if os.path.exists(DATA_FILE) else OLD_DATA_FILE
-        if os.path.exists(target_file):
-            try:
-                with open(target_file, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                    if isinstance(loaded, list):
-                        # Purge test artifacts and deduplicate runs by ticket_id (preserving newest)
-                        cleaned_runs = []
-                        seen_tickets = set()
-                        for r in loaded:
-                            if not isinstance(r, dict):
-                                continue
-                            tid = (r.get("ticket_id") or "").strip().upper()
-                            if is_test_or_obsolete_ticket(tid):
-                                continue
-                            if tid:
-                                if tid in seen_tickets:
-                                    continue
-                                seen_tickets.add(tid)
-                            cleaned_runs.append(r)
-
-                        _runs = cleaned_runs
-                        logger.info(f"Loaded {len(_runs)} authoritative agent runs from {target_file}")
-                        
-                        _pending_plans = {}
-                        # Reconstruct pending plans from persisted runs
-                        for r in _runs:
-                            if r.get("status") in ["awaiting_approval", "PENDING_APPROVAL"] and r.get("ticket_id"):
-                                _pending_plans[r["ticket_id"].upper()] = r.get("pending_plan") or {
-                                    "issue_key": r["ticket_id"].upper(),
-                                    "plan_id": r.get("plan_id") or r.get("run_id"),
-                                    "status": "PENDING_APPROVAL",
-                                    "proposed_plan": r.get("proposed_plan", []),
-                                    "classification": r.get("classification", {}),
-                                    "raw_ticket": r.get("raw_ticket") or {"key": r["ticket_id"].upper(), "summary": r.get("summary")}
-                                }
-            except Exception as e:
-                logger.warning(f"Could not load agent runs from disk ({e}). Starting with empty in-memory runs.")
-                _runs = []
+def _clean(ticket_id: Optional[str]) -> str:
+    return (ticket_id or "").strip().upper()
 
 
-def _save_to_disk():
-    with _lock:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        tmp_file = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=DATA_DIR,
-                prefix="agent_runs_",
-                suffix=".tmp",
-                delete=False
-            ) as f:
-                tmp_file = f.name
-                json.dump(_runs, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_file, DATA_FILE)
-        except Exception as e:
-            logger.warning(f"Could not persist agent runs to disk: {e}")
-            if tmp_file and os.path.exists(tmp_file):
-                try:
-                    os.remove(tmp_file)
-                except Exception:
-                    pass
+def _storable(run: Dict[str, Any]) -> Dict[str, Any]:
+    return json.loads(json.dumps(run, default=str))
 
 
-# Initialize from disk on import
-_load_from_disk()
+def _by_run(run_id: str):
+    return or_(AgentRunLog.run_id == run_id, AgentRunLog.plan_id == run_id)
+
+
+def _by_ticket(ticket_id: str):
+    return AgentRunLog.ticket_id == _clean(ticket_id)
+
+
+def _latest(session, where, lock: bool = False) -> Optional[AgentRunLog]:
+    stmt = select(AgentRunLog).where(where).order_by(AgentRunLog.created_at.desc()).limit(1)
+    return session.execute(stmt.with_for_update() if lock else stmt).scalar_one_or_none()
+
+
+def _read(where) -> Optional[Dict[str, Any]]:
+    with SyncSessionLocal() as session:
+        row = _latest(session, where)
+        return copy.deepcopy(row.run) if row else None
+
+
+@contextmanager
+def _edit(where) -> Iterator[Optional[Dict[str, Any]]]:
+    """Yields the latest matching run, or None, and saves whatever the block does to it."""
+    with SyncSessionLocal() as session:
+        row = _latest(session, where, lock=True)
+        run = copy.deepcopy(row.run) if row else None
+        yield run
+        if row:
+            row.run = _storable(run)
+            row.plan_id = run.get("plan_id")
+            session.commit()
+
+
+def _insert(session, run: Dict[str, Any]) -> None:
+    """Adds a run as the only one for its ticket, and forgets the tenant's oldest."""
+    ticket = _clean(run.get("ticket_id"))
+    if ticket:
+        session.execute(delete(AgentRunLog).where(AgentRunLog.ticket_id == ticket))
+    session.execute(delete(AgentRunLog).where(AgentRunLog.run_id == run["run_id"]))
+    session.add(AgentRunLog(run_id=run["run_id"], ticket_id=ticket, plan_id=run.get("plan_id"), run=_storable(run)))
+    session.flush()
+    old = session.execute(
+        select(AgentRunLog.run_id).order_by(AgentRunLog.created_at.desc()).offset(MAX_RUNS)
+    ).scalars().all()
+    if old:
+        session.execute(delete(AgentRunLog).where(AgentRunLog.run_id.in_(old)))
 
 
 def start_run(ticket_id: str, summary: str, priority: str) -> str:
     """Create a new run record and return its run_id, superseding older runs for this ticket."""
-    global _runs
     now = time.time()
-    clean_ticket = ticket_id.strip().upper() if ticket_id else ""
     run_id = str(uuid.uuid4())[:8].upper()
     new_run = {
         "run_id": run_id,
@@ -153,15 +119,9 @@ def start_run(ticket_id: str, summary: str, priority: str) -> str:
         "duration_ms": None,
     }
 
-    with _lock:
-        # Deduplicate: remove any previous run for this ticket so only one current authoritative run exists
-        if clean_ticket:
-            _runs = [r for r in _runs if (r.get("ticket_id") or "").strip().upper() != clean_ticket]
-
-        _runs.insert(0, new_run)
-        while len(_runs) > MAX_RUNS:
-            _runs.pop()
-        _save_to_disk()
+    with SyncSessionLocal() as session:
+        _insert(session, new_run)
+        session.commit()
     return run_id
 
 
@@ -175,8 +135,7 @@ def update_step(
     latency_ms: Optional[float] = None
 ):
     """Update a single step's status inside a run, marking previous steps completed with optional tracing."""
-    with _lock:
-        run = _find(run_id)
+    with _edit(_by_run(run_id)) as run:
         if run and step_index < len(run["steps"]):
             now = time.time()
             run["current_step"] = step_index
@@ -197,7 +156,6 @@ def update_step(
                 run["token_usage"] = tokens
             if latency_ms is not None:
                 run["steps"][step_index]["latency_ms"] = latency_ms
-            _save_to_disk()
 
 
 def complete_run(
@@ -209,8 +167,7 @@ def complete_run(
     tokens: Optional[Dict[str, int]] = None
 ):
     """Mark a run as completed successfully with optional tracing telemetry."""
-    with _lock:
-        run = _find(run_id)
+    with _edit(_by_run(run_id)) as run:
         if run:
             now = time.time()
             run["status"] = "completed"
@@ -228,13 +185,11 @@ def complete_run(
                     s["status"] = "completed"
                 if not s.get("timestamp"):
                     s["timestamp"] = now
-            _save_to_disk()
 
 
 def approval_run(run_id: str, effort: str, risk: str):
     """Mark a run as paused awaiting human approval."""
-    with _lock:
-        run = _find(run_id)
+    with _edit(_by_run(run_id)) as run:
         if run:
             now = time.time()
             run["status"] = "awaiting_approval"
@@ -249,24 +204,21 @@ def approval_run(run_id: str, effort: str, risk: str):
                     s["status"] = "blocked"
                 if not s.get("timestamp"):
                     s["timestamp"] = now
-            _save_to_disk()
 
 def update_run_for_approval(ticket_id: str, status: str = "running", detail: str = "Manager approval granted, executing Salesforce operation...") -> Optional[str]:
     """Find the awaiting_approval run for this ticket and update it to running."""
     now = time.time()
-    with _lock:
-        for r in _runs:
-            if r.get("ticket_id", "").upper() == ticket_id.upper():
-                r["status"] = status
-                if len(r.get("steps", [])) >= 3:
-                    r["steps"][1]["status"] = "completed"
-                    r["steps"][1]["detail"] = "Manager approval granted"
-                    r["steps"][1]["timestamp"] = now
-                    r["steps"][2]["status"] = "running"
-                    r["steps"][2]["detail"] = detail
-                    r["steps"][2]["timestamp"] = now
-                _save_to_disk()
-                return r.get("run_id")
+    with _edit(_by_ticket(ticket_id)) as r:
+        if r:
+            r["status"] = status
+            if len(r.get("steps", [])) >= 3:
+                r["steps"][1]["status"] = "completed"
+                r["steps"][1]["detail"] = "Manager approval granted"
+                r["steps"][1]["timestamp"] = now
+                r["steps"][2]["status"] = "running"
+                r["steps"][2]["detail"] = detail
+                r["steps"][2]["timestamp"] = now
+            return r.get("run_id")
     return None
 
 
@@ -278,36 +230,33 @@ def complete_approved_run(
 ) -> Optional[Dict[str, Any]]:
     """Mark the approved run for this ticket as completed with Salesforce details."""
     now = time.time()
-    with _lock:
-        for r in _runs:
-            if r.get("ticket_id", "").upper() == ticket_id.upper():
-                r["status"] = "completed"
-                r["tool_used"] = tool_used
-                r["salesforce_id"] = salesforce_id
-                r["salesforce_url"] = salesforce_url
-                r["finished_at"] = now
-                if r.get("started_at"):
-                    r["duration_ms"] = int((now - r["started_at"]) * 1000)
-                for s in r.get("steps", []):
-                    s["status"] = "completed"
-                    if not s.get("timestamp"):
-                        s["timestamp"] = now
-                if len(r.get("steps", [])) >= 4:
-                    r["steps"][1]["status"] = "completed"
-                    r["steps"][1]["detail"] = "Manager authorization granted"
-                    r["steps"][2]["status"] = "completed"
-                    r["steps"][2]["detail"] = f"Salesforce ID: {salesforce_id or 'Success'}"
-                    r["steps"][3]["status"] = "completed"
-                    r["steps"][3]["detail"] = "Jira comment posted & status resolved"
-                _save_to_disk()
-                return r
+    with _edit(_by_ticket(ticket_id)) as r:
+        if r:
+            r["status"] = "completed"
+            r["tool_used"] = tool_used
+            r["salesforce_id"] = salesforce_id
+            r["salesforce_url"] = salesforce_url
+            r["finished_at"] = now
+            if r.get("started_at"):
+                r["duration_ms"] = int((now - r["started_at"]) * 1000)
+            for s in r.get("steps", []):
+                s["status"] = "completed"
+                if not s.get("timestamp"):
+                    s["timestamp"] = now
+            if len(r.get("steps", [])) >= 4:
+                r["steps"][1]["status"] = "completed"
+                r["steps"][1]["detail"] = "Manager authorization granted"
+                r["steps"][2]["status"] = "completed"
+                r["steps"][2]["detail"] = f"Salesforce ID: {salesforce_id or 'Success'}"
+                r["steps"][3]["status"] = "completed"
+                r["steps"][3]["detail"] = "Jira comment posted & status resolved"
+            return r
     return None
 
 
 def fail_run(run_id: str, error: str):
     """Mark a run as failed."""
-    with _lock:
-        run = _find(run_id)
+    with _edit(_by_run(run_id)) as run:
         if run:
             now = time.time()
             run["status"] = "error"
@@ -320,57 +269,37 @@ def fail_run(run_id: str, error: str):
                     s["detail"] = error
                 if not s.get("timestamp"):
                     s["timestamp"] = now
-            _save_to_disk()
 
 
 def get_all_runs(deduplicate_by_ticket: bool = True) -> List[Dict[str, Any]]:
-    with _lock:
-        _load_from_disk()
-        if not deduplicate_by_ticket:
-            return [r for r in _runs if not is_test_or_obsolete_ticket(r.get("ticket_id"))]
-
-        seen_tickets = set()
-        deduped = []
-        for r in _runs:
-            tid = (r.get("ticket_id") or "").strip().upper()
-            if is_test_or_obsolete_ticket(tid):
-                continue
-            if tid:
-                if tid in seen_tickets:
-                    continue
-                seen_tickets.add(tid)
-            deduped.append(r)
-        return deduped
+    with SyncSessionLocal() as session:
+        runs = [copy.deepcopy(r) for r in session.execute(
+            select(AgentRunLog.run).order_by(AgentRunLog.created_at.desc())
+        ).scalars()]
+    kept, seen = [], set()
+    for r in runs:
+        ticket = _clean(r.get("ticket_id"))
+        if is_test_or_obsolete_ticket(ticket) or (deduplicate_by_ticket and ticket and ticket in seen):
+            continue
+        seen.add(ticket)
+        kept.append(r)
+    return kept
 
 
 def get_run(run_id: str) -> Optional[Dict[str, Any]]:
-    with _lock:
-        run = _find(run_id)
-        if not run:
-            _load_from_disk()
-            run = _find(run_id)
-        return run
+    return _read(_by_run(run_id))
 
 
 def get_run_by_ticket(ticket_id: str) -> Optional[Dict[str, Any]]:
-    clean_ticket = (ticket_id or "").upper().strip()
-    with _lock:
-        _load_from_disk()
-        for r in _runs:
-            if (r.get("ticket_id") or "").upper().strip() == clean_ticket:
-                return r
-        return None
+    return _read(_by_ticket(ticket_id))
 
 
 def register_reconstructed_run(run_data: Dict[str, Any]):
-    """Insert a reconstructed run into the store and save."""
-    with _lock:
-        # Check if already present
-        for r in _runs:
-            if r.get("ticket_id", "").upper() == run_data.get("ticket_id", "").upper():
-                return
-        _runs.insert(0, run_data)
-        _save_to_disk()
+    """Insert a reconstructed run, unless the ticket already has one."""
+    with SyncSessionLocal() as session:
+        if not _latest(session, _by_ticket(run_data.get("ticket_id"))):
+            _insert(session, run_data)
+            session.commit()
 
 
 def fallback_run(
@@ -381,8 +310,7 @@ def fallback_run(
     direct_url: Optional[str] = None
 ):
     """Mark a run as fallback to human intervention with diagnostic guidance."""
-    with _lock:
-        run = _find(run_id)
+    with _edit(_by_run(run_id)) as run:
         if run:
             now = time.time()
             run["status"] = "fallback_to_human"
@@ -402,35 +330,29 @@ def fallback_run(
                     s["detail"] = f"Fallback to Human: {error_category}"
                 if not s.get("timestamp"):
                     s["timestamp"] = now
-            _save_to_disk()
 
 
 def clear_run_for_ticket(ticket_id: str):
     """Resets historical run data and pending plans for a reset Jira ticket."""
-    global _runs, _pending_plans
-    clean_ticket = (ticket_id or "").strip().upper()
+    clean_ticket = _clean(ticket_id)
     if not clean_ticket:
         return
-    with _lock:
-        _load_from_disk()
-        _pending_plans.pop(clean_ticket, None)
-        _pending_plans.pop(f"plan_{clean_ticket}", None)
-        _runs = [r for r in _runs if (r.get("ticket_id") or "").strip().upper() != clean_ticket]
-        _save_to_disk()
+    with SyncSessionLocal() as session:
+        session.execute(delete(AgentRunLog).where(AgentRunLog.ticket_id == clean_ticket))
+        session.commit()
     logger.info(f"[AgentRunStore] Completely cleared runs and plans for ticket {clean_ticket}")
 
+
 def clear_all_runs():
-    """Resets all agent run history from memory and disk."""
-    global _runs, _pending_plans
-    with _lock:
-        _runs = []
-        _pending_plans = {}
-        _save_to_disk()
+    """Forgets the current tenant's run history."""
+    with SyncSessionLocal() as session:
+        session.execute(delete(AgentRunLog))
+        session.commit()
+
 
 def get_performance_statistics() -> Dict[str, Any]:
     """Calculate live AI Autonomous Performance metrics including success, fallbacks, and root-causes."""
-    with _lock:
-        runs_snapshot = list(_runs)
+    runs_snapshot = get_all_runs()
     total = len(runs_snapshot)
     if total == 0:
         return {
@@ -490,58 +412,39 @@ def get_performance_statistics() -> Dict[str, Any]:
     }
 
 
-def _find(run_id: str) -> Optional[Dict[str, Any]]:
-    for r in _runs:
-        if r.get("run_id") == run_id or r.get("plan_id") == run_id:
-            return r
-    return None
-
-
-async def save_pending_plan(plan_id: str, plan_data: Optional[Dict[str, Any]]) -> str:
+def _save_pending_plan(plan_id: str, plan_data: Optional[Dict[str, Any]]) -> str:
     """Saves a complex ticket resolution plan awaiting human approval."""
-    global _runs, _pending_plans
-    with _lock:
-        if not plan_data:
-            clean_key = plan_id.replace("plan_", "").upper().strip()
-            _pending_plans.pop(clean_key, None)
-            _pending_plans.pop(plan_id, None)
-            for r in _runs:
-                if (r.get("ticket_id") or "").strip().upper() == clean_key:
-                    r["pending_plan"] = None
-            _save_to_disk()
-            return ""
+    if not plan_data:
+        with _edit(_by_ticket(plan_id.replace("plan_", ""))) as run:
+            if run:
+                run["pending_plan"] = None
+                if run.get("status") in AWAITING:
+                    # The plan is gone, so stop offering it for approval.
+                    run["proposed_plan"] = []
+        return ""
 
-        issue_key = plan_data.get("issue_key", "").upper()
-        now = time.time()
+    issue_key = plan_data.get("issue_key", "").upper()
+    now = time.time()
 
-        # Cache in pending plans lookup
-        _pending_plans[issue_key] = plan_data
+    raw_ticket = plan_data.get("raw_ticket", {})
+    summary = (
+        raw_ticket.get("fields", {}).get("summary")
+        if "fields" in raw_ticket
+        else raw_ticket.get("summary")
+    ) or f"Jira Issue {issue_key}"
 
-        # Check if a run already exists for this ticket
-        existing = None
-        for r in _runs:
-            if r.get("ticket_id", "").upper() == issue_key:
-                existing = r
-                break
+    classification = plan_data.get("classification", {})
+    complexity_reason = classification.get("complexity_reason", "High-risk operation requiring approval")
 
-        raw_ticket = plan_data.get("raw_ticket", {})
-        summary = (
-            raw_ticket.get("fields", {}).get("summary")
-            if "fields" in raw_ticket
-            else raw_ticket.get("summary")
-        ) or f"Jira Issue {issue_key}"
+    clean_run_id = plan_id.replace("plan_", "")[:8].upper()
+    steps_definition = [
+        {"step": "Ticket Ingestion Agent", "status": "completed", "detail": f"Ingested {issue_key}", "timestamp": now - 5},
+        {"step": "Two-Tier Classifier", "status": "completed", "detail": f"Classified as COMPLEX: {complexity_reason}", "timestamp": now - 2},
+        {"step": "Human Gatekeeper", "status": "paused", "detail": "Execution paused awaiting L1/L2 approval", "timestamp": now},
+        {"step": "Salesforce Execution", "status": "blocked", "detail": "Waiting for authorization", "timestamp": None}
+    ]
 
-        classification = plan_data.get("classification", {})
-        complexity_reason = classification.get("complexity_reason", "High-risk operation requiring approval")
-
-        clean_run_id = plan_id.replace("plan_", "")[:8].upper()
-        steps_definition = [
-            {"step": "Ticket Ingestion Agent", "status": "completed", "detail": f"Ingested {issue_key}", "timestamp": now - 5},
-            {"step": "Two-Tier Classifier", "status": "completed", "detail": f"Classified as COMPLEX: {complexity_reason}", "timestamp": now - 2},
-            {"step": "Human Gatekeeper", "status": "paused", "detail": "Execution paused awaiting L1/L2 approval", "timestamp": now},
-            {"step": "Salesforce Execution", "status": "blocked", "detail": "Waiting for authorization", "timestamp": None}
-        ]
-
+    with _edit(_by_ticket(issue_key)) as existing:
         if existing:
             existing["status"] = "awaiting_approval"
             existing["plan_id"] = plan_id
@@ -551,108 +454,97 @@ async def save_pending_plan(plan_id: str, plan_data: Optional[Dict[str, Any]]) -
             existing["tool_used"] = f"PAUSED — {complexity_reason}"
             existing["error"] = None
             existing["steps"] = steps_definition
-            # Remove any other duplicate runs for this issue_key
-            _runs = [r for r in _runs if r is existing or (r.get("ticket_id") or "").strip().upper() != issue_key]
-        else:
-            new_run = {
-                "run_id": clean_run_id,
-                "plan_id": plan_id,
-                "ticket_id": issue_key,
-                "summary": summary,
-                "priority": plan_data.get("raw_ticket", {}).get("fields", {}).get("priority", {}).get("name", "High") if isinstance(plan_data.get("raw_ticket", {}).get("fields", {}).get("priority"), dict) else "High",
-                "status": "awaiting_approval",
-                "proposed_plan": plan_data.get("proposed_plan", []),
-                "classification": classification,
-                "pending_plan": plan_data,
-                "tool_used": f"PAUSED — {complexity_reason}",
-                "steps": steps_definition,
-                "salesforce_id": None,
-                "salesforce_url": None,
-                "error": None,
-                "started_at": now - 5,
-                "finished_at": None,
-                "duration_ms": None,
-            }
-            # Remove any prior duplicate runs for this issue_key
-            _runs = [r for r in _runs if (r.get("ticket_id") or "").strip().upper() != issue_key]
-            _runs.insert(0, new_run)
-            while len(_runs) > MAX_RUNS:
-                _runs.pop()
-
-        _save_to_disk()
-    logger.info(f"Saved pending plan {plan_id} for ticket {issue_key} with status awaiting_approval in _runs")
+        found = existing is not None
+    if not found:
+        new_run = {
+            "run_id": clean_run_id,
+            "plan_id": plan_id,
+            "ticket_id": issue_key,
+            "summary": summary,
+            "priority": plan_data.get("raw_ticket", {}).get("fields", {}).get("priority", {}).get("name", "High") if isinstance(plan_data.get("raw_ticket", {}).get("fields", {}).get("priority"), dict) else "High",
+            "status": "awaiting_approval",
+            "proposed_plan": plan_data.get("proposed_plan", []),
+            "classification": classification,
+            "pending_plan": plan_data,
+            "tool_used": f"PAUSED — {complexity_reason}",
+            "steps": steps_definition,
+            "salesforce_id": None,
+            "salesforce_url": None,
+            "error": None,
+            "started_at": now - 5,
+            "finished_at": None,
+            "duration_ms": None,
+        }
+        with SyncSessionLocal() as session:
+            _insert(session, new_run)
+            session.commit()
+    logger.info(f"Saved pending plan {plan_id} for ticket {issue_key} with status awaiting_approval")
     return plan_id
+
+
+async def save_pending_plan(plan_id: str, plan_data: Optional[Dict[str, Any]]) -> str:
+    return await run_blocking(_save_pending_plan, plan_id, plan_data)
 
 
 async def set_plan_approved(issue_key: str, approver: str = "", plan_hash: str = ""):
     """Marks a pending plan as APPROVED in agent run store."""
-    set_plan_approved_sync(issue_key, approver, plan_hash)
+    await run_blocking(set_plan_approved_sync, issue_key, approver, plan_hash)
 
 
 def set_plan_approved_sync(issue_key: str, approver: str = "", plan_hash: str = ""):
     """Synchronously marks a pending plan as APPROVED in agent run store."""
-    global _runs, _pending_plans
-    clean_key = issue_key.upper().strip()
-    with _lock:
-        if clean_key in _pending_plans:
-            _pending_plans[clean_key]["status"] = "APPROVED"
-            if approver:
-                _pending_plans[clean_key]["approver_email"] = approver
-            if plan_hash:
-                _pending_plans[clean_key]["plan_hash"] = plan_hash
-
-        for r in _runs:
-            if (r.get("ticket_id") or "").strip().upper() == clean_key:
-                r["status"] = "APPROVED"
-                r["tool_used"] = f"Approved by {approver or 'Manager'}"
-                if "pending_plan" in r and isinstance(r["pending_plan"], dict):
-                    r["pending_plan"]["status"] = "APPROVED"
-                    if approver:
-                        r["pending_plan"]["approver_email"] = approver
-                    if plan_hash:
-                        r["pending_plan"]["plan_hash"] = plan_hash
-        _save_to_disk()
+    clean_key = _clean(issue_key)
+    with _edit(_by_ticket(clean_key)) as r:
+        if r:
+            r["status"] = "APPROVED"
+            r["tool_used"] = f"Approved by {approver or 'Manager'}"
+            if isinstance(r.get("pending_plan"), dict):
+                r["pending_plan"]["status"] = "APPROVED"
+                if approver:
+                    r["pending_plan"]["approver_email"] = approver
+                if plan_hash:
+                    r["pending_plan"]["plan_hash"] = plan_hash
     logger.info(f"[AgentRunStore] Marked plan for {clean_key} as APPROVED by {approver}")
 
 
+def _plan_of(run: Dict[str, Any]) -> Dict[str, Any]:
+    """The run's plan, or the outline of one if only its steps were kept."""
+    ticket = _clean(run.get("ticket_id"))
+    return run.get("pending_plan") or {
+        "issue_key": ticket,
+        "plan_id": run.get("plan_id") or run.get("run_id"),
+        "status": run.get("status", "PENDING_APPROVAL"),
+        "proposed_plan": run.get("proposed_plan", []),
+        "classification": run.get("classification", {}),
+        "raw_ticket": run.get("raw_ticket") or {"key": ticket, "summary": run.get("summary")},
+    }
+
+
+def _pending_plan(issue_key: str) -> Optional[Dict[str, Any]]:
+    run = get_run_by_ticket(issue_key)
+    if not run:
+        return None
+    has_plan = run.get("pending_plan") or "proposed_plan" in run
+    return _plan_of(run) if has_plan or run.get("status") in (*AWAITING, "APPROVED", "APPROVED_EXECUTING") else None
+
+
 async def get_pending_plan(issue_key: str) -> Optional[Dict[str, Any]]:
-    """Retrieves the pending resolution plan for a given issue key."""
-    clean_key = issue_key.upper().strip()
-    with _lock:
-        _load_from_disk()
-        if clean_key in _pending_plans:
-            return _pending_plans[clean_key]
-
-        # Look up in persisted runs
-        for r in _runs:
-            if r.get("ticket_id", "").upper() == clean_key:
-                if r.get("pending_plan"):
-                    return r["pending_plan"]
-                if r.get("status") in ["PENDING_APPROVAL", "awaiting_approval", "APPROVED", "APPROVED_EXECUTING"] or "proposed_plan" in r:
-                    return {
-                        "issue_key": clean_key,
-                        "plan_id": r.get("plan_id") or r.get("run_id"),
-                        "status": r.get("status", "PENDING_APPROVAL"),
-                        "proposed_plan": r.get("proposed_plan", []),
-                        "classification": r.get("classification", {}),
-                        "raw_ticket": {"key": clean_key, "summary": r.get("summary")}
-                    }
-    return None
+    """Retrieves the resolution plan recorded for a ticket, whatever has happened to it since."""
+    return await run_blocking(_pending_plan, issue_key)
 
 
+def get_pending_plan_sync(issue_key: str) -> Optional[Dict[str, Any]]:
+    """The plan for a ticket, only while it is still awaiting approval."""
+    run = get_run_by_ticket(issue_key)
+    return _plan_of(run) if run and run.get("status") in AWAITING else None
 
-async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
+
+def _mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
     """Marks the plan as executed and updates run store with live Salesforce results."""
-    global _runs, _pending_plans
-    clean_key = issue_key.upper()
+    clean_key = _clean(issue_key)
     now = time.time()
 
-    with _lock:
-        if clean_key in _pending_plans:
-            _pending_plans[clean_key]["status"] = "RESOLVED"
-            _pending_plans[clean_key]["requires_approval"] = False
-            _pending_plans[clean_key]["execution_results"] = execution_results
-
+    with _edit(_by_ticket(clean_key)) as r:
         sf_id = (
             execution_results.get("sf_id") or
             execution_results.get("salesforce_id") or
@@ -660,65 +552,61 @@ async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
         )
         sf_url = execution_results.get("url") or execution_results.get("salesforce_url")
 
-        for r in _runs:
-            if r.get("ticket_id", "").upper() == clean_key:
-                r["status"] = "completed"
-                r["tool_used"] = f"Approved & Executed: {execution_results.get('action', 'Plan Execution')}"
-                r["salesforce_id"] = sf_id
-                if "pending_plan" in r and isinstance(r["pending_plan"], dict):
-                    r["pending_plan"]["status"] = "RESOLVED"
-                    r["pending_plan"]["requires_approval"] = False
-                    r["pending_plan"]["execution_results"] = execution_results
-                from app.services.salesforce_service import salesforce_service
-                base_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
-                r["salesforce_url"] = sf_url or (f"{base_url}/lightning/r/Case/{sf_id}/view" if sf_id else None)
-                r["finished_at"] = now
-                if r.get("started_at"):
-                    r["duration_ms"] = int((now - r["started_at"]) * 1000)
-                for s in r.get("steps", []):
-                    s["status"] = "completed"
-                    if not s.get("timestamp"):
-                        s["timestamp"] = now
-                if len(r.get("steps", [])) >= 4:
-                    r["steps"][2]["status"] = "completed"
-                    r["steps"][2]["detail"] = "L1/L2 Approval Confirmed"
-                    r["steps"][3]["status"] = "completed"
-                    r["steps"][3]["detail"] = f"Salesforce Mutated ({sf_id or 'Success'}) & Jira Resolved"
-                _save_to_disk()
-                break
+        if r:
+            r["status"] = "completed"
+            r["tool_used"] = f"Approved & Executed: {execution_results.get('action', 'Plan Execution')}"
+            r["salesforce_id"] = sf_id
+            if "pending_plan" in r and isinstance(r["pending_plan"], dict):
+                r["pending_plan"]["status"] = "RESOLVED"
+                r["pending_plan"]["requires_approval"] = False
+                r["pending_plan"]["execution_results"] = execution_results
+            from app.services.salesforce_service import salesforce_service
+            base_url = salesforce_service.base_lightning_url or salesforce_service.base_url or "https://login.salesforce.com"
+            r["salesforce_url"] = sf_url or (f"{base_url}/lightning/r/Case/{sf_id}/view" if sf_id else None)
+            r["finished_at"] = now
+            if r.get("started_at"):
+                r["duration_ms"] = int((now - r["started_at"]) * 1000)
+            for s in r.get("steps", []):
+                s["status"] = "completed"
+                if not s.get("timestamp"):
+                    s["timestamp"] = now
+            if len(r.get("steps", [])) >= 4:
+                r["steps"][2]["status"] = "completed"
+                r["steps"][2]["detail"] = "L1/L2 Approval Confirmed"
+                r["steps"][3]["status"] = "completed"
+                r["steps"][3]["detail"] = f"Salesforce Mutated ({sf_id or 'Success'}) & Jira Resolved"
+
+
+async def mark_plan_executed(issue_key: str, execution_results: Dict[str, Any]):
+    await run_blocking(_mark_plan_executed, issue_key, execution_results)
+
+
+def _mark_plan_rejected(issue_key: str, reason: str):
+    """Marks the plan as rejected by a human engineer."""
+    clean_key = _clean(issue_key)
+    now = time.time()
+
+    with _edit(_by_ticket(clean_key)) as r:
+        if r:
+            r["status"] = "rejected"
+            r["error"] = f"Plan Rejected: {reason}"
+            r["finished_at"] = now
+            if "pending_plan" in r and isinstance(r["pending_plan"], dict):
+                r["pending_plan"]["status"] = "REJECTED"
+                r["pending_plan"]["requires_approval"] = False
+                r["pending_plan"]["rejection_reason"] = reason
+            if r.get("started_at"):
+                r["duration_ms"] = int((now - r["started_at"]) * 1000)
+            for s in r.get("steps", []):
+                if s.get("status") in ["running", "pending"]:
+                    s["status"] = "rejected"
+                    s["detail"] = f"Rejected: {reason}"
+                if not s.get("timestamp"):
+                    s["timestamp"] = now
 
 
 async def mark_plan_rejected(issue_key: str, reason: str):
-    """Marks the plan as rejected by a human engineer."""
-    global _runs, _pending_plans
-    clean_key = issue_key.upper()
-    now = time.time()
-
-    with _lock:
-        if clean_key in _pending_plans:
-            _pending_plans[clean_key]["status"] = "REJECTED"
-            _pending_plans[clean_key]["requires_approval"] = False
-            _pending_plans[clean_key]["rejection_reason"] = reason
-
-        for r in _runs:
-            if r.get("ticket_id", "").upper() == clean_key:
-                r["status"] = "rejected"
-                r["error"] = f"Plan Rejected: {reason}"
-                r["finished_at"] = now
-                if "pending_plan" in r and isinstance(r["pending_plan"], dict):
-                    r["pending_plan"]["status"] = "REJECTED"
-                    r["pending_plan"]["requires_approval"] = False
-                    r["pending_plan"]["rejection_reason"] = reason
-                if r.get("started_at"):
-                    r["duration_ms"] = int((now - r["started_at"]) * 1000)
-                for s in r.get("steps", []):
-                    if s.get("status") in ["running", "pending"]:
-                        s["status"] = "rejected"
-                        s["detail"] = f"Rejected: {reason}"
-                    if not s.get("timestamp"):
-                        s["timestamp"] = now
-                _save_to_disk()
-                break
+    await run_blocking(_mark_plan_rejected, issue_key, reason)
 
 
 class AgentRunStoreFacade:
@@ -754,11 +642,4 @@ class AgentRunStoreFacade:
         return set_plan_approved_sync(issue_key, approver, plan_hash)
 
 
-def get_pending_plan_sync(issue_key: str) -> Optional[Dict[str, Any]]:
-    clean_key = issue_key.upper().strip()
-    with _lock:
-        _load_from_disk()
-        return _pending_plans.get(clean_key)
-
 agent_run_store = AgentRunStoreFacade()
-

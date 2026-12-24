@@ -1,8 +1,11 @@
 import os
+import copy
 import json
 import logging
 from typing import Dict, Any, Optional, List
 from pathlib import Path
+
+from app.core.tenant_context import DEFAULT_TENANT_ID, current_tenant_id
 
 logger = logging.getLogger("project_context_service")
 logger.setLevel(logging.INFO)
@@ -53,6 +56,10 @@ class ProjectContextService:
                     except Exception as e:
                         logger.error(f"Failed to load project config from {config_file}: {e}")
 
+    def _folder_configs(self) -> Dict[str, Dict[str, Any]]:
+        """Configs shipped in the projects folder. They describe the default tenant's own projects."""
+        return self._projects_cache if current_tenant_id() == DEFAULT_TENANT_ID else {}
+
     def resolve_project_id(self, key_or_id: str) -> str:
         """
         Resolves a Jira issue key (e.g. 'KAN-104' -> 'KAN') 
@@ -65,10 +72,7 @@ class ProjectContextService:
         if "-" in clean_str:
             clean_str = clean_str.split("-")[0]
 
-        if clean_str in self._jira_key_mapping:
-            return self._jira_key_mapping[clean_str]
-
-        for pid, cfg in self._projects_cache.items():
+        for pid, cfg in self._folder_configs().items():
             if pid.upper() == clean_str or cfg.get("jira_project_key", "").upper() == clean_str:
                 return pid
 
@@ -94,7 +98,7 @@ class ProjectContextService:
                 )
                 db_cfg = session.execute(stmt).scalar_one_or_none()
                 if db_cfg:
-                    folder_cfg = self._projects_cache.get(project_id, {})
+                    folder_cfg = self._folder_configs().get(project_id, {})
                     merged_sec = dict(folder_cfg.get("security_policies", {}))
                     merged_sec.update(db_cfg.security_policies or {})
 
@@ -138,7 +142,7 @@ class ProjectContextService:
         except Exception:
             pass
 
-        config = dict(self._projects_cache.get(project_id, {}))
+        config = copy.deepcopy(self._folder_configs().get(project_id, {}))
         if not config:
             config = {
                 "project_id": project_id,
@@ -164,6 +168,8 @@ class ProjectContextService:
     def get_project_sops(self, project_id_or_key: str) -> List[Dict[str, Any]]:
         """Loads project-specific Standard Operating Procedures (SOPs)."""
         project_id = self.resolve_project_id(project_id_or_key)
+        if project_id not in self._folder_configs():
+            return []
         sops_file = self.projects_dir / project_id / "sops" / "default_sops.json"
         if sops_file.exists():
             try:
@@ -187,7 +193,7 @@ class ProjectContextService:
                 "jira_project_key": cfg.get("jira_project_key", ""),
                 "project_name": cfg.get("project_name", pid)
             }
-            for pid, cfg in self._projects_cache.items()
+            for pid, cfg in self._folder_configs().items()
         ]
 
 # Global Singleton Instance

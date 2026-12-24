@@ -11,7 +11,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 
 from app.config import settings
+from app.core.tenant_context import tenant_session
 from app.services.approver_directory_service import approver_directory_service
+from app.services.tenant_connection_service import TenantConnectionUnavailable
 
 logger = logging.getLogger("identity.role_sync")
 
@@ -89,7 +91,13 @@ class RoleSyncService:
             user.role_synced_at = datetime.now(timezone.utc)
             return user.role
 
-        role, sources = await self.derive_role(user.email, user.tenant_id)
+        # Sign-in runs before any tenant is set, and an admin may be syncing someone else.
+        try:
+            async with tenant_session(user.tenant_id):
+                role, sources = await self.derive_role(user.email, user.tenant_id)
+        except TenantConnectionUnavailable as e:
+            logger.warning(f"[RoleSync] Kept the current role for {user.email}: {e}")
+            return user.role
         user.derived_role = role
         user.role_sources = sources
         user.role_synced_at = datetime.now(timezone.utc)

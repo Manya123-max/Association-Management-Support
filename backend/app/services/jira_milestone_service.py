@@ -23,6 +23,7 @@ from enum import Enum
 from typing import Dict, Any, Optional, Set, Tuple, Union
 from datetime import datetime, timezone
 
+from app.core.tenant_context import current_tenant_id
 from app.services.jira_service import jira_service
 from app.services.policy import set_execution_context
 
@@ -44,22 +45,22 @@ class JiraMilestone(str, Enum):
 
 class JiraMilestoneService:
     def __init__(self):
-        # In-memory deduplication cache: (issue_key, milestone_name)
-        self._posted_milestones: Set[Tuple[str, str]] = set()
+        # In-memory deduplication cache: (tenant, issue_key, milestone_name)
+        self._posted_milestones: Set[Tuple[str, str, str]] = set()
 
     def _has_milestone_been_posted(self, issue_key: str, milestone: str) -> bool:
         clean_key = issue_key.upper().strip()
-        return (clean_key, milestone) in self._posted_milestones
+        return (current_tenant_id(), clean_key, milestone) in self._posted_milestones
 
     def _mark_milestone_posted(self, issue_key: str, milestone: str):
         clean_key = issue_key.upper().strip()
-        self._posted_milestones.add((clean_key, milestone))
+        self._posted_milestones.add((current_tenant_id(), clean_key, milestone))
 
     def reset_cache_for_ticket(self, issue_key: str):
         """Clears cached milestones for a ticket (useful for fresh execution cycles)."""
         clean_key = issue_key.upper().strip()
         self._posted_milestones = {
-            pair for pair in self._posted_milestones if pair[0] != clean_key
+            pair for pair in self._posted_milestones if pair[:2] != (current_tenant_id(), clean_key)
         }
 
     def clear_cache(self, issue_key: Optional[str] = None):

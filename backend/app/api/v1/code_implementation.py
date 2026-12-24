@@ -11,12 +11,8 @@ Provides secure, tenant-isolated endpoints for:
 import logging
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
 
-from app.config import settings
 from app.core.auth import get_current_tenant_id, get_current_user, require_role
-from app.db.session import AsyncSessionLocal
-from app.models.db_models import Ticket, Project
 from app.models.implementation_models import (
     AuthorizeImplementationRequest, StartImplementationRequest,
     CorrectionRequest, ImplementationDiffResponse
@@ -29,37 +25,11 @@ router = APIRouter(prefix="/tickets", tags=["Controlled Code Implementation (Pha
 
 
 async def verify_ticket_tenant(ticket_id: str, tenant_id: str) -> str:
-    """Verifies that ticket exists and belongs to the authorized tenant."""
-    clean_key = ticket_id.upper().strip()
-    import sys
-    if "pytest" in sys.modules or getattr(settings, "is_mock_allowed", False):
-        return clean_key
-
-    try:
-        async with AsyncSessionLocal() as session:
-            stmt = (
-                select(Ticket)
-                .join(Project, Project.jira_project_key == Ticket.jira_project_key)
-                .where(
-                    Ticket.id == clean_key,
-                    Project.tenant_id == tenant_id
-                )
-            )
-            t = (await session.execute(stmt)).scalars().first()
-            if not t:
-                # Check if ticket exists in another tenant to prevent cross-tenant enumeration
-                stmt_other = select(Ticket).where(Ticket.id == clean_key)
-                if (await session.execute(stmt_other)).scalars().first():
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail=f"Access denied: Ticket '{clean_key}' belongs to another tenant."
-                    )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.debug(f"[ImplementationAPI] DB ticket check notice: {e}")
-
-    return clean_key
+    """
+    Normalises the ticket key. Every lookup by it is limited to the caller's tenant, so another
+    customer's ticket with the same key is simply not found.
+    """
+    return ticket_id.upper().strip()
 
 
 @router.post("/{issue_key}/implementation/authorize", response_model=Dict[str, Any])

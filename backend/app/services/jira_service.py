@@ -4,14 +4,20 @@ import time
 import logging
 from typing import Dict, Any, List, Optional
 import httpx
+from app.core.blocking import run_blocking
 from app.config import settings
+from app.core.tenant_client import TenantClients
+from app.core.tenant_context import DEFAULT_TENANT_ID
 from app.models.ticket import JiraIssueCreateRequest, JiraIssueUpdateRequest, NormalizedTicket
 
 logger = logging.getLogger("jira_service")
 logger.setLevel(logging.INFO)
 
 class JiraService:
-    def __init__(self):
+    """One tenant's Jira connection. Use the module-level jira_service to reach it."""
+
+    def __init__(self, tenant_id: str = DEFAULT_TENANT_ID):
+        self.tenant_id = tenant_id
         self._search_cache: Dict[str, Dict[str, Any]] = {}
         self._issue_cache: Dict[str, Dict[str, Any]] = {}
         self._cache_ttl_search = 30.0  # 30s TTL for searches
@@ -21,7 +27,11 @@ class JiraService:
         self._override_token: Optional[str] = None
         self._override_refresh_token: Optional[str] = None
         self._override_auth_type: str = "basic"
-        self._override_tenant_id: str = "tenant_default"
+
+    @property
+    def _may_use_env_credentials(self) -> bool:
+        """The site in .env belongs to the default tenant; any other tenant must connect its own."""
+        return self.tenant_id == DEFAULT_TENANT_ID
 
     def set_runtime_credentials(
         self,
@@ -30,16 +40,13 @@ class JiraService:
         email: Optional[str] = None,
         auth_type: str = "basic",
         refresh_token: Optional[str] = None,
-        tenant_id: str = "tenant_default",
     ) -> None:
         """Configure dynamic Jira Cloud credentials (API token or OAuth2 bearer) from PlatformConnection."""
         self._override_base_url = base_url.rstrip("/") if base_url else None
         self._override_token = token
         self._override_email = email
         self._override_auth_type = auth_type or "basic"
-        if refresh_token:
-            self._override_refresh_token = refresh_token
-        self._override_tenant_id = tenant_id or "tenant_default"
+        self._override_refresh_token = refresh_token
         self.invalidate_cache()
 
     def clear_runtime_credentials(self) -> None:
@@ -96,7 +103,7 @@ class JiraService:
 
                 async with AsyncSessionLocal() as session:
                     stmt = select(PlatformConnection).where(
-                        PlatformConnection.tenant_id == self._override_tenant_id,
+                        PlatformConnection.tenant_id == self.tenant_id,
                         PlatformConnection.provider == "jira",
                     )
                     row = (await session.execute(stmt)).scalar_one_or_none()
@@ -126,25 +133,25 @@ class JiraService:
 
     @property
     def base_url(self) -> str:
-        return (self._override_base_url or settings.jira_base_url).rstrip("/")
+        return (self._override_base_url or (settings.jira_base_url if self._may_use_env_credentials else "")).rstrip("/")
 
     @property
     def user_email(self) -> str:
-        return self._override_email or settings.jira_user_email
+        return self._override_email or (settings.jira_user_email if self._may_use_env_credentials else "")
 
     @property
     def api_token(self) -> str:
-        return self._override_token or settings.jira_api_token
+        return self._override_token or (settings.jira_api_token if self._may_use_env_credentials else "")
 
     @property
     def project_key(self) -> str:
         """The single project new issues are created in."""
-        return settings.jira_default_project_key
+        return settings.jira_default_project_key if self._may_use_env_credentials else ""
 
     @property
     def search_project_keys(self) -> List[str]:
         """The projects the ticket queue searches."""
-        return settings.jira_project_keys_list
+        return settings.jira_project_keys_list if self._may_use_env_credentials else []
         
     def _get_headers(self) -> Dict[str, str]:
         """Construct auth header using either OAuth2 Bearer or Basic email + API token."""
@@ -417,7 +424,7 @@ class JiraService:
                 # Merge past agent_run_store runs for existing live Jira issues
                 try:
                     from app.services.agent_run_store import agent_run_store
-                    past_runs = agent_run_store.get_all_runs()
+                    past_runs = await run_blocking(agent_run_store.get_all_runs)
                     existing_keys = {iss.get("key", "").upper() for iss in issues if iss.get("key")}
                     
                     for run in past_runs:
@@ -1174,5 +1181,5 @@ class JiraService:
             logger.warning(f"JQL subtask query failed for {clean_key}: {search_err}")
             return []
 
-jira_service = JiraService()
+jira_service = TenantClients(JiraService)
 

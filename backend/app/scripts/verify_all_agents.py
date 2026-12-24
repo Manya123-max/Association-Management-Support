@@ -6,7 +6,9 @@ import os
 # Ensure backend root is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
+from app.core.blocking import run_blocking
 from app.config import settings
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_session
 from app.services.agents.log_sanitizer_agent import log_sanitizer_agent
 from app.services.agents.nexus_ai_engine import nexus_ai_engine
 from app.services.agents.sfdc_sync_agent import sfdc_sync_agent
@@ -296,7 +298,7 @@ async def verify_all():
     # Salesforce Connection
     sf_connected = salesforce_service.is_configured()
     try:
-        sf_auth = salesforce_service.connect()
+        sf_auth = await run_blocking(salesforce_service.connect)
         print(f"  Salesforce API Configured: {sf_connected} | Live Auth: {'Connected' if sf_auth else 'Failed'}")
     except Exception as e:
         print(f"  Salesforce API Configured: {sf_connected} | Live Auth: Error ({e})")
@@ -328,5 +330,9 @@ async def verify_all():
     return passed == total
 
 if __name__ == "__main__":
-    success = asyncio.run(verify_all())
+    async def _main():
+        async with tenant_session(DEFAULT_TENANT_ID):
+            return await verify_all()
+
+    success = asyncio.run(_main())
     sys.exit(0 if success else 1)

@@ -5,6 +5,7 @@ import time
 from fastapi import APIRouter, HTTPException, Body, Depends, status, Query
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.core.auth import get_current_user, require_role, get_current_tenant_id
 from app.services.jira_service import jira_service
@@ -130,7 +131,7 @@ async def list_tickets(
 
             tickets_list.append({
                 "id": t.id,
-                "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{t.id}",
+                "jiraUrl": f"{jira_service.base_url}/browse/{t.id}",
                 "title": t.summary,
                 "projectKey": t.jira_project_key,
                 "projectName": t.jira_project_key,
@@ -260,7 +261,7 @@ async def get_ticket(
 
             return {
                 "id": clean_key,
-                "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{clean_key}",
+                "jiraUrl": f"{jira_service.base_url}/browse/{clean_key}",
                 "title": summary,
                 "projectKey": clean_key.split("-")[0] if "-" in clean_key else "KAN",
                 "projectName": fields.get("project", {}).get("name", clean_key.split("-")[0]),
@@ -316,7 +317,7 @@ async def get_ticket(
 
         return {
             "id": t.id,
-            "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{t.id}",
+            "jiraUrl": f"{jira_service.base_url}/browse/{t.id}",
             "title": t.summary,
             "projectKey": t.jira_project_key,
             "projectName": t.jira_project_key,
@@ -373,7 +374,7 @@ async def get_ticket_resolution_plan(
     Returns plan_exists: False if no plan is currently staged.
     """
     clean_key = issue_key.upper().strip()
-    plan = approval_store.get_pending_plan(clean_key)
+    plan = await run_blocking(approval_store.get_pending_plan, clean_key)
     if not plan:
         persisted = await agent_run_store.get_pending_plan(clean_key)
         if persisted:
@@ -385,8 +386,8 @@ async def get_ticket_resolution_plan(
                 return plan_copy
             if persisted.get("operations") or persisted.get("proposed_plan"):
                 try:
-                    approval_store.stage_pending_plan(clean_key, persisted)
-                    plan = approval_store.get_pending_plan(clean_key)
+                    await run_blocking(approval_store.stage_pending_plan, clean_key, persisted)
+                    plan = await run_blocking(approval_store.get_pending_plan, clean_key)
                 except Exception as e:
                     logger.warning(f"Could not restore staged plan from agent_run_store for {clean_key}: {e}")
 
@@ -413,13 +414,13 @@ async def get_ticket_pending_plan(
     for the pending plan so the frontend can display and submit it correctly.
     """
     clean_key = issue_key.upper().strip()
-    plan = approval_store.get_pending_plan(clean_key)
+    plan = await run_blocking(approval_store.get_pending_plan, clean_key)
     if not plan:
         persisted = await agent_run_store.get_pending_plan(clean_key)
         if persisted and (persisted.get("operations") or persisted.get("proposed_plan")):
             try:
-                approval_store.stage_pending_plan(clean_key, persisted)
-                plan = approval_store.get_pending_plan(clean_key)
+                await run_blocking(approval_store.stage_pending_plan, clean_key, persisted)
+                plan = await run_blocking(approval_store.get_pending_plan, clean_key)
             except Exception as e:
                 logger.warning(f"Could not restore plan from agent_run_store for {clean_key}: {e}")
 
@@ -473,13 +474,13 @@ async def approve_and_execute_plan(
     reviewer_id = current_user.get("id")
     reviewer_email = current_user.get("email")
 
-    staged_plan = approval_store.get_pending_plan(clean_key)
+    staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key)
     if not staged_plan:
         persisted = await agent_run_store.get_pending_plan(clean_key)
         if persisted and (persisted.get("operations") or persisted.get("proposed_plan")):
             try:
-                approval_store.stage_pending_plan(clean_key, persisted)
-                staged_plan = approval_store.get_pending_plan(clean_key)
+                await run_blocking(approval_store.stage_pending_plan, clean_key, persisted)
+                staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key)
             except Exception as e:
                 logger.warning(f"Could not restore plan from agent_run_store for {clean_key}: {e}")
 
@@ -496,13 +497,13 @@ async def approve_and_execute_plan(
         )
 
     # Record approval (validates hash & self-approval, sets status APPROVED_EXECUTING)
-    approval_rec = approval_store.record_approval(
+    approval_rec = await run_blocking(approval_store.record_approval,
         issue_key=clean_key,
         reviewer_id=reviewer_id,
         reviewer_email=reviewer_email,
         client_plan_hash=client_plan_hash
     )
-    agent_run_store.set_plan_approved_sync(clean_key, reviewer_email, client_plan_hash)
+    await run_blocking(agent_run_store.set_plan_approved_sync, clean_key, reviewer_email, client_plan_hash)
     
     from app.services.policy import set_execution_context
     set_execution_context(actor="coordinator", approver=reviewer_email)
@@ -517,7 +518,7 @@ async def approve_and_execute_plan(
         is_verified = bool(exec_result["readback"].get("verified", False))
 
     # Update lifecycle state in approval_store
-    approval_store.mark_execution_result(clean_key, verified=(is_success and is_verified), exec_result=exec_result)
+    await run_blocking(approval_store.mark_execution_result, clean_key, verified=(is_success and is_verified), exec_result=exec_result)
 
     if is_success and is_verified:
         await jira_service.update_status(clean_key, "Resolved")
@@ -570,7 +571,7 @@ async def approve_and_execute_plan(
         )
         await jira_service.add_comment(clean_key, sanitized_failure)
         await agent_run_store.mark_plan_rejected(clean_key, f"Execution unverified: {err_reason}")
-        approval_store.clear_ticket(clean_key)
+        await run_blocking(approval_store.clear_ticket, clean_key)
         return {
             "status": "needs_human",
             "issue_key": clean_key,
@@ -591,7 +592,7 @@ async def reject_plan(
     reason = payload.get("reason", "Manual review required / Rejected by engineer")
     reviewer_email = current_user.get("email")
 
-    approval_store.clear_ticket(clean_key)
+    await run_blocking(approval_store.clear_ticket, clean_key)
     await agent_run_store.mark_plan_rejected(clean_key, reason)
 
     sanitized_comment = (
@@ -639,9 +640,9 @@ async def reset_ticket_status(
             ticket_obj.synced_at = utc_now()
             await session.commit()
 
-    agent_run_store.clear_run_for_ticket(clean_key)
-    approval_store.clear_ticket(clean_key)
-    notification_service.clear_ticket_notifications(clean_key)
+    await run_blocking(agent_run_store.clear_run_for_ticket, clean_key)
+    await run_blocking(approval_store.clear_ticket, clean_key)
+    await run_blocking(notification_service.clear_ticket_notifications, clean_key)
     jira_service.invalidate_cache(clean_key)
     jira_service.invalidate_cache()
 
@@ -818,10 +819,6 @@ async def get_ticket_apex_code_context(
                 "status": ticket_obj.status
             }
         else:
-            stmt_other = select(Ticket).where(Ticket.id == clean_key)
-            if (await session.execute(stmt_other)).scalars().first():
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ticket belongs to a different tenant.")
-
             issue_data = await jira_service.get_issue(clean_key)
             if issue_data and issue_data.get("fields"):
                 fields = issue_data["fields"]
@@ -875,10 +872,6 @@ async def get_ticket_apex_diagnosis(
                 "status": ticket_obj.status
             }
         else:
-            stmt_other = select(Ticket).where(Ticket.id == clean_key)
-            if (await session.execute(stmt_other)).scalars().first():
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ticket belongs to a different tenant.")
-
             issue_data = await jira_service.get_issue(clean_key)
             if issue_data and issue_data.get("fields"):
                 fields = issue_data["fields"]
@@ -917,24 +910,8 @@ async def get_ticket_salesforce_runtime_analysis(
         salesforce_runtime_log_parser
     )
 
-    # 1. Enforce Tenant Scoping
-    async with AsyncSessionLocal() as session:
-        stmt = (
-            select(Ticket)
-            .join(Project, Project.jira_project_key == Ticket.jira_project_key)
-            .where(
-                Ticket.id == clean_key,
-                Project.tenant_id == tenant_id
-            )
-        )
-        res = await session.execute(stmt)
-        ticket_obj = res.scalars().first()
-        if not ticket_obj:
-            stmt_other = select(Ticket).where(Ticket.id == clean_key)
-            if (await session.execute(stmt_other)).scalars().first():
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Ticket belongs to a different tenant.")
-
-    # 2. List or retrieve log
+    # The log lookups below check that the project belongs to this tenant.
+    # List or retrieve log
     if not log_id:
         logs = await salesforce_debug_log_service.list_debug_logs(
             tenant_id=tenant_id,
@@ -1061,8 +1038,8 @@ async def execute_ticket_password_reset(
             await session.commit()
 
     # 5. Store run steps in agent_run_store
-    run_id = agent_run_store.start_run(ticket_id=clean_key, summary=f"Reset password for {usr}", priority="Medium")
-    agent_run_store.complete_run(
+    run_id = await run_blocking(agent_run_store.start_run, ticket_id=clean_key, summary=f"Reset password for {usr}", priority="Medium")
+    await run_blocking(agent_run_store.complete_run,
         run_id=run_id,
         tool_used="ops_reset_password",
         salesforce_id=salesforce_id,

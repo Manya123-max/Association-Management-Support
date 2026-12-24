@@ -23,6 +23,7 @@ import httpx
 
 from app.config import settings
 from app.models.approver_models import Approver, ApproverDirectory, ConnectionIdentity
+from app.core.tenant_context import current_tenant_id
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
 
@@ -62,8 +63,9 @@ def _valid_email(email: Optional[str]) -> bool:
 
 class ApproverDirectoryService:
     def __init__(self) -> None:
-        self._identity: Optional[Tuple[float, ConnectionIdentity]] = None
-        self._directories: Dict[str, Tuple[float, ApproverDirectory]] = {}
+        # Both keyed by tenant: each one is connected to its own org and Jira site.
+        self._identities: Dict[str, Tuple[float, ConnectionIdentity]] = {}
+        self._directories: Dict[str, Dict[str, Tuple[float, ApproverDirectory]]] = {}
 
     # ------------------------------------------------------------------ identity
 
@@ -111,9 +113,11 @@ class ApproverDirectoryService:
 
     async def get_connection_identity(self, force: bool = False) -> ConnectionIdentity:
         """Which org and Jira account are connected now. Cached briefly; changes invalidate every directory."""
+        tenant_id = current_tenant_id()
         now = time.monotonic()
-        if not force and self._identity and now - self._identity[0] < IDENTITY_TTL_SECONDS:
-            return self._identity[1]
+        known = self._identities.get(tenant_id)
+        if not force and known and now - known[0] < IDENTITY_TTL_SECONDS:
+            return known[1]
 
         sf_raw, jira_raw = await asyncio.gather(
             asyncio.to_thread(self._salesforce_identity),
@@ -134,13 +138,13 @@ class ApproverDirectoryService:
             salesforce_connected=bool(sf_raw.get("org_id")),
             jira_connected=bool(jira_raw.get("site")),
         )
-        if self._identity and self._identity[1].fingerprint != identity.fingerprint:
+        if known and known[1].fingerprint != identity.fingerprint:
             logger.info(
                 "[ApproverDirectory] Connected systems changed (%s -> %s); discarding cached approver lists.",
-                self._identity[1].fingerprint, identity.fingerprint,
+                known[1].fingerprint, identity.fingerprint,
             )
-            self._directories.clear()
-        self._identity = (now, identity)
+            self._directories.pop(tenant_id, None)
+        self._identities[tenant_id] = (now, identity)
         return identity
 
     # ------------------------------------------------------------------ Jira sources
@@ -353,7 +357,7 @@ class ApproverDirectoryService:
         cache_key = f"{identity.fingerprint}:{(jira_project_key or '-').upper()}:{(requester_email or '-').lower()}"
         now = time.monotonic()
         if not force_refresh:
-            cached = self._directories.get(cache_key)
+            cached = self._directories.get(current_tenant_id(), {}).get(cache_key)
             if cached and now - cached[0] < DIRECTORY_TTL_SECONDS:
                 return cached[1]
 
@@ -424,13 +428,14 @@ class ApproverDirectoryService:
             resolved_at=time.time(),
         )
         if not any("took too long" in w for w in warnings):
-            self._directories[cache_key] = (now, directory)
+            self._directories.setdefault(current_tenant_id(), {})[cache_key] = (now, directory)
         return directory
 
     def invalidate(self) -> None:
-        """Drops every cached list; the next lookup re-reads the connected systems."""
-        self._identity = None
-        self._directories.clear()
+        """Drops this tenant's cached lists; the next lookup re-reads the connected systems."""
+        tenant_id = current_tenant_id()
+        self._identities.pop(tenant_id, None)
+        self._directories.pop(tenant_id, None)
 
 
 approver_directory_service = ApproverDirectoryService()

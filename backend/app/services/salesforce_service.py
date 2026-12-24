@@ -1,7 +1,10 @@
 import logging
+import threading
 import re
 from typing import Dict, Any, Optional, List
 from app.config import settings
+from app.core.tenant_client import TenantClients
+from app.core.tenant_context import DEFAULT_TENANT_ID
 
 logger = logging.getLogger("salesforce_service")
 logger.setLevel(logging.INFO)
@@ -20,7 +23,11 @@ class SalesforceNotConnected(RuntimeError):
     pass
 
 class SalesforceService:
-    def __init__(self):
+    """One tenant's Salesforce connection. Use the module-level salesforce_service to reach it."""
+
+    def __init__(self, tenant_id: str = DEFAULT_TENANT_ID):
+        self.tenant_id = tenant_id
+        self._connect_lock = threading.RLock()
         self.sf = None
         self._connected = False
         self._last_oauth_error: Dict = {}   # Stores the real Salesforce error from the last failed token request
@@ -28,7 +35,11 @@ class SalesforceService:
         self._runtime_access_token: Optional[str] = None
         self._runtime_refresh_token: Optional[str] = None
         self._runtime_env: str = "sandbox"
-        self._runtime_tenant_id: str = "tenant_default"
+
+    @property
+    def _may_use_env_credentials(self) -> bool:
+        """The org in .env belongs to the default tenant; any other tenant must connect its own."""
+        return self.tenant_id == DEFAULT_TENANT_ID
 
     def set_runtime_oauth(
         self,
@@ -36,16 +47,14 @@ class SalesforceService:
         access_token: str,
         refresh_token: Optional[str] = None,
         env: str = "sandbox",
-        tenant_id: str = "tenant_default",
     ) -> bool:
         """Bind active OAuth Web Server session credentials for Salesforce API calls."""
         from simple_salesforce import Salesforce
         self._runtime_instance_url = instance_url
         self._runtime_access_token = access_token
-        if refresh_token:
-            self._runtime_refresh_token = refresh_token
+        # Always replaced: a refresh token kept from an earlier org would sign us back in to it.
+        self._runtime_refresh_token = refresh_token
         self._runtime_env = env or "sandbox"
-        self._runtime_tenant_id = tenant_id or "tenant_default"
         self.sf = Salesforce(
             instance_url=instance_url,
             session_id=access_token,
@@ -112,7 +121,7 @@ class SalesforceService:
 
                 with SyncSessionLocal() as session:
                     stmt = select(PlatformConnection).where(
-                        PlatformConnection.tenant_id == self._runtime_tenant_id,
+                        PlatformConnection.tenant_id == self.tenant_id,
                         PlatformConnection.provider == "salesforce",
                     )
                     conn = session.execute(stmt).scalar_one_or_none()
@@ -134,6 +143,8 @@ class SalesforceService:
     def is_configured(self) -> bool:
         """Check if Salesforce credentials are configured."""
         has_runtime = bool(self._runtime_instance_url and self._runtime_access_token)
+        if not self._may_use_env_credentials:
+            return has_runtime
         has_client = bool(settings.sf_client_id and settings.sf_client_secret)
         has_user_pass = bool(settings.sf_username and settings.sf_password)
         return has_runtime or has_client or has_user_pass
@@ -142,7 +153,9 @@ class SalesforceService:
     def base_lightning_url(self) -> str:
         if self.sf and hasattr(self.sf, "sf_instance") and self.sf.sf_instance:
             domain = self.sf.sf_instance
-        elif settings.sf_domain:
+        elif self._runtime_instance_url:
+            domain = self._runtime_instance_url.replace("https://", "").strip("/")
+        elif settings.sf_domain and self._may_use_env_credentials:
             domain = settings.sf_domain.replace("https://", "").strip("/")
         else:
             domain = "login.salesforce.com"
@@ -174,7 +187,7 @@ class SalesforceService:
             import json; print(json.dumps(salesforce_service.diagnose_oauth(), indent=2))
             "
         """
-        if not settings.sf_client_id or not settings.sf_client_secret:
+        if not self._may_use_env_credentials or not settings.sf_client_id or not settings.sf_client_secret:
             return {
                 "diagnosis": "missing_credentials",
                 "detail": "SF_CLIENT_ID and SF_CLIENT_SECRET are not set in backend/.env"
@@ -300,6 +313,11 @@ class SalesforceService:
 
 
     def connect(self, force: bool = False) -> bool:
+        """One sign-in at a time per tenant; calls run in worker threads and can overlap."""
+        with self._connect_lock:
+            return self._connect(force)
+
+    def _connect(self, force: bool) -> bool:
         """
         Authenticate with Salesforce REST API via Client Credentials Flow.
         Falls back to Username/Password flow only if SF_USERNAME and SF_PASSWORD are explicitly set.
@@ -330,6 +348,10 @@ class SalesforceService:
                 self._connected = True
                 self._last_oauth_error = {}
                 return True
+
+            # Everything below signs in to the org configured in .env.
+            if not self._may_use_env_credentials:
+                return False
 
             # ── Method 1: OAuth 2.0 Client Credentials Flow ──────────────────────────
             if settings.sf_client_id and settings.sf_client_secret:
@@ -1952,4 +1974,4 @@ class SalesforceService:
             "message": f"Successfully updated password for user {target_name}."
         }
 
-salesforce_service = SalesforceService()
+salesforce_service = TenantClients(SalesforceService)

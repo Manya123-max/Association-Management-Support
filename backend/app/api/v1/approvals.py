@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.core.auth import (
     create_scoped_token,
@@ -26,6 +27,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.db_models import ApprovalRecipient, ApprovalRequest
 from app.services.approval_request_service import ApprovalRoutingError, approval_request_service
 from app.services.approver_directory_service import approver_directory_service
+from app.services.tenant_connection_service import tenant_connection_service
 from app.services.notification_service import notification_service
 
 logger = logging.getLogger("approvals_api")
@@ -123,7 +125,7 @@ async def list_my_notifications(
     current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """In-app notices addressed to the signed-in user, plus console-wide ones."""
-    return notification_service.get_for_recipient(current_user.get("email") or "", limit=limit)
+    return await run_blocking(notification_service.get_for_recipient, current_user.get("email") or "", limit=limit)
 
 
 @router.post("/link/exchange", response_model=Dict[str, Any])
@@ -198,7 +200,10 @@ async def record_approval_decision(
     signing in or through the link addressed to them. A caller can never name someone else.
     """
     approver_email, method, tenant_id = await _approval_actor(request, request_id)
-    current_user = await get_current_user_optional(request) or {}
+    # Someone deciding by email link may also be signed in to a different account; that account
+    # is not who approved, so its identity and tenant must not be used.
+    current_user = (await get_current_user_optional(request) or {}) if method == "console" else {}
+    await tenant_connection_service.act_for(tenant_id)
     try:
         result = await approval_request_service.record_decision(
             request_id=request_id,
@@ -219,7 +224,7 @@ async def record_approval_decision(
     if result["status"] == "APPROVED":
         try:
             from app.services.approval_store import approval_store
-            approval_store.record_approval(
+            await run_blocking(approval_store.record_approval,
                 issue_key=result["ticket_id"],
                 reviewer_id=current_user.get("id") or approver_email,
                 reviewer_email=approver_email,

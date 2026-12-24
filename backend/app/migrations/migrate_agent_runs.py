@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from app.core.tenant_context import DEFAULT_TENANT_ID, bind_tenant
 from app.db.session import SyncSessionLocal
 from app.models.db_models import Project, Ticket, AgentRun, RunStep, utc_now
 
@@ -71,7 +72,6 @@ def run_migration():
             proj_res = session.execute(proj_stmt).scalar_one_or_none()
             if not proj_res:
                 proj_res = Project(
-                    id=f"proj_{proj_key}",
                     jira_project_key=proj_key,
                     jira_project_id=f"auto_{proj_key}",
                     name=f"Project {proj_key}",
@@ -155,5 +155,6 @@ def run_migration():
     }
 
 if __name__ == "__main__":
+    bind_tenant(DEFAULT_TENANT_ID)
     res = run_migration()
     print("Migration Result:", res)

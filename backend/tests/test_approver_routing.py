@@ -89,7 +89,7 @@ def test_changed_connection_discards_cached_lists_without_force(monkeypatch):
 
     # A new identity must flush caches even when the caller did not ask for a refresh.
     _fake_org(monkeypatch, "ORG_B", [_admin("Admin B", "b@example.com")])
-    directory._identity = None  # identity TTL elapsed
+    directory._identities.clear()  # identity TTL elapsed
     refreshed = run(directory.resolve("PROJ"))
     assert [a.name for a in refreshed.approvers] == ["Admin B"]
 

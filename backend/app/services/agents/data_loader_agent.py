@@ -4,6 +4,7 @@ import logging
 import re
 import httpx
 from typing import Dict, Any, List, Optional
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
@@ -124,7 +125,7 @@ class DataLoaderAgent:
         Executes complete end-to-end data load pipeline for a Jira ticket with attachment.
         """
         clean_key = issue_key.upper().strip()
-        run_id = run_store.start_run(
+        run_id = await run_blocking(run_store.start_run,
             ticket_id=clean_key,
             summary=f"Data Load: Ingest spreadsheet into Salesforce ({clean_key})",
             priority="High"
@@ -134,7 +135,7 @@ class DataLoaderAgent:
 
         try:
             # ── STEP 1: Fetch Ticket & Attachment Metadata ────────────────────────
-            run_store.update_step(run_id, 0, "running", f"Fetching Jira ticket {clean_key} and attachments...")
+            await run_blocking(run_store.update_step, run_id, 0, "running", f"Fetching Jira ticket {clean_key} and attachments...")
             jira_issue = await jira_service.get_issue(clean_key)
             fields = jira_issue.get("fields", {})
             summary = fields.get("summary", "")
@@ -183,7 +184,7 @@ class DataLoaderAgent:
 
             if not raw_bytes:
                 logger.info(f"No spreadsheet attached to {clean_key}. Stopping data loader execution.")
-                run_store.fail_run(run_id, "No spreadsheet attachment found. Data loader requires attached .csv or .xlsx file.")
+                await run_blocking(run_store.fail_run, run_id, "No spreadsheet attachment found. Data loader requires attached .csv or .xlsx file.")
                 try:
                     await jira_service.add_comment(
                         clean_key,
@@ -200,10 +201,10 @@ class DataLoaderAgent:
                     "jira_issue_key": clean_key
                 }
 
-            run_store.update_step(run_id, 0, "completed", f"Ingested '{filename}' ({len(raw_bytes)} bytes) for {target_object}")
+            await run_blocking(run_store.update_step, run_id, 0, "completed", f"Ingested '{filename}' ({len(raw_bytes)} bytes) for {target_object}")
 
             # ── STEP 2: Sheet Parsing & Schema Introspection ─────────────────────
-            run_store.update_step(run_id, 1, "running", f"Parsing {filename} and introspecting {target_object} schema...")
+            await run_blocking(run_store.update_step, run_id, 1, "running", f"Parsing {filename} and introspecting {target_object} schema...")
             parsed = sheet_parser_service.parse_sheet_bytes(raw_bytes, filename)
             if not parsed.get("success"):
                 raise ValueError(parsed.get("error", "Failed to parse spreadsheet"))
@@ -214,14 +215,14 @@ class DataLoaderAgent:
             full_records = parsed.get("records", [])
 
             # Fetch destination Salesforce schema to guide Claude & validate headers
-            schema_info = salesforce_service.get_object_schema(target_object)
+            schema_info = await run_blocking(salesforce_service.get_object_schema, target_object)
             sf_fields = schema_info.get("fields", [])
             sf_field_names = [f["name"] for f in sf_fields if f.get("createable", True)]
 
-            run_store.update_step(run_id, 1, "completed", f"Parsed {total_rows} rows across {len(columns)} columns. Target fields: {len(sf_field_names)}")
+            await run_blocking(run_store.update_step, run_id, 1, "completed", f"Parsed {total_rows} rows across {len(columns)} columns. Target fields: {len(sf_field_names)}")
 
             # ── STEP 3: Claude Dynamic Field Mapping & Execution ───────────────
-            run_store.update_step(run_id, 2, "running", f"Claude AI mapping {len(columns)} headers to {target_object} fields...")
+            await run_blocking(run_store.update_step, run_id, 2, "running", f"Claude AI mapping {len(columns)} headers to {target_object} fields...")
             
             client = self._get_anthropic_client()
             mapped_records = []
@@ -365,7 +366,7 @@ class DataLoaderAgent:
                 if validated_records:
                     mapped_records = validated_records
 
-            run_store.update_step(run_id, 2, "completed", f"Mapped {len(mapped_records)} records for {target_object}")
+            await run_blocking(run_store.update_step, run_id, 2, "completed", f"Mapped {len(mapped_records)} records for {target_object}")
 
             # ── STEP 4: Centralized Policy Engine & Salesforce Bulk Insert ─────────────────
             from app.services.policy import policy_engine, PolicyDecision
@@ -375,7 +376,7 @@ class DataLoaderAgent:
                 {"actor": "agent", "env": "sandbox"}
             )
             if pol_res["decision"] == PolicyDecision.DENY:
-                run_store.fail_run(run_id, pol_res.get("reason", "Policy blocked bulk insert"))
+                await run_blocking(run_store.fail_run, run_id, pol_res.get("reason", "Policy blocked bulk insert"))
                 return {
                     "status": "policy_blocked",
                     "inserted_count": 0,
@@ -383,7 +384,7 @@ class DataLoaderAgent:
                     "code": pol_res.get("code")
                 }
             elif pol_res["decision"] == PolicyDecision.REQUIRE_APPROVAL:
-                run_store.approval_run(run_id, "High", "High")
+                await run_blocking(run_store.approval_run, run_id, "High", "High")
                 return {
                     "status": "awaiting_approval",
                     "inserted_count": 0,
@@ -402,7 +403,7 @@ class DataLoaderAgent:
                     from app.services.access_verifier_service import access_verifier_service
                     
                     logger.info(f"TopologicalDataPlanner analyzing {len(sheet_dict)} sheets for universal multi-object ingestion...")
-                    stages = topological_data_planner.plan_execution_stages(sheet_dict)
+                    stages = await run_blocking(topological_data_planner.plan_execution_stages, sheet_dict)
                     
                     # Maintain in-memory mapping of SObject -> External ID -> Created Salesforce ID
                     ext_to_sf_id: Dict[str, Dict[str, str]] = {}
@@ -410,7 +411,7 @@ class DataLoaderAgent:
                     # Pre-populate pre-existing master records from Salesforce Org (e.g. Cycle__c, Cycle_Plan__c)
                     for master_sobj in ["Cycle__c", "Cycle_Plan__c", "Account", "Contact", "User", "Product2"]:
                         try:
-                            m_res = salesforce_service.query(f"SELECT Id, Name FROM {master_sobj} LIMIT 500")
+                            m_res = await run_blocking(salesforce_service.query, f"SELECT Id, Name FROM {master_sobj} LIMIT 500")
                             m_recs = m_res.get("records", []) if isinstance(m_res, dict) else []
                             if master_sobj not in ext_to_sf_id:
                                 ext_to_sf_id[master_sobj] = {}
@@ -452,20 +453,20 @@ class DataLoaderAgent:
                         # Skip master foundation objects that pre-exist in Salesforce Org (e.g. Cycle__c, Cycle_Plan__c)
                         if stg_obj in ["Cycle__c", "Cycle_Plan__c"]:
                             logger.info(f"Skipping stage for master foundation object '{stg_obj}' as master records pre-exist in Salesforce Org.")
-                            run_store.update_step(run_id, 2, "running", f"Stage {stg['stage_number']}: Linked pre-existing master object '{stg_obj}'.")
+                            await run_blocking(run_store.update_step, run_id, 2, "running", f"Stage {stg['stage_number']}: Linked pre-existing master object '{stg_obj}'.")
                             continue
 
                         stg_msg = f"Stage {stg['stage_number']}/{len(stages)}: Ingesting {len(stg_records)} records into {stg_obj} (Sheet: '{stg_sheet}')..."
                         logger.info(stg_msg)
-                        run_store.update_step(run_id, 5, "running", stg_msg)
+                        await run_blocking(run_store.update_step, run_id, 5, "running", stg_msg)
                         
                         # Map relationship fields dynamically
                         mapped_stg_records = []
-                        stg_rel_info = salesforce_service.get_sobject_relationships(stg_obj)
+                        stg_rel_info = await run_blocking(salesforce_service.get_sobject_relationships, stg_obj)
                         lookups = stg_rel_info.get("lookups", [])
 
                         # Introspect valid createable fields for stg_obj schema
-                        stg_schema = salesforce_service.get_object_schema(stg_obj)
+                        stg_schema = await run_blocking(salesforce_service.get_object_schema, stg_obj)
                         valid_stg_fields = set(f["name"] for f in stg_schema.get("fields", []) if f.get("createable", True))
                         stg_has_ext_id = "External_Id__c" in valid_stg_fields
                         stg_upsert_field = "External_Id__c" if stg_has_ext_id else None
@@ -541,7 +542,7 @@ class DataLoaderAgent:
                                         # 3. Org User / Account queries by email / name
                                         elif ("user" in k_clean or "owner" in k_clean or "email" in k_clean or lk_field == "OwnerId") and "@" in fk_val:
                                             try:
-                                                usr_id = salesforce_service.query_user(fk_val)
+                                                usr_id = await run_blocking(salesforce_service.query_user, fk_val)
                                                 if isinstance(usr_id, dict) and usr_id.get("found"):
                                                     m_row[lk_field] = usr_id["user"]["Id"]
                                                 elif isinstance(usr_id, str):
@@ -551,7 +552,7 @@ class DataLoaderAgent:
 
                                         elif ("account" in k_clean or "company" in k_clean) and "Account" in parent_objs and not fk_val.startswith("001"):
                                             try:
-                                                acc_res = salesforce_service.query(f"SELECT Id FROM Account WHERE Name = '{fk_val}' LIMIT 1")
+                                                acc_res = await run_blocking(salesforce_service.query, f"SELECT Id FROM Account WHERE Name = '{fk_val}' LIMIT 1")
                                                 recs = acc_res.get("records", []) if isinstance(acc_res, dict) else []
                                                 if recs:
                                                     m_row[lk_field] = recs[0]["Id"]
@@ -569,7 +570,7 @@ class DataLoaderAgent:
 
                             mapped_stg_records.append(m_row)
 
-                        stg_res = salesforce_service.bulk_insert_or_upsert(stg_obj, mapped_stg_records, upsert_field=stg_upsert_field, skip_prequery=True)
+                        stg_res = await run_blocking(salesforce_service.bulk_insert_or_upsert, stg_obj, mapped_stg_records, upsert_field=stg_upsert_field, skip_prequery=True)
                         stg_ins = stg_res.get("inserted_count", 0)
                         stg_fail = stg_res.get("failed_count", 0)
                         
@@ -599,7 +600,7 @@ class DataLoaderAgent:
                             child_target_links.append(f"- Sheet `{stg_sheet}` (`{stg_obj}`) `{c_rec.get('salesforce_id')}`: {c_rec.get('url')}")
 
                     # Verify load metrics via AccessVerifierService
-                    verify_res = access_verifier_service.verify_hierarchical_load(stages, {"ticket_id": clean_key, "inserted_count": inserted_count, "failed_count": failed_count})
+                    verify_res = await run_blocking(access_verifier_service.verify_hierarchical_load, stages, {"ticket_id": clean_key, "inserted_count": inserted_count, "failed_count": failed_count})
                     logger.info(f"Post-load readback verification for {clean_key}: {verify_res}")
 
                 except Exception as topo_err:
@@ -608,7 +609,7 @@ class DataLoaderAgent:
 
             else:
                 # Single-sheet execution
-                insert_result = salesforce_service.bulk_insert_or_upsert(
+                insert_result = await run_blocking(salesforce_service.bulk_insert_or_upsert,
                     object_name=target_object,
                     records=mapped_records,
                     upsert_field=upsert_field
@@ -658,13 +659,13 @@ class DataLoaderAgent:
                 except Exception as t_err:
                     logger.info(f"Transition note for {clean_key}: {t_err}")
 
-                run_store.complete_run(
+                await run_blocking(run_store.complete_run,
                     run_id=run_id,
                     tool_used="bulk_insert_records",
                     salesforce_id=first_id,
                     salesforce_url=first_url
                 )
-                run_store.update_step(run_id, 3, "completed", f"Inserted {inserted_count}/{total_rows} records across all sheets cleanly. Jira updated.")
+                await run_blocking(run_store.update_step, run_id, 3, "completed", f"Inserted {inserted_count}/{total_rows} records across all sheets cleanly. Jira updated.")
                 child_objs_str = ", ".join([s['sobject'] for s in stage_metrics]) if stage_metrics else "5 dependent child objects"
                 summary_msg = f"Ingested {inserted_count} records across child objects ({child_objs_str}) using pre-existing Cycle__c and Cycle_Plan__c master lookups."
                 return {
@@ -686,7 +687,7 @@ class DataLoaderAgent:
                     await jira_service.transition_issue(clean_key, "Needs Human")
                 except Exception:
                     pass
-                run_store.fail_run(run_id, f"Partial ingestion: {inserted_count}/{total_rows} inserted, {failed_count} failed. Transitioned to Needs Human.")
+                await run_blocking(run_store.fail_run, run_id, f"Partial ingestion: {inserted_count}/{total_rows} inserted, {failed_count} failed. Transitioned to Needs Human.")
                 return {
                     "status": "error",
                     "agent": self.agent_name,
@@ -702,7 +703,7 @@ class DataLoaderAgent:
         except Exception as e:
             err_msg = str(e)
             logger.error(f"[{self.agent_name}] Execution failed for {clean_key}: {err_msg}")
-            run_store.fallback_run(
+            await run_blocking(run_store.fallback_run,
                 run_id=run_id,
                 error_category="Data Ingestion Error",
                 reason=err_msg,
@@ -733,7 +734,7 @@ class DataLoaderAgent:
         except Exception as e:
             err_msg = str(e)
             logger.error(f"[{self.agent_name}] Execution failed for {clean_key}: {err_msg}")
-            run_store.fallback_run(
+            await run_blocking(run_store.fallback_run,
                 run_id=run_id,
                 error_category="Data Ingestion Error",
                 reason=err_msg,

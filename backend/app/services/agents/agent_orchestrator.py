@@ -1,6 +1,7 @@
 import logging
 import time
 from typing import Dict, Any, List, Optional
+from app.core.blocking import run_blocking
 from app.services.agents.ticket_classifier import ticket_classifier, ResolutionStep
 from app.services.agent_run_store import agent_run_store
 from app.services.jira_service import jira_service
@@ -56,7 +57,7 @@ class AgentOrchestrator:
 
         now = time.time()
         run_id = f"run_{issue_key}_{int(now)}"
-        agent_run_store.start_run(ticket_id=issue_key, summary=summary, priority="Medium")
+        await run_blocking(agent_run_store.start_run, ticket_id=issue_key, summary=summary, priority="Medium")
 
         sf_id = None
         sf_url = None
@@ -71,10 +72,10 @@ class AgentOrchestrator:
                     "Description": f"Jira Issue {issue_key}: {summary}",
                     "Status": "Open - Not Contacted"
                 }
-                res = salesforce_service.create_generic_record("Lead", lead_data)
+                res = await run_blocking(salesforce_service.create_generic_record, "Lead", lead_data)
             elif target_obj == "Account":
                 acc_data = {"Name": summary[:80], "Description": f"Ingested from Jira {issue_key}"}
-                res = salesforce_service.create_generic_record("Account", acc_data)
+                res = await run_blocking(salesforce_service.create_generic_record, "Account", acc_data)
             elif "cycle" in target_obj.lower() or "target" in target_obj.lower() or "cycle" in summary.lower() or "excel" in summary.lower():
                 target_obj = "Cycle_Plan__c"
                 from app.services.agents.data_loader_agent import data_loader_agent
@@ -97,7 +98,7 @@ class AgentOrchestrator:
                     "Name": summary[:80],
                     "Description": str(description)[:32000]
                 }
-                res = salesforce_service.create_generic_record(target_obj, rec_payload)
+                res = await run_blocking(salesforce_service.create_generic_record, target_obj, rec_payload)
 
             if not res.get("success"):
                 raise Exception(res.get("error", "Salesforce record creation failed verification"))
@@ -108,7 +109,7 @@ class AgentOrchestrator:
             logger.error(f"Salesforce live creation failed for {issue_key}: {e}")
             sf_id = None
             sf_url = f"{salesforce_service.base_lightning_url}/lightning/o/{target_obj}/home"
-            agent_run_store.fail_run(run_id, str(e))
+            await run_blocking(agent_run_store.fail_run, run_id, str(e))
             return {
                 "success": False,
                 "sf_id": None,
@@ -119,13 +120,13 @@ class AgentOrchestrator:
                 "autonomous": False
             }
 
-        agent_run_store.complete_run(
+        await run_blocking(agent_run_store.complete_run,
             run_id=run_id,
             tool_used=f"Autonomous Execution: create_{target_obj.lower()}_record",
             salesforce_id=sf_id,
             salesforce_url=sf_url
         )
-        agent_run_store.complete_approved_run(
+        await run_blocking(agent_run_store.complete_approved_run,
             ticket_id=issue_key,
             tool_used=f"Autonomous Execution: create_{target_obj.lower()}_record",
             salesforce_id=sf_id,
@@ -158,7 +159,7 @@ class AgentOrchestrator:
 
         # Re-check approval validity at execution time
         clean_key = issue_key.upper().strip()
-        staged_plan = approval_store.get_pending_plan(clean_key, include_resolved=True)
+        staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key, include_resolved=True)
         if plan.get("requires_approval") or (staged_plan and staged_plan.get("requires_approval")):
             if not staged_plan:
                 logger.error(f"[Orchestrator] Execution rejected: No staged approval record found for {clean_key}.")
@@ -205,7 +206,7 @@ class AgentOrchestrator:
                 return {"success": False, "status": "error", "verified": False, "error": error_msg, "issue_key": issue_key}
 
             # Verification SOQL readback (HARD RULE 7)
-            verification = access_verifier_service.verify_execution(plan)
+            verification = await run_blocking(access_verifier_service.verify_execution, plan)
             result_comment = access_comment_service.format_result_comment(plan, verification, actor=approver or "NexusOps Coordinator")
             await jira_service.add_comment(issue_key, result_comment)
 
@@ -313,7 +314,7 @@ class AgentOrchestrator:
                         obj_label = payload.get("object_label") or obj_name.replace("__c", "").replace("_", " ").title()
                         plural_label = payload.get("plural_label") or f"{obj_label}s"
                         api_name = payload.get("api_name") or obj_name or f"{obj_label.replace(' ', '_')}__c"
-                        res = salesforce_service.create_custom_object(
+                        res = await run_blocking(salesforce_service.create_custom_object,
                             object_label=obj_label,
                             plural_label=plural_label,
                             api_name=api_name,
@@ -334,7 +335,7 @@ class AgentOrchestrator:
                         f_type = payload.get("field_type") or "Text"
                         f_label = payload.get("field_label")
                         rel_to = payload.get("related_to_object")
-                        res = salesforce_service.create_custom_field_and_relationship(
+                        res = await run_blocking(salesforce_service.create_custom_field_and_relationship,
                             target_object=t_obj,
                             field_name=f_name,
                             field_type=f_type,
@@ -357,7 +358,7 @@ class AgentOrchestrator:
                         if not usr:
                             res = {"success": False, "error": "Missing username_or_email for reactivation"}
                         else:
-                            res = salesforce_service.reactivate_user(
+                            res = await run_blocking(salesforce_service.reactivate_user,
                                 username_or_email=usr,
                                 request_key=payload.get("request_key") or issue_key
                             )
@@ -402,7 +403,7 @@ class AgentOrchestrator:
                         if target_obj.lower() == "case" and not has_case_intent:
                             res = {"success": False, "error": "Policy Violation: Case creation without explicit ticket intent is blocked."}
                         else:
-                            res = salesforce_service.resolve_missing_field_and_create_record(
+                            res = await run_blocking(salesforce_service.resolve_missing_field_and_create_record,
                                 object_name=target_obj,
                                 missing_fields=missing_fields,
                                 record_data=record_data
@@ -417,7 +418,7 @@ class AgentOrchestrator:
                             primary_url = res["url"]
 
                     elif action == "CREATE_HEALTHCARE_DEMO_VISIT" or tool_name in ["create_healthcare_demo_visit", "salesforce_create_drug_demo_visit"]:
-                        res = salesforce_service.create_drug_demo_visit_record(
+                        res = await run_blocking(salesforce_service.create_drug_demo_visit_record,
                             doctor_name=payload.get("doctor_name") or payload.get("Doctor_Name__c") or "Physician",
                             location=payload.get("location") or payload.get("Location__c") or "Medical Center",
                             drug_product=payload.get("drug_product") or payload.get("Drug_Product__c") or "Therapeutic Product",
@@ -451,7 +452,7 @@ class AgentOrchestrator:
                                 if k not in ["action", "object_name", "search_field", "search_value", "record_id", "project_id", "issue_key"]
                             }
                         )
-                        res = salesforce_service.update_generic_record(
+                        res = await run_blocking(salesforce_service.update_generic_record,
                             object_name=target_obj,
                             update_data=u_fields,
                             search_field=s_field,
@@ -475,7 +476,7 @@ class AgentOrchestrator:
                         if "description" in record_data and "Description" not in record_data:
                             record_data["Description"] = record_data.pop("description")
                         record_data.setdefault("Name", summary[:80])
-                        res = salesforce_service.create_generic_record("Account", record_data)
+                        res = await run_blocking(salesforce_service.create_generic_record, "Account", record_data)
                         step_res["result"] = res
                         created_obj_type = "record"
                         obj_name = "Account"
@@ -497,7 +498,7 @@ class AgentOrchestrator:
                             record_data["Description"] = record_data.pop("description")
                         record_data.setdefault("LastName", f"Lead ({issue_key})")
                         record_data.setdefault("Company", f"Organization ({issue_key})")
-                        res = salesforce_service.create_generic_record("Lead", record_data)
+                        res = await run_blocking(salesforce_service.create_generic_record, "Lead", record_data)
                         step_res["result"] = res
                         created_obj_type = "record"
                         obj_name = "Lead"
@@ -511,7 +512,7 @@ class AgentOrchestrator:
                         if not has_case_intent:
                             res = {"success": False, "error": "Policy Violation: Case creation without explicit ticket intent is blocked."}
                         else:
-                            res = salesforce_service.create_case(
+                            res = await run_blocking(salesforce_service.create_case,
                                 subject=payload.get("Subject") or payload.get("subject") or summary,
                                 description=payload.get("Description") or payload.get("description") or str(description),
                                 priority=payload.get("Priority") or payload.get("priority") or "Medium",
@@ -598,11 +599,11 @@ class AgentOrchestrator:
         if created_obj_type == "custom_object":
             if salesforce_service.sf and salesforce_service._connected:
                 try:
-                    schema = salesforce_service.get_object_schema(obj_name)
+                    schema = await run_blocking(salesforce_service.get_object_schema, obj_name)
                     is_verified = bool(schema and not schema.get("mock") and schema.get("total_fields", 0) > 0)
                     if not is_verified:
                         dev_name = obj_name[:-3] if obj_name.endswith("__c") else obj_name
-                        q_res = salesforce_service.query(f"SELECT Id, DeveloperName FROM CustomObject WHERE DeveloperName = '{dev_name}'")
+                        q_res = await run_blocking(salesforce_service.query, f"SELECT Id, DeveloperName FROM CustomObject WHERE DeveloperName = '{dev_name}'")
                         is_verified = bool(q_res.get("records"))
                     verify_res = {
                         "verified": is_verified,
@@ -619,7 +620,7 @@ class AgentOrchestrator:
             target_obj_verify = custom_field_target or obj_name or "Account"
             if salesforce_service.sf and salesforce_service._connected:
                 try:
-                    schema = salesforce_service.get_object_schema(target_obj_verify)
+                    schema = await run_blocking(salesforce_service.get_object_schema, target_obj_verify)
                     expected_field = (custom_field_name or "").lower()
                     if expected_field and not expected_field.endswith("__c"):
                         expected_field_c = f"{expected_field}__c"
@@ -692,7 +693,7 @@ class AgentOrchestrator:
                 "results": executed_results
             }
 
-        notification_service.add_notification(
+        await run_blocking(notification_service.add_notification,
             ticket_id=issue_key,
             notif_type="approved",
             title=f"[APPROVED & EXECUTED] {summary}",
@@ -722,7 +723,7 @@ class AgentOrchestrator:
         try:
             await jira_service.update_status(issue_key, "Resolved")
             from app.services.approval_store import approval_store
-            approval_store.mark_execution_result(issue_key, verified=True, exec_result=res_dict)
+            await run_blocking(approval_store.mark_execution_result, issue_key, verified=True, exec_result=res_dict)
             await agent_run_store.mark_plan_executed(issue_key, res_dict)
         except Exception as sync_err:
             logger.warning(f"Note completing Jira/store transition for {issue_key}: {sync_err}")

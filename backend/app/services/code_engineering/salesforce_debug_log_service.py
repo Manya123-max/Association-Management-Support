@@ -10,6 +10,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone, timedelta
 
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.models.salesforce_runtime_models import (
     SalesforceDebugLogMetadata,
@@ -202,10 +203,10 @@ class SalesforceDebugLogService:
                 if salesforce_service.is_configured():
                     if not salesforce_service._connected:
                         try:
-                            salesforce_service.connect()
+                            await run_blocking(salesforce_service.connect)
                         except Exception as conn_err:
                             logger.warning(f"Salesforce connect failed during org context lookup: {conn_err}")
-                    health = salesforce_service.test_connection()
+                    health = await run_blocking(salesforce_service.test_connection)
                     is_connected = bool(health.get("connected", False))
                 elif self.is_mock_enabled():
                     is_connected = True
@@ -267,7 +268,7 @@ class SalesforceDebugLogService:
         # Connect live client if configured but not connected
         if salesforce_service.is_configured() and not salesforce_service._connected:
             try:
-                salesforce_service.connect()
+                await run_blocking(salesforce_service.connect)
             except Exception as e:
                 logger.warning(f"Salesforce connect attempt failed: {e}")
 
@@ -295,7 +296,7 @@ class SalesforceDebugLogService:
                 query += f"ORDER BY StartTime DESC LIMIT {limit}"
 
                 logger.info(f"Querying Salesforce ApexLog via Tooling API: {query}")
-                res = salesforce_service.sf.toolingexecute(f"query/?q={query}")
+                res = await run_blocking(salesforce_service.sf.toolingexecute, f"query/?q={query}")
                 records = res.get("records", [])
 
                 metadata_list = []
@@ -374,7 +375,7 @@ class SalesforceDebugLogService:
                 # In Salesforce Tooling API / REST API:
                 # Endpoint: /services/data/vXX.X/sobjects/ApexLog/{log_id}/Body/
                 logger.info(f"Downloading ApexLog body for {clean_log_id}")
-                body = salesforce_service.sf.restful(f"sobjects/ApexLog/{clean_log_id}/Body")
+                body = await run_blocking(salesforce_service.sf.restful, f"sobjects/ApexLog/{clean_log_id}/Body")
                 if isinstance(body, bytes):
                     body_text = body.decode("utf-8", errors="replace")
                 else:

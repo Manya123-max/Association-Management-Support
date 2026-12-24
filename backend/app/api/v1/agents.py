@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Body, Depends
 from typing import Dict, Any, List
+from app.core.blocking import run_blocking
 from app.core.auth import get_current_user, require_role
 from app.services.agents import (
     agent_orchestrator,
@@ -16,12 +17,12 @@ router = APIRouter(prefix="/agents", tags=["Multi-Agent Orchestration Engine"], 
 @router.get("", response_model=List[Dict[str, Any]])
 async def get_all_agents():
     """Returns telemetry status for all subagents matching frontend specifications."""
-    return agent_orchestrator.get_agent_status_summary()
+    return await run_blocking(agent_orchestrator.get_agent_status_summary)
 
 @router.get("/runs", response_model=Dict[str, Any])
 async def get_agent_runs():
     """Returns live agent run history from the in-memory run store (newest first)."""
-    runs = run_store.get_all_runs()
+    runs = await run_blocking(run_store.get_all_runs)
     total = len(runs)
     completed = sum(1 for r in runs if r.get("status") == "completed")
     running = sum(1 for r in runs if r.get("status") == "running")
@@ -41,18 +42,18 @@ async def get_agent_runs():
 @router.get("/performance", response_model=Dict[str, Any])
 async def get_autonomous_performance():
     """Returns live AI Autonomous Performance telemetry, success rate, fallback breakdown, and human guidance."""
-    return run_store.get_performance_statistics()
+    return await run_blocking(run_store.get_performance_statistics)
 
 @router.get("/runs/ticket/{ticket_id}", response_model=Dict[str, Any])
 async def get_agent_run_by_ticket(ticket_id: str):
     """Returns the most recent live agent run for a specific Jira ticket."""
     clean_id = ticket_id.upper()
-    run = run_store.get_run_by_ticket(clean_id)
+    run = await run_blocking(run_store.get_run_by_ticket, clean_id)
     if run:
         return {"found": True, **run}
 
     from app.services.approval_store import approval_store
-    pending = approval_store.get_pending_plan(clean_id)
+    pending = await run_blocking(approval_store.get_pending_plan, clean_id)
     if pending:
         return {
             "found": True,
@@ -74,7 +75,7 @@ async def get_agent_run_by_ticket(ticket_id: str):
 @router.get("/runs/{run_id}", response_model=Dict[str, Any])
 async def get_agent_run(run_id: str):
     """Returns a single agent run by run_id."""
-    run = run_store.get_run(run_id.upper())
+    run = await run_blocking(run_store.get_run, run_id.upper())
     if not run:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
     return run

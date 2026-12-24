@@ -1,70 +1,36 @@
 """
-Persistent store for real-time operational notifications.
-Tracks auto-resolved tickets, human approval requests, and manager actions.
+Operational notifications: auto-resolved tickets, approval requests and manager actions.
+
+Stored in Postgres and limited to the current tenant. These calls block: from async code, use
+run_blocking.
 """
-import os
-import json
+import logging
 import time
 import uuid
-import logging
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import delete, func, or_, select, update
+
+from app.db.session import SyncSessionLocal
+from app.models.db_models import ConsoleNotification
 
 logger = logging.getLogger(__name__)
 
-DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-NOTIFICATIONS_FILE = os.path.join(DATA_DIR, "notifications.json")
-OLD_NOTIFICATIONS_FILE = os.path.join(os.path.dirname(__file__), "notifications.json")
-MAX_NOTIFICATIONS = 200
-
-_notifications: List[Dict[str, Any]] = []
+MAX_NOTIFICATIONS = 200  # per tenant
+RECENT = 10              # a repeat of something this recent is not announced again
+APPROVAL_TYPES = ("approval-required", "approval_required")
 
 
-def _load_from_disk():
-    global _notifications
-    os.makedirs(DATA_DIR, exist_ok=True)
-    
-    # Auto-migrate legacy file if new one doesn't exist
-    if not os.path.exists(NOTIFICATIONS_FILE) and os.path.exists(OLD_NOTIFICATIONS_FILE):
-        try:
-            import shutil
-            shutil.copy2(OLD_NOTIFICATIONS_FILE, NOTIFICATIONS_FILE)
-            logger.info(f"Migrated legacy notifications.json to {NOTIFICATIONS_FILE}")
-        except Exception as e:
-            logger.warning(f"Could not migrate legacy notifications: {e}")
-
-    target_file = NOTIFICATIONS_FILE if os.path.exists(NOTIFICATIONS_FILE) else OLD_NOTIFICATIONS_FILE
-    if os.path.exists(target_file):
-        try:
-            with open(target_file, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, list):
-                    _notifications = loaded
-                    logger.info(f"Loaded {len(_notifications)} notifications from disk")
-        except Exception as e:
-            logger.warning(f"Could not load notifications from disk ({e}). Initializing clean state.")
-            _notifications = []
+def _newest_first(stmt):
+    return stmt.order_by(ConsoleNotification.timestamp.desc(), ConsoleNotification.id)
 
 
-def _save_to_disk():
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp_file = f"{NOTIFICATIONS_FILE}.tmp.{os.getpid()}"
-    try:
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(_notifications, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_file, NOTIFICATIONS_FILE)
-    except Exception as e:
-        logger.warning(f"Could not save notifications to disk: {e}")
-        if os.path.exists(tmp_file):
-            try:
-                os.remove(tmp_file)
-            except Exception:
-                pass
+def _as_dict(row: ConsoleNotification) -> Dict[str, Any]:
+    return {**row.data, "unread": row.unread}
 
 
-# Initialize on import
-_load_from_disk()
+def _for_ticket(ticket_id: str):
+    return func.upper(ConsoleNotification.ticket_id) == ticket_id
 
 
 class NotificationService:
@@ -86,15 +52,9 @@ class NotificationService:
         action_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """Creates and persists a new operational notification."""
-        global _notifications
         now = time.time()
-        notif_id = f"notif-{notif_type}-{ticket_id}-{int(now)}"
-
-        # Avoid immediate duplicate notifications for the same ticket, type and addressee
-        for existing in _notifications[:10]:
-            if (existing.get("ticketId") == ticket_id and existing.get("type") == notif_type
-                    and (existing.get("recipientEmail") or None) == (recipient_email or None)):
-                return existing
+        notif_id = f"notif-{notif_type}-{ticket_id}-{int(now)}-{uuid.uuid4().hex[:6]}"
+        addressee = (recipient_email or "").lower() or None
 
         notif = {
             "id": notif_id,
@@ -115,111 +75,113 @@ class NotificationService:
             "sfdcUrl": sfdc_url,
             "summary": summary or message,
             # When set, this notice is addressed to one person (e.g. an approver) rather than the whole console.
-            "recipientEmail": (recipient_email or "").lower() or None,
-            "recipient_email": (recipient_email or "").lower() or None,
+            "recipientEmail": addressee,
+            "recipient_email": addressee,
             "recipientName": recipient_name,
             "actionUrl": action_url
         }
 
-        _notifications.insert(0, notif)
-        while len(_notifications) > MAX_NOTIFICATIONS:
-            _notifications.pop()
-        _save_to_disk()
+        with SyncSessionLocal() as session:
+            # Avoid immediate duplicate notifications for the same ticket, type and addressee
+            for row in session.execute(_newest_first(select(ConsoleNotification)).limit(RECENT)).scalars():
+                if (row.ticket_id, row.notif_type, row.recipient_email) == (ticket_id, notif_type, addressee):
+                    return _as_dict(row)
+
+            session.add(ConsoleNotification(
+                id=notif_id, ticket_id=ticket_id, notif_type=notif_type,
+                recipient_email=addressee, unread=True, timestamp=now, data=notif,
+            ))
+            session.flush()
+            old = session.execute(
+                _newest_first(select(ConsoleNotification.id)).offset(MAX_NOTIFICATIONS)
+            ).scalars().all()
+            if old:
+                session.execute(delete(ConsoleNotification).where(ConsoleNotification.id.in_(old)))
+            session.commit()
         return notif
+
+    @staticmethod
+    def _list(limit: int, *where) -> List[Dict[str, Any]]:
+        with SyncSessionLocal() as session:
+            stmt = _newest_first(select(ConsoleNotification).where(*where)).limit(limit)
+            return [_as_dict(row) for row in session.execute(stmt).scalars()]
 
     def get_for_recipient(self, email: str, limit: int = 50) -> List[Dict[str, Any]]:
         """Notices addressed to one person, plus the unaddressed console-wide ones."""
-        _load_from_disk()
-        low = (email or "").lower()
-        items = [n for n in _notifications if not n.get("recipientEmail") or n.get("recipientEmail") == low]
-        return items[:limit]
+        return self._list(limit, or_(
+            ConsoleNotification.recipient_email.is_(None),
+            ConsoleNotification.recipient_email == (email or "").lower(),
+        ))
 
     def get_notifications(self, limit: int = 50, unread_only: bool = False) -> List[Dict[str, Any]]:
         """Returns notifications ordered newest first."""
-        _load_from_disk()
-        items = _notifications
-        if unread_only:
-            items = [n for n in items if n.get("unread")]
-        return items[:limit]
+        return self._list(limit, *([ConsoleNotification.unread.is_(True)] if unread_only else []))
+
+    @staticmethod
+    def _change(stmt) -> int:
+        with SyncSessionLocal() as session:
+            count = session.execute(stmt.execution_options(synchronize_session=False)).rowcount
+            session.commit()
+            return count
 
     def mark_as_read(self, notif_id: str) -> bool:
         """Marks a notification as read."""
-        for n in _notifications:
-            if n.get("id") == notif_id:
-                n["unread"] = False
-                _save_to_disk()
-                return True
-        return False
+        return self._change(
+            update(ConsoleNotification).where(ConsoleNotification.id == notif_id).values(unread=False)
+        ) > 0
 
     def mark_all_read(self) -> int:
         """Marks all notifications as read."""
-        count = 0
-        for n in _notifications:
-            if n.get("unread"):
-                n["unread"] = False
-                count += 1
-        if count > 0:
-            _save_to_disk()
-        return count
+        return self._change(
+            update(ConsoleNotification).where(ConsoleNotification.unread.is_(True)).values(unread=False)
+        )
 
     def get_unread_count(self) -> int:
         """Returns the number of unread notifications."""
-        _load_from_disk()
-        return sum(1 for n in _notifications if n.get("unread"))
+        with SyncSessionLocal() as session:
+            return session.execute(
+                select(func.count(ConsoleNotification.id)).where(ConsoleNotification.unread.is_(True))
+            ).scalar_one()
 
     def resolve_ticket_notifications(self, ticket_id: str) -> None:
-        """Removes or updates approval-required notifications for a ticket once resolved."""
-        global _notifications
+        """Turns a ticket's approval requests into resolved notices."""
         clean_id = (ticket_id or "").strip().upper()
         if not clean_id:
             return
-        modified = False
-        for n in _notifications:
-            if n.get("ticketId", "").upper() == clean_id or n.get("ticket_id", "").upper() == clean_id:
-                if n.get("type") in ("approval-required", "approval_required") or n.get("notif_type") in ("approval-required", "approval_required"):
-                    n["type"] = "auto-resolved"
-                    n["notif_type"] = "auto-resolved"
-                    n["title"] = f"[RESOLVED] {n.get('summary', clean_id)}"
-                    n["severity"] = "success"
-                    n["unread"] = False
-                    modified = True
-        if modified:
-            _save_to_disk()
+        with SyncSessionLocal() as session:
+            rows = session.execute(select(ConsoleNotification).where(
+                _for_ticket(clean_id), ConsoleNotification.notif_type.in_(APPROVAL_TYPES)
+            ).with_for_update()).scalars().all()
+            for row in rows:
+                row.notif_type = "auto-resolved"
+                row.unread = False
+                row.data = {
+                    **row.data,
+                    "type": "auto-resolved",
+                    "notif_type": "auto-resolved",
+                    "title": f"[RESOLVED] {row.data.get('summary', clean_id)}",
+                    "severity": "success",
+                }
+            session.commit()
 
     def clear_ticket_notifications(self, ticket_id: str) -> None:
         """Removes all notifications associated with a deleted Jira ticket."""
-        global _notifications
         clean_id = (ticket_id or "").strip().upper()
-        if not clean_id:
-            return
-        _load_from_disk()
-        initial_len = len(_notifications)
-        _notifications = [
-            n for n in _notifications 
-            if n.get("ticketId", "").upper() != clean_id and n.get("ticket_id", "").upper() != clean_id
-        ]
-        if len(_notifications) != initial_len:
-            _save_to_disk()
+        if clean_id:
+            self._change(delete(ConsoleNotification).where(_for_ticket(clean_id)))
 
     def sync_live_jira_notifications(self, valid_ticket_keys: set) -> None:
-        """Purges notifications for tickets that no longer exist in live Jira."""
-        global _notifications
+        """Purges week-old notifications for tickets that no longer exist in live Jira."""
         if not valid_ticket_keys:
             return
-        uppercase_valid = {k.upper() for k in valid_ticket_keys}
-        initial_len = len(_notifications)
-        _notifications = [
-            n for n in _notifications 
-            if (n.get("ticketId", "").upper() in uppercase_valid or n.get("ticket_id", "").upper() in uppercase_valid or (time.time() - n.get("timestamp", 0) < 86400 * 7))
-        ]
-        if len(_notifications) != initial_len:
-            _save_to_disk()
+        self._change(delete(ConsoleNotification).where(
+            func.upper(ConsoleNotification.ticket_id).not_in({k.upper() for k in valid_ticket_keys}),
+            ConsoleNotification.timestamp <= time.time() - 86400 * 7,
+        ))
 
     def clear_all_notifications(self) -> None:
-        """Clears all notifications from memory and disk."""
-        global _notifications
-        _notifications = []
-        _save_to_disk()
+        """Clears the current tenant's notifications."""
+        self._change(delete(ConsoleNotification))
 
 
 notification_service = NotificationService()

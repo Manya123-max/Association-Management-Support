@@ -28,6 +28,7 @@ from app.services.github_auth_service import github_auth_service
 from app.services.jira_service import jira_service
 from app.services.job_queue_service import job_queue_service
 from app.services.salesforce_service import salesforce_service
+from app.services.tenant_connection_service import tenant_connection_service
 
 logger = logging.getLogger("nexusops.connectors_api")
 router = APIRouter(prefix="/connectors", tags=["Platform Connectors"])
@@ -97,48 +98,6 @@ def _profile_redirect(provider: str, status_str: str, message: Optional[str] = N
     return RedirectResponse(url=target, status_code=302)
 
 
-async def restore_active_runtime_connectors(tenant_id: str = "tenant_default") -> None:
-    """Loads persisted DB connector tokens into runtime services on backend startup."""
-    try:
-        async with AsyncSessionLocal() as session:
-            stmt = select(PlatformConnection).where(
-                PlatformConnection.tenant_id == tenant_id,
-                PlatformConnection.status == "connected",
-            )
-            res = await session.execute(stmt)
-            rows = res.scalars().all()
-            for row in rows:
-                token = decrypt_secret(row.encrypted_access_token)
-                refresh_tok = decrypt_secret(row.encrypted_refresh_token)
-                if not token:
-                    continue
-                if row.provider == "salesforce" and row.instance_url:
-                    try:
-                        salesforce_service.set_runtime_oauth(
-                            row.instance_url,
-                            token,
-                            refresh_token=refresh_tok,
-                            env=row.environment or "sandbox",
-                            tenant_id=tenant_id,
-                        )
-                        logger.info(f"[Connectors] Restored runtime Salesforce OAuth connection for {tenant_id}.")
-                    except Exception as sf_err:
-                        logger.warning(f"[Connectors] Could not restore Salesforce runtime session: {sf_err}")
-                elif row.provider == "jira" and row.instance_url:
-                    auth_type = "bearer" if row.auth_method == "oauth2" else "basic"
-                    jira_service.set_runtime_credentials(
-                        base_url=row.instance_url,
-                        token=token,
-                        email=row.external_account_email,
-                        auth_type=auth_type,
-                        refresh_token=refresh_tok,
-                        tenant_id=tenant_id,
-                    )
-                    logger.info(f"[Connectors] Restored runtime Jira connection ({row.auth_method}) for {tenant_id}.")
-    except Exception as e:
-        logger.warning(f"[Connectors] Startup runtime connector restore skipped: {e}")
-
-
 class JiraTokenConnectRequest(BaseModel):
     site_url: str = Field(..., description="Jira Cloud site URL e.g. https://your-team.atlassian.net")
     email: str = Field(..., description="Atlassian account email")
@@ -197,7 +156,7 @@ async def list_platform_connectors(
             "instance_url": salesforce_service.base_lightning_url if env_configured else None,
             "external_org_id": None,
             "external_org_name": "Default Configured Org" if env_configured else None,
-            "external_account_email": settings.sf_username or None,
+            "external_account_email": (settings.sf_username or None) if env_configured else None,
             "scopes": ["api", "refresh_token", "id"] if env_configured else [],
             "last_verified_at": None,
             "oauth_ready": sf_oauth_ready,
@@ -415,13 +374,13 @@ async def salesforce_oauth_callback(
             conn.updated_at = utc_now()
             await session.commit()
 
+        tenant_connection_service.mark_stale(tenant_id)
         if instance_url and access_token:
-            salesforce_service.set_runtime_oauth(
+            salesforce_service.for_tenant(tenant_id).set_runtime_oauth(
                 instance_url,
                 access_token,
                 refresh_token=refresh_token,
                 env=env_name,
-                tenant_id=tenant_id,
             )
 
         return _profile_redirect("salesforce", "success", "Salesforce connected successfully.")
@@ -561,13 +520,13 @@ async def jira_oauth_callback(
             conn.updated_at = utc_now()
             await session.commit()
 
-        jira_service.set_runtime_credentials(
+        tenant_connection_service.mark_stale(tenant_id)
+        jira_service.for_tenant(tenant_id).set_runtime_credentials(
             base_url=api_base,
             token=access_token,
             email=ext_email,
             auth_type="bearer",
             refresh_token=refresh_token,
-            tenant_id=tenant_id,
         )
         return _profile_redirect("jira", "success", f"Connected to {site_name}.")
     except Exception as e:
@@ -636,7 +595,8 @@ async def connect_jira_with_token(
         conn.updated_at = utc_now()
         await session.commit()
 
-    jira_service.set_runtime_credentials(
+    tenant_connection_service.mark_stale(tenant_id)
+    jira_service.for_tenant(tenant_id).set_runtime_credentials(
         base_url=site_url,
         token=payload.api_token.strip(),
         email=payload.email.strip(),
@@ -724,9 +684,10 @@ async def disconnect_platform_connector(
             conn.updated_at = utc_now()
             await session.commit()
 
+    tenant_connection_service.mark_stale(tenant_id)
     if prov == "salesforce":
-        salesforce_service.clear_runtime_oauth()
+        salesforce_service.for_tenant(tenant_id).clear_runtime_oauth()
     elif prov == "jira":
-        jira_service.clear_runtime_credentials()
+        jira_service.for_tenant(tenant_id).clear_runtime_credentials()
 
     return {"success": True, "provider": prov, "status": "disconnected"}

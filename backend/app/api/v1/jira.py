@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query, Body, Depends, Request
 from typing import Dict, Any, Optional
+from app.core.blocking import run_blocking
 from app.core.auth import get_current_user, require_role
 from app.services.jira_service import jira_service
 from app.services.jira_mcp_service import jira_mcp_registry
@@ -95,7 +96,7 @@ async def transition_issue_status(
 async def check_salesforce_health():
     """Check connection health to Salesforce REST API."""
     from app.services.salesforce_service import salesforce_service
-    return salesforce_service.test_connection()
+    return await run_blocking(salesforce_service.test_connection)
 
 @router.post("/issues/{issue_key}/resolve-with-claude", response_model=Dict[str, Any])
 async def resolve_ticket_via_claude(

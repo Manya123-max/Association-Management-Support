@@ -1,6 +1,7 @@
 import re
 import logging
 from typing import Dict, Any, List
+from app.core.blocking import run_blocking
 from app.services.salesforce_service import salesforce_service
 from app.services.policy import policy_engine, PolicyViolationError, PolicyApprovalRequiredError
 
@@ -193,7 +194,7 @@ class OpsMCPToolRegistry:
                 req_key = arguments.get("request_key")
                 if not validate_non_empty(usr):
                     return {"success": False, "error": "username_or_email must be non-empty.", "code": "INVALID_INPUT"}
-                res = salesforce_service.update_generic_record(
+                res = await run_blocking(salesforce_service.update_generic_record,
                     object_name="User",
                     update_data=fields_to_update,
                     search_field="Username",
@@ -216,21 +217,21 @@ class OpsMCPToolRegistry:
                 if not validate_non_empty(last_name):
                     return {"success": False, "error": "last_name must be a non-empty string.", "code": "INVALID_INPUT"}
 
-                return salesforce_service.provision_user(email=email.strip(), last_name=last_name.strip(), profile_name=profile, request_key=req_key)
+                return await run_blocking(salesforce_service.provision_user, email=email.strip(), last_name=last_name.strip(), profile_name=profile, request_key=req_key)
 
             elif tool_name == "ops_reactivate_user":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 req_key = arguments.get("request_key")
                 if not validate_non_empty(usr):
                     return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
-                return salesforce_service.reactivate_user(username_or_email=usr.strip(), request_key=req_key)
+                return await run_blocking(salesforce_service.reactivate_user, username_or_email=usr.strip(), request_key=req_key)
 
             elif tool_name == "ops_deactivate_user":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 req_key = arguments.get("request_key")
                 if not validate_non_empty(usr):
                     return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
-                return salesforce_service.deactivate_user(username_or_email=usr.strip(), request_key=req_key)
+                return await run_blocking(salesforce_service.deactivate_user, username_or_email=usr.strip(), request_key=req_key)
 
             elif tool_name == "ops_assign_permission_set":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
@@ -240,7 +241,7 @@ class OpsMCPToolRegistry:
                     return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
                 if not validate_non_empty(ps_name):
                     return {"success": False, "error": "permission_set_name must be a non-empty string.", "code": "INVALID_INPUT"}
-                return salesforce_service.assign_permission_set(username_or_email=usr.strip(), permission_set_name=ps_name.strip(), request_key=req_key)
+                return await run_blocking(salesforce_service.assign_permission_set, username_or_email=usr.strip(), permission_set_name=ps_name.strip(), request_key=req_key)
 
             elif tool_name == "ops_remove_permission_set":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
@@ -250,7 +251,7 @@ class OpsMCPToolRegistry:
                     return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
                 if not validate_non_empty(ps_name):
                     return {"success": False, "error": "permission_set_name must be a non-empty string.", "code": "INVALID_INPUT"}
-                return salesforce_service.remove_permission_set(username_or_email=usr.strip(), permission_set_name=ps_name.strip(), request_key=req_key)
+                return await run_blocking(salesforce_service.remove_permission_set, username_or_email=usr.strip(), permission_set_name=ps_name.strip(), request_key=req_key)
 
             elif tool_name == "ops_assign_permission_set_license":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
@@ -260,7 +261,7 @@ class OpsMCPToolRegistry:
                     return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
                 if not validate_non_empty(lic_name):
                     return {"success": False, "error": "license_developer_name must be a non-empty string.", "code": "INVALID_INPUT"}
-                return salesforce_service.assign_permission_set_license(username_or_email=usr.strip(), license_developer_name=lic_name.strip(), request_key=req_key)
+                return await run_blocking(salesforce_service.assign_permission_set_license, username_or_email=usr.strip(), license_developer_name=lic_name.strip(), request_key=req_key)
 
             elif tool_name == "ops_reset_password":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username")
@@ -271,7 +272,7 @@ class OpsMCPToolRegistry:
                     return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
                 if not validate_non_empty(new_pwd):
                     return {"success": False, "error": "new_password must be a non-empty string.", "code": "INVALID_INPUT"}
-                return salesforce_service.reset_user_password(
+                return await run_blocking(salesforce_service.reset_user_password,
                     username_or_email=usr.strip(),
                     new_password=new_pwd,
                     require_change_on_login=chg_on_login,
@@ -286,7 +287,7 @@ class OpsMCPToolRegistry:
                     return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
                 if not validate_non_empty(lic_name):
                     return {"success": False, "error": "license_developer_name must be a non-empty string.", "code": "INVALID_INPUT"}
-                return salesforce_service.remove_permission_set_license(username_or_email=usr.strip(), license_developer_name=lic_name.strip(), request_key=req_key)
+                return await run_blocking(salesforce_service.remove_permission_set_license, username_or_email=usr.strip(), license_developer_name=lic_name.strip(), request_key=req_key)
 
             else:
                 return {"success": False, "error": f"Unknown Ops MCP tool '{tool_name}'", "code": "UNKNOWN_TOOL"}

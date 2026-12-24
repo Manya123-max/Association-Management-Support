@@ -121,7 +121,7 @@ class JiraWebhookService:
                 synced_at=utc_now(),
                 raw_jira_fields=parsed["raw_jira_fields"]
             ).on_conflict_do_update(
-                index_elements=["id"],
+                index_elements=["id", "tenant_id"],
                 set_={
                     "summary": parsed["summary"],
                     "description": parsed["description"],

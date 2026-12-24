@@ -20,6 +20,8 @@ from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notification
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 from app.services.email_service import email_service
+from app.services.tenant_connection_service import TenantConnectionUnavailable, tenant_connection_service
+from app.core.tenant_context import DEFAULT_TENANT_ID
 
 logging.basicConfig(
     level=logging.INFO,
@@ -30,7 +32,11 @@ logger = logging.getLogger("nexusops")
 from sqlalchemy import text
 import asyncio
 
+from app.core.blocking import run_blocking
+from app.core.tenant_context import tenant_scope
+from app.db.json_state_import import import_json_state
 from app.db.session import async_engine, Base
+from app.db.tenant_schema import add_tenant_to_ticket_data
 import app.models.db_models
 
 @asynccontextmanager
@@ -62,6 +68,8 @@ async def lifespan(app: FastAPI):
             if last_error is not None:
                 raise last_error
 
+            async with async_engine.begin() as conn:
+                await conn.run_sync(add_tenant_to_ticket_data)
             async with async_engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
                 alter_statements = [
@@ -96,7 +104,9 @@ async def lifespan(app: FastAPI):
             from app.services.tenant_repository_service import tenant_repository_service
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
-            await connectors.restore_active_runtime_connectors("tenant_default")
+            with tenant_scope(DEFAULT_TENANT_ID):
+                await run_blocking(import_json_state)
+            await tenant_connection_service.ensure_loaded(DEFAULT_TENANT_ID)
     except Exception as e:
         # Without a schema nothing can be stored, so make this impossible to miss in the logs.
         logger.error(
@@ -137,6 +147,11 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan
 )
+
+@app.exception_handler(TenantConnectionUnavailable)
+async def tenant_connection_unavailable(request: Request, exc: TenantConnectionUnavailable):
+    return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"detail": str(exc)})
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """

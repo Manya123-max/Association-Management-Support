@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.core.blocking import run_blocking
 from app.models.db_models import CodeExecutionTask, GitHubRepository
 from app.services.approval_store import approval_store
 
@@ -558,7 +559,7 @@ class SandboxExecutionService:
             raise ValueError("Approved plan must contain a valid plan_hash.")
 
         # Re-verify approval status in approval store
-        appr_record = approval_store.get_approval(ticket_id)
+        appr_record = await run_blocking(approval_store.get_approval, ticket_id)
         if not appr_record or appr_record.get("status") != "APPROVED" or appr_record.get("plan_hash") != plan_hash:
             raise SandboxSecurityError(
                 f"Execution denied: Ticket {ticket_id} does not have a verified, active approval matching plan hash {plan_hash[:8]}."

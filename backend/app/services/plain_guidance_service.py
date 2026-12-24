@@ -22,6 +22,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.core.tenant_context import DEFAULT_TENANT_ID
 from app.services.salesforce_service import salesforce_service
 from app.services.jira_service import jira_service
 from app.services.policy import PolicyEngine, PolicyDecision
@@ -1039,7 +1040,7 @@ class PlainGuidanceService:
     def _sanitize_and_validate_links(self, guide: ManualGuideResponse) -> ManualGuideResponse:
         """Validates that all emitted links point to real, verified Salesforce or Jira domains."""
         base_sf = (salesforce_service.instance_url or salesforce_service.base_lightning_url).rstrip("/")
-        base_jira = (getattr(settings, "jira_base_url", "") or "").rstrip("/")
+        base_jira = jira_service.base_url
         prefixes = [p for p in (base_sf, base_jira, "https://login.salesforce.com") if p]
         allowed_prefixes = tuple(dict.fromkeys(prefixes))
 
@@ -1326,6 +1327,9 @@ class PlainGuidanceService:
         comments_sig = len(comments)
         repo_sig = repo_context["repo_name"] if repo_context else "no_repo"
         cache_source = f"{clean_key}:{summary}:{description}:{ticket_status}:{reporter}:{comments_sig}:{facts['needs_approval']}:{len(similar_tickets)}:{repo_sig}"
+        if tenant_id != DEFAULT_TENANT_ID:
+            # Two tenants can both have a KAN-1. The default tenant keeps its existing keys.
+            cache_source = f"{tenant_id}:{cache_source}"
         cache_hash = hashlib.sha256(cache_source.encode("utf-8")).hexdigest()
 
         if cache_hash in self._cache:

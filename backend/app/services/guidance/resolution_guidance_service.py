@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional
 import numpy as np
 
+from app.core.tenant_context import current_tenant_id
 from app.models.playbook_models import (
     ResolutionGuidanceResponse,
     TimingEstimation,
@@ -218,7 +219,8 @@ class ResolutionGuidanceService:
                 from app.services.code_engineering import apex_code_context_service
                 apex_res = await apex_code_context_service.investigate_ticket(
                     ticket_id=clean_key,
-                    ticket_context=ticket_data or {"summary": summary, "description": description, "task_category": task_category}
+                    ticket_context=ticket_data or {"summary": summary, "description": description, "task_category": task_category},
+                    tenant_id=current_tenant_id()
                 )
                 apex_context_dict = apex_res.model_dump()
             except Exception as e:

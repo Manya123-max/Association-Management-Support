@@ -73,6 +73,9 @@ from app.services.jira_milestone_service import (
     jira_milestone_service
 )
 from app.services.github_service import github_service
+from app.db.session import SyncSessionLocal
+from app.models.db_models import PlanApproval, StagedPlan
+from sqlalchemy import delete
 from app.api.v1.code_execution import format_pull_request_body
 
 
@@ -110,19 +113,20 @@ def sandbox_service(tmp_path):
         shutil.rmtree(base_dir, ignore_errors=True)
 
 
+def _forget_plans():
+    with SyncSessionLocal() as session:
+        session.execute(delete(StagedPlan))
+        session.execute(delete(PlanApproval))
+        session.commit()
+
+
 @pytest.fixture(autouse=True)
 def clean_stores():
-    approval_store._pending_plans.clear()
-    approval_store._resolved_plans.clear()
-    approval_store._approvals.clear()
-    approval_store._used_hashes.clear()
+    _forget_plans()
     jira_milestone_service.clear_cache()
     set_execution_context(actor="operator", env="sandbox")
     yield
-    approval_store._pending_plans.clear()
-    approval_store._resolved_plans.clear()
-    approval_store._approvals.clear()
-    approval_store._used_hashes.clear()
+    _forget_plans()
     jira_milestone_service.clear_cache()
 
 

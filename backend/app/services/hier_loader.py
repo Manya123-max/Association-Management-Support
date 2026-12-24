@@ -7,6 +7,7 @@ in-memory ID mapping, external ID lookups, and multi-layer readback verification
 
 import logging
 from typing import Dict, Any, List, Optional
+from app.core.blocking import run_blocking
 from app.services.topological_data_planner import topological_data_planner, TopologicalDataPlanner
 from app.services.relational_graph_builder import relational_graph_builder, RelationalGraphBuilder
 from app.services.relational_validator import relational_validator, RelationalValidator
@@ -88,7 +89,7 @@ class HierarchicalLoader:
                             continue
                         clean_rec[k] = v
 
-                    res = salesforce_service.create_generic_record(obj_name, clean_rec)
+                    res = await run_blocking(salesforce_service.create_generic_record, obj_name, clean_rec)
                     sf_id = res.get("salesforce_id") or res.get("id")
                     if sf_id:
                         created_ids.append(sf_id)
@@ -116,7 +117,7 @@ class HierarchicalLoader:
             failed_count += layer_fails
 
         # Readback verification
-        verification = self.verifier.verify_execution({"layer_results": layer_results})
+        verification = await run_blocking(self.verifier.verify_execution, {"layer_results": layer_results})
         first_id = None
         first_url = None
         for lr in layer_results.values():

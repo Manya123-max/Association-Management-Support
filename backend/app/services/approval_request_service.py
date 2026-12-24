@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import desc, select
 
+from app.core.tenant_context import current_tenant_id
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.approver_models import Approver, ApproverDirectory
@@ -331,6 +333,7 @@ class ApprovalRequestService:
                     related_type="approval_request",
                     related_id=request_id,
                     dedupe_key=f"approval_request:{request_id}:{(approver.email or '').lower()}",
+                    tenant_id=current_tenant_id(),
                 )
                 if queued.get("queued"):
                     delivery["email"] += 1
@@ -338,7 +341,7 @@ class ApprovalRequestService:
                 delivery["errors"].append(f"Email for {approver.name}: {e}")
 
             try:
-                notification_service.add_notification(
+                await run_blocking(notification_service.add_notification,
                     ticket_id=issue_key,
                     notif_type="approval-required",
                     title=f"Your approval is needed: {title}"[:200],
@@ -521,8 +524,9 @@ class ApprovalRequestService:
                 related_type="approval_request",
                 related_id=result["request_id"],
                 dedupe_key=f"approval_decision:{result['request_id']}",
+                tenant_id=current_tenant_id(),
             )
-            notification_service.add_notification(
+            await run_blocking(notification_service.add_notification,
                 ticket_id=result["ticket_id"],
                 notif_type="approved" if result["status"] == APPROVED else "rejected",
                 title=f"Your request on {result['ticket_id']} was "

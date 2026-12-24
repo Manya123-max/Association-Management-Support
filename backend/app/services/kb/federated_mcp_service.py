@@ -6,11 +6,13 @@ import json
 import base64
 import logging
 import xml.etree.ElementTree as ET
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timezone
 
 import httpx
 from app.config import settings
+from app.core.tenant_context import DEFAULT_TENANT_ID, current_tenant_id
+from app.services.jira_service import jira_service
 
 logger = logging.getLogger("federated_mcp_service")
 logger.setLevel(logging.INFO)
@@ -20,6 +22,22 @@ logger.setLevel(logging.INFO)
 # Documents are cached strictly in RAM for the lifetime of that ticket session.
 # Zero-Copy Guarantee: No documents, spreadsheets, or code are written to disk.
 # ==============================================================================
+def _tenant_session(session_id: str) -> str:
+    """Session ids are often a ticket key, which two tenants can share."""
+    return f"{current_tenant_id()}:{session_id}"
+
+
+def _confluence_credentials() -> Tuple[str, str, str]:
+    """Base address, account and token. The ones in .env belong to the default tenant only."""
+    if current_tenant_id() != DEFAULT_TENANT_ID:
+        return "", "", ""
+    return (
+        settings.confluence_base_url or settings.jira_base_url,
+        settings.confluence_user_email or settings.jira_user_email,
+        settings.confluence_api_token or settings.jira_api_token,
+    )
+
+
 class EphemeralSessionCache:
     """
     In-memory, session-scoped ephemeral document store.
@@ -36,6 +54,7 @@ class EphemeralSessionCache:
         """Stores a document ephemerally in RAM under the active ticket session."""
         ttl = ttl_seconds if ttl_seconds is not None else self._default_ttl
         expire_at = time.time() + ttl
+        session_id = _tenant_session(session_id)
         if session_id not in self._store:
             self._store[session_id] = {}
         self._store[session_id][key] = (doc_data, expire_at)
@@ -43,6 +62,7 @@ class EphemeralSessionCache:
 
     def get(self, session_id: str, key: str) -> Optional[Dict[str, Any]]:
         """Retrieves a document from the session RAM cache if not expired."""
+        session_id = _tenant_session(session_id)
         if session_id not in self._store:
             return None
         item = self._store[session_id].get(key)
@@ -57,7 +77,7 @@ class EphemeralSessionCache:
 
     def clear_session(self, session_id: str) -> int:
         """Purges all cached documents for a ticket session upon completion."""
-        purged = len(self._store.pop(session_id, {}))
+        purged = len(self._store.pop(_tenant_session(session_id), {}))
         logger.info(f"[EphemeralCache] Zero-Copy Purge: Evicted {purged} documents from session '{session_id}'.")
         return purged
 
@@ -532,9 +552,7 @@ class FederatedMCPToolRegistry:
         matched = []
 
         # 1. Search live Confluence Cloud REST API if configured
-        confluence_base = settings.confluence_base_url or settings.jira_base_url
-        user_email = settings.confluence_user_email or settings.jira_user_email
-        api_token = settings.confluence_api_token or settings.jira_api_token
+        confluence_base, user_email, api_token = _confluence_credentials()
 
         if confluence_base and user_email and api_token:
             try:
@@ -590,7 +608,7 @@ class FederatedMCPToolRegistry:
                     "category": p["category"],
                     "sop_code": p["sop_code"],
                     "last_updated": p["last_updated"],
-                    "url": f"{settings.jira_base_url}/wiki/spaces/{p['space_key']}/pages/{p['page_id']}",
+                    "url": f"{jira_service.base_url}/wiki/spaces/{p['space_key']}/pages/{p['page_id']}",
                     "source": "In-Situ Enterprise SOP"
                 })
             if len(matched) >= limit:
@@ -623,9 +641,7 @@ class FederatedMCPToolRegistry:
 
         # 2. If not found in in-situ, fetch from live Confluence Cloud
         if not target_page:
-            confluence_base = settings.confluence_base_url or settings.jira_base_url
-            user_email = settings.confluence_user_email or settings.jira_user_email
-            api_token = settings.confluence_api_token or settings.jira_api_token
+            confluence_base, user_email, api_token = _confluence_credentials()
             if confluence_base and user_email and api_token:
                 try:
                     auth_str = base64.b64encode(f"{user_email}:{api_token}".encode("utf-8")).decode("utf-8")
@@ -822,7 +838,7 @@ class FederatedMCPToolRegistry:
             try:
                 from app.db.session import AsyncSessionLocal
                 from app.services.github_service import github_service
-                t_id = tenant_id or "tenant_default"
+                t_id = tenant_id or current_tenant_id()
                 async with AsyncSessionLocal() as db_session:
                     live_matches = await github_service.search_code(
                         session=db_session,
@@ -895,7 +911,7 @@ class FederatedMCPToolRegistry:
             try:
                 from app.db.session import AsyncSessionLocal
                 from app.services.github_service import github_service
-                t_id = tenant_id or "tenant_default"
+                t_id = tenant_id or current_tenant_id()
                 async with AsyncSessionLocal() as db_session:
                     live_res = await github_service.get_file_content(
                         session=db_session,

@@ -2,11 +2,11 @@ import asyncio
 import time
 import json
 import logging
-from typing import AsyncGenerator, Dict, Any
+from typing import Any, AsyncGenerator, Dict, NamedTuple, Set
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import StreamingResponse
 from app.core.auth import get_current_user
-from app.config import settings
+from app.core.tenant_context import current_tenant_id
 from app.db.session import AsyncSessionLocal
 from app.services.project_discovery_service import project_discovery_service
 from app.services.jira_service import jira_service
@@ -16,23 +16,32 @@ logger.setLevel(logging.INFO)
 
 router = APIRouter(prefix="", tags=["Real-time Push & Sync Status"], dependencies=[Depends(get_current_user)])
 
-subscriber_queues = set()
+class _Subscriber(NamedTuple):
+    tenant_id: str
+    loop: asyncio.AbstractEventLoop
+    queue: asyncio.Queue
+
+
+subscribers: Set[_Subscriber] = set()
+
+
+def _offer(queue: asyncio.Queue, item: str) -> None:
+    if queue.full():
+        queue.get_nowait()  # drop the oldest, so a slow browser cannot use unbounded memory
+    queue.put_nowait(item)
+
 
 def broadcast_event(event_type: str, payload: dict):
-    """Broadcast real-time SSE payload to all connected frontend clients."""
+    """Pushes an event to the current tenant's open consoles. Safe to call from any thread."""
+    tenant_id = current_tenant_id()
     data_str = json.dumps({"type": event_type, "data": payload, "timestamp": time.time()})
-    for q in list(subscriber_queues):
+    for sub in list(subscribers):
+        if sub.tenant_id != tenant_id:
+            continue
         try:
-            q.put_nowait(data_str)
-        except asyncio.QueueFull:
-            # Drop oldest item to keep bounded memory for slow consumers
-            try:
-                q.get_nowait()
-                q.put_nowait(data_str)
-            except Exception:
-                subscriber_queues.discard(q)
-        except Exception as e:
-            logger.warning(f"Error publishing SSE event: {e}")
+            sub.loop.call_soon_threadsafe(_offer, sub.queue, data_str)
+        except RuntimeError:  # its event loop has closed
+            subscribers.discard(sub)
 
 @router.get("/events/stream")
 async def sse_event_stream(request: Request):
@@ -41,7 +50,8 @@ async def sse_event_stream(request: Request):
     Pushes real-time updates for ticket creations, updates, project changes, and sync status.
     """
     queue = asyncio.Queue(maxsize=200)
-    subscriber_queues.add(queue)
+    subscriber = _Subscriber(current_tenant_id(), asyncio.get_running_loop(), queue)
+    subscribers.add(subscriber)
 
     async def event_generator() -> AsyncGenerator[str, None]:
         try:
@@ -55,7 +65,7 @@ async def sse_event_stream(request: Request):
                 except asyncio.TimeoutError:
                     yield ": keep-alive heartbeat\n\n"
         finally:
-            subscriber_queues.discard(queue)
+            subscribers.discard(subscriber)
 
     return StreamingResponse(
         event_generator(),
@@ -94,7 +104,7 @@ async def get_sync_status():
     except Exception as e:
         logger.warning(f"Database query skipped during sync status check: {e}")
 
-    site_domain = (getattr(settings, "jira_base_url", "") or "").strip()
+    site_domain = jira_service.base_url
     clean_domain = site_domain.replace("https://", "").replace("http://", "").split("/")[0]
 
     return {

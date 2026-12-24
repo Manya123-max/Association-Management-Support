@@ -1,5 +1,6 @@
 import logging
 from typing import Dict, Any, Optional
+from app.core.blocking import run_blocking
 from app.services.salesforce_service import salesforce_service
 from app.services.project_context_service import project_context_service
 
@@ -29,7 +30,7 @@ class IdentityAccessAgent:
         if task_action in ["deactivate_user", "OPS_DEACTIVATE_USER"]:
             if not usr:
                 return {"success": False, "error": "Missing username_or_email for deactivation"}
-            res = salesforce_service.deactivate_user(username_or_email=usr, request_key=req_key)
+            res = await run_blocking(salesforce_service.deactivate_user, username_or_email=usr, request_key=req_key)
             sf_id = res.get("salesforce_id") or res.get("id") or usr
             sf_url = f"{instance_url}/lightning/setup/ManageUsers/page?address=%2F{sf_id}%3Fnoredirect%3D1" if sf_id.startswith("005") else None
             return {
@@ -49,7 +50,7 @@ class IdentityAccessAgent:
                 return {"success": False, "error": "Missing username_or_email for permission set assignment"}
             if not perm_set:
                 return {"success": False, "error": "Missing permission_set_name for assignment. Cannot proceed without explicit permission set."}
-            res = salesforce_service.assign_permission_set(username_or_email=usr, permission_set_name=perm_set, request_key=req_key)
+            res = await run_blocking(salesforce_service.assign_permission_set, username_or_email=usr, permission_set_name=perm_set, request_key=req_key)
             sf_id = res.get("salesforce_id") or res.get("id") or res.get("assignment_id")
             ps_id = res.get("permission_set_id")
             sf_url = f"{instance_url}/lightning/setup/PermSets/page?address=%2F{ps_id or sf_id}%3Fnoredirect%3D1" if (ps_id or sf_id) else None
@@ -73,7 +74,7 @@ class IdentityAccessAgent:
         elif task_action in ["ASSIGN_LICENSE", "ops_assign_permission_set_license"]:
             if not usr or not license_name:
                 return {"success": False, "error": "Missing user or license_developer_name"}
-            res = salesforce_service.assign_permission_set_license(username_or_email=usr, license_developer_name=license_name, request_key=req_key)
+            res = await run_blocking(salesforce_service.assign_permission_set_license, username_or_email=usr, license_developer_name=license_name, request_key=req_key)
             sf_id = res.get("salesforce_id") or res.get("id")
             return {
                 "success": res.get("success", False),
@@ -93,7 +94,7 @@ class IdentityAccessAgent:
             if not email:
                 email = f"{str(first_name).lower().strip()}.{str(last_name).lower().strip()}@dev-ed.com"
             profile_name = payload.get("profile_name", "Standard User")
-            res = salesforce_service.provision_user(email=email, last_name=last_name, profile_name=profile_name, request_key=req_key)
+            res = await run_blocking(salesforce_service.provision_user, email=email, last_name=last_name, profile_name=profile_name, request_key=req_key)
             sf_id = res.get("salesforce_id") or res.get("id") or res.get("user_id")
             sf_url = res.get("url") or (f"{instance_url}/lightning/setup/ManageUsers/page?address=%2F{sf_id}%3Fnoredirect%3D1" if (sf_id and str(sf_id).startswith("005")) else None)
             return {
@@ -112,7 +113,7 @@ class IdentityAccessAgent:
         elif task_action in ["RESET_PASSWORD", "OPS_RESET_PASSWORD", "reset_password", "ops_reset_password"]:
             if not usr:
                 return {"success": False, "error": "Missing username_or_email for password reset"}
-            res = salesforce_service.reset_user_password(
+            res = await run_blocking(salesforce_service.reset_user_password,
                 username_or_email=usr,
                 new_password=payload.get("new_password"),
                 require_change_on_login=payload.get("require_change_on_login", True),
@@ -137,7 +138,7 @@ class IdentityAccessAgent:
             if not usr:
                 return {"success": False, "error": "Missing username_or_email for user unlock"}
             if hasattr(salesforce_service, "unlock_user"):
-                res = salesforce_service.unlock_user(username_or_email=usr, request_key=req_key)
+                res = await run_blocking(salesforce_service.unlock_user, username_or_email=usr, request_key=req_key)
                 sf_id = res.get("user_id") or res.get("salesforce_id") or res.get("id")
                 sf_url = res.get("url") or (f"{instance_url}/lightning/r/User/{sf_id}/view" if (sf_id and str(sf_id).startswith("005")) else None)
                 return {
@@ -153,7 +154,7 @@ class IdentityAccessAgent:
                     "message": res.get("message") or (f"Unlocked user '{usr}' in Salesforce." if res.get("success") else res.get("error"))
                 }
 
-            user_info = salesforce_service.query_user(usr)
+            user_info = await run_blocking(salesforce_service.query_user, usr)
             if not user_info.get("found"):
                 return {"success": False, "error": f"User '{usr}' not found in Salesforce for unlock"}
             user_rec = user_info.get("user") or {}
@@ -162,12 +163,12 @@ class IdentityAccessAgent:
 
             if salesforce_service.sf and salesforce_service._connected:
                 try:
-                    ul_res = salesforce_service.sf.query(f"SELECT Id, IsFrozen, IsPasswordLocked FROM UserLogin WHERE UserId = '{user_id}' LIMIT 1")
+                    ul_res = await run_blocking(salesforce_service.sf.query, f"SELECT Id, IsFrozen, IsPasswordLocked FROM UserLogin WHERE UserId = '{user_id}' LIMIT 1")
                     records = ul_res.get("records", [])
                     if not records:
                         return {"success": False, "error": f"UserLogin record not found for user '{usr}' ({user_id})"}
                     ul_id = records[0]["Id"]
-                    salesforce_service.sf.UserLogin.update(ul_id, {"IsFrozen": False, "IsPasswordLocked": False})
+                    await run_blocking(salesforce_service.sf.UserLogin.update, ul_id, {"IsFrozen": False, "IsPasswordLocked": False})
                     return {
                         "success": True,
                         "agent_name": "IdentityAccessAgent",

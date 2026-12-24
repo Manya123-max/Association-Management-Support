@@ -2,6 +2,7 @@ import logging
 import asyncio
 import re
 from typing import Dict, Any, Optional
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.services.salesforce_service import salesforce_service, _escape_soql_literal
 from app.services.jira_service import jira_service
@@ -167,7 +168,7 @@ class ClaudeAgentService:
             elif tool_name in ["jira_get_attachment_text"]:
                 return await jira_service.get_attachment(args.get("issue_key", ""), args.get("attachment_id", ""))
             elif tool_name in ["sf_describe_object", "describe_salesforce_object", "salesforce_get_schema"]:
-                return salesforce_service.get_object_schema(args.get("object_name", "Account"))
+                return await run_blocking(salesforce_service.get_object_schema, args.get("object_name", "Account"))
             elif tool_name in ["sf_query", "soql_query"]:
                 soql = args.get("soql") or args.get("query", "")
                 from app.services.salesforce_mcp_service import salesforce_mcp_registry
@@ -177,15 +178,15 @@ class ClaudeAgentService:
                 return await salesforce_mcp_registry.execute_tool("report_aggregate", args)
             elif tool_name in ["sf_find_user", "ops_query_user"]:
                 search_term = args.get("search_term") or args.get("username_or_email", "")
-                return salesforce_service.query_user(search_term)
+                return await run_blocking(salesforce_service.query_user, search_term)
             elif tool_name in ["sf_find_permission_set", "query_permission_set"]:
                 pname = args.get("perm_set_name") or args.get("permission_set_name", "")
                 if not salesforce_service.sf or not salesforce_service._connected:
-                    salesforce_service.connect()
+                    await run_blocking(salesforce_service.connect)
                 if salesforce_service.sf:
                     safe_pname = _escape_soql_literal(pname)
                     soql = f"SELECT Id, Name, Label FROM PermissionSet WHERE Name = '{safe_pname}' OR Label = '{safe_pname}'"
-                    return salesforce_service.sf.query(soql)
+                    return await run_blocking(salesforce_service.sf.query, soql)
                 return {"error": "Salesforce not connected"}
             else:
                 return {"error": f"Unknown read tool {tool_name}"}
@@ -211,7 +212,7 @@ class ClaudeAgentService:
                 from app.services.access_plan_builder_service import access_plan_builder_service
                 project_id = project_context_service.resolve_project_id(issue_key)
                 project_config = project_context_service.get_project_config(project_id)
-                res = access_resolver_service.resolve(req, project_config)
+                res = await run_blocking(access_resolver_service.resolve, req, project_config)
                 plan = access_plan_builder_service.build_plan(issue_key, req, res, project_config)
                 return {
                     "success": True,
@@ -652,7 +653,7 @@ class ClaudeAgentService:
             if is_explicit_case_intent(summary, desc_lower):
                 tool_used = "create_salesforce_case"
             else:
-                run_store.fail_run(run_id, "No operational capability matched and NO_EXPLICIT_CASE_INTENT.")
+                await run_blocking(run_store.fail_run, run_id, "No operational capability matched and NO_EXPLICIT_CASE_INTENT.")
                 return {
                     "status": "error",
                     "run_id": run_id,
@@ -665,7 +666,7 @@ class ClaudeAgentService:
         pol_res = policy_engine.evaluate(mcp_name, mcp_args, {"actor": "agent", "env": "sandbox"})
 
         if pol_res["decision"] == PolicyDecision.DENY:
-            run_store.fail_run(run_id, pol_res.get("reason", "Policy blocked execution"))
+            await run_blocking(run_store.fail_run, run_id, pol_res.get("reason", "Policy blocked execution"))
             return {
                 "status": "policy_blocked",
                 "run_id": run_id,
@@ -699,11 +700,11 @@ class ClaudeAgentService:
                 "summary_notes": pol_res.get("reason", "Operation requires human review."),
                 "created_at": time.time()
             }
-            plan_hash = approval_store.stage_pending_plan(clean_key, plan_data)
+            plan_hash = await run_blocking(approval_store.stage_pending_plan, clean_key, plan_data)
             plan_data["plan_hash"] = plan_hash
             await run_store.save_pending_plan(f"plan_{clean_key}", plan_data)
             await run_store.save_pending_plan(clean_key, plan_data)
-            run_store.approval_run(run_id, effort_level, security_risk)
+            await run_blocking(run_store.approval_run, run_id, effort_level, security_risk)
             return {
                 "status": "awaiting_approval",
                 "run_id": run_id,
@@ -719,7 +720,7 @@ class ClaudeAgentService:
             obj_match = re.search(r"([a-zA-Z0-9_]+__c)", desc_text) or re.search(r"([a-zA-Z0-9_]+__c)", summary)
             obj_name = obj_match.group(1) if obj_match else "Account"
             try:
-                rel_info = salesforce_service.get_sobject_relationships(obj_name)
+                rel_info = await run_blocking(salesforce_service.get_sobject_relationships, obj_name)
                 sf_result = {
                     "success": True,
                     "salesforce_id": None,
@@ -733,7 +734,7 @@ class ClaudeAgentService:
                     "action_performed": f"Metadata query failed for {obj_name}: {d_err}"
                 }
         elif tool_used == "create_salesforce_account":
-            sf_result = salesforce_service.create_generic_record("Account", {
+            sf_result = await run_blocking(salesforce_service.create_generic_record, "Account", {
                 "Name": acc_data.get("name", summary[:80]),
                 "Type": acc_data.get("account_type", "Customer - Direct"),
                 "Description": f"Created via Jira AI Agent for {issue_key}: {summary}"
@@ -779,21 +780,21 @@ class ClaudeAgentService:
             if not update_fields:
                 update_fields = acc_data.get("record_data", {}) or {"Description": f"Updated via Jira {issue_key}"}
 
-            sf_result = salesforce_service.update_generic_record(
+            sf_result = await run_blocking(salesforce_service.update_generic_record,
                 object_name="Account",
                 update_data=update_fields,
                 search_field="Name",
                 search_value=search_name
             )
         elif tool_used == "create_salesforce_lead":
-            sf_result = salesforce_service.create_generic_record("Lead", {
+            sf_result = await run_blocking(salesforce_service.create_generic_record, "Lead", {
                 "LastName": lead_data.get("last_name", f"Lead ({issue_key})"),
                 "Company": lead_data.get("company", f"Organization ({issue_key})"),
                 "Status": lead_data.get("status", "Open - Not Contacted"),
                 "Description": summary
             })
         elif tool_used == "create_healthcare_demo_visit":
-            sf_result = salesforce_service.create_drug_demo_visit_record(
+            sf_result = await run_blocking(salesforce_service.create_drug_demo_visit_record,
                 doctor_name=demo_data.get("doctor_name", "Physician"),
                 location=demo_data.get("location", "Medical Center"),
                 drug_product=demo_data.get("drug_product", "Therapeutic Product"),
@@ -802,7 +803,7 @@ class ClaudeAgentService:
         elif tool_used == "resolve_missing_field_and_create_record":
             field_match = re.search(r"([a-zA-Z0-9_]+__c)", desc_text)
             field_to_fix = field_match.group(1) if field_match else "Patient_Consent_Date__c"
-            sf_result = salesforce_service.resolve_missing_field_and_create_record(
+            sf_result = await run_blocking(salesforce_service.resolve_missing_field_and_create_record,
                 object_name="Case",
                 missing_fields=[field_to_fix],
                 record_data={"Subject": summary, "Priority": priority}
@@ -811,7 +812,7 @@ class ClaudeAgentService:
             obj_match = re.search(r"([a-zA-Z0-9_]+__c)", desc_text)
             obj_api = obj_match.group(1) if obj_match else "Equipment_Order__c"
             obj_label = obj_api.replace("__c", "").replace("_", " ")
-            sf_result = salesforce_service.create_custom_object(
+            sf_result = await run_blocking(salesforce_service.create_custom_object,
                 object_label=obj_label,
                 plural_label=f"{obj_label}s",
                 api_name=obj_api,
@@ -820,7 +821,7 @@ class ClaudeAgentService:
         elif tool_used == "create_salesforce_field_and_relationship":
             field_match = re.search(r"([a-zA-Z0-9_]+__c)", desc_text)
             field_api = field_match.group(1) if field_match else "Hospital_Affiliation__c"
-            sf_result = salesforce_service.create_custom_field_and_relationship(
+            sf_result = await run_blocking(salesforce_service.create_custom_field_and_relationship,
                 target_object="Case",
                 field_name=field_api,
                 field_type="Text",
@@ -840,7 +841,7 @@ class ClaudeAgentService:
                 "error": None if is_success else loader_res.get("error", "Data load failed")
             }
         else:
-            sf_result = salesforce_service.create_case(
+            sf_result = await run_blocking(salesforce_service.create_case,
                 subject=summary,
                 description=desc_text,
                 priority=priority
@@ -848,13 +849,13 @@ class ClaudeAgentService:
 
 
         # Update run store steps
-        run_store.update_step(run_id, 1, "completed", f"Claude selected: {tool_used}")
-        run_store.update_step(run_id, 2, "running", f"Executing {tool_used} in Salesforce...")
+        await run_blocking(run_store.update_step, run_id, 1, "completed", f"Claude selected: {tool_used}")
+        await run_blocking(run_store.update_step, run_id, 2, "running", f"Executing {tool_used} in Salesforce...")
 
         # Post comment to Jira
         if sf_result.get("success"):
-            run_store.update_step(run_id, 2, "completed", f"Salesforce ID: {sf_result.get('salesforce_id')}")
-            run_store.update_step(run_id, 3, "running", "Posting result comment to Jira...")
+            await run_blocking(run_store.update_step, run_id, 2, "completed", f"Salesforce ID: {sf_result.get('salesforce_id')}")
+            await run_blocking(run_store.update_step, run_id, 3, "running", "Posting result comment to Jira...")
             comment_text = (
                 f"🤖 [AI Agent - Live Reasoning]\n"
                 f"Executed tool `{tool_used}` successfully.\n"
@@ -864,10 +865,10 @@ class ClaudeAgentService:
             )
             try:
                 await jira_service.add_comment(issue_key, comment_text)
-                run_store.update_step(run_id, 3, "completed", "Jira comment posted")
+                await run_blocking(run_store.update_step, run_id, 3, "completed", "Jira comment posted")
             except Exception as e:
                 logger.warning(f"Could not add comment to Jira issue {issue_key}: {e}")
-                run_store.update_step(run_id, 3, "error", str(e))
+                await run_blocking(run_store.update_step, run_id, 3, "error", str(e))
 
             # Transition ticket status in Jira to Done / Resolved
             for status_target in ["Done", "Resolved"]:
@@ -881,12 +882,12 @@ class ClaudeAgentService:
             # Clear approval-required notification and invalidate cache
             try:
                 from app.services.notification_service import notification_service
-                notification_service.resolve_ticket_notifications(issue_key)
+                await run_blocking(notification_service.resolve_ticket_notifications, issue_key)
                 jira_service.invalidate_cache(issue_key)
             except Exception as notif_err:
                 logger.warning(f"Note clearing notifications/cache for {issue_key}: {notif_err}")
 
-            run_store.complete_run(
+            await run_blocking(run_store.complete_run,
                 run_id,
                 tool_used=tool_used,
                 salesforce_id=sf_result.get("salesforce_id"),
@@ -898,7 +899,7 @@ class ClaudeAgentService:
             from app.services.notification_service import notification_service
 
             diag = fallback_diagnostic_service.diagnose(raw_err, issue_key, target_object="Case")
-            run_store.fallback_run(
+            await run_blocking(run_store.fallback_run,
                 run_id=run_id,
                 error_category=diag["category"],
                 reason=diag["root_cause"],
@@ -923,7 +924,7 @@ class ClaudeAgentService:
                 logger.warning(f"Could not post remediation comment to Jira: {ce}")
 
             # Emit high-priority fallback notification
-            notification_service.add_notification(
+            await run_blocking(notification_service.add_notification,
                 ticket_id=issue_key,
                 notif_type="approval-required",
                 title=f"[HUMAN GUIDANCE REQUIRED] {summary}",
@@ -995,20 +996,20 @@ class ClaudeAgentService:
             }
 
         # Register run in live store
-        run_id = run_store.start_run(issue_key, summary, priority)
-        run_store.update_step(run_id, 0, "completed", f"Fetched Jira issue {issue_key}: {summary[:60]}")
-        run_store.update_step(run_id, 1, "running", "AI Reasoner analyzing ticket...")
+        run_id = await run_blocking(run_store.start_run, issue_key, summary, priority)
+        await run_blocking(run_store.update_step, run_id, 0, "completed", f"Fetched Jira issue {issue_key}: {summary[:60]}")
+        await run_blocking(run_store.update_step, run_id, 1, "running", "AI Reasoner analyzing ticket...")
 
         # Step 1.5: Check server-side approval state across both stores
         clean_key = issue_key.upper().strip()
         from app.services.approval_store import approval_store
-        staged_plan = approval_store.get_pending_plan(clean_key)
+        staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key)
         if not staged_plan:
             staged_plan = await run_store.get_pending_plan(clean_key)
 
         if staged_plan and str(staged_plan.get("status")).upper() in ["RESOLVED", "EXECUTED_VERIFIED", "COMPLETED"]:
             logger.info(f"Ticket {clean_key} plan was already executed and verified. Returning resolved.")
-            run_store.complete_run(run_id, tool_used="Verified Resolution", salesforce_id=staged_plan.get("sf_id"))
+            await run_blocking(run_store.complete_run, run_id, tool_used="Verified Resolution", salesforce_id=staged_plan.get("sf_id"))
             return {
                 "status": "resolved",
                 "jira_issue_key": clean_key,
@@ -1031,8 +1032,8 @@ class ClaudeAgentService:
             stored_content_hash = staged_plan.get("content_hash")
             if stored_content_hash and stored_content_hash == current_content_hash:
                 logger.info(f"Ticket {clean_key} already has staged plan awaiting approval and content is unchanged. Preserving plan.")
-                if not approval_store.get_pending_plan(clean_key):
-                    approval_store.stage_pending_plan(clean_key, staged_plan)
+                if not await run_blocking(approval_store.get_pending_plan, clean_key):
+                    await run_blocking(approval_store.stage_pending_plan, clean_key, staged_plan)
                 return {
                     "status": "awaiting_approval",
                     "run_id": run_id,
@@ -1050,7 +1051,7 @@ class ClaudeAgentService:
         if not plan_res.get("success"):
             err_msg = plan_res.get("error", "AI Agent blocked or unmapped ticket intent")
             logger.warning(f"[ClaudeAgentService] Ticket {clean_key} plan generation blocked: {err_msg}")
-            run_store.fail_run(run_id, err_msg)
+            await run_blocking(run_store.fail_run, run_id, err_msg)
             try:
                 await jira_service.transition_issue(clean_key, "Needs Human")
                 await jira_service.add_comment(
@@ -1098,10 +1099,10 @@ class ClaudeAgentService:
                 "raw_ticket": jira_issue,
                 "created_at": time.time()
             }
-            plan_hash = approval_store.stage_pending_plan(clean_key, plan_data)
+            plan_hash = await run_blocking(approval_store.stage_pending_plan, clean_key, plan_data)
             plan_data["plan_hash"] = plan_hash
             await run_store.save_pending_plan(f"plan_{clean_key}", plan_data)
-            run_store.approval_run(run_id, effort_level, security_risk)
+            await run_blocking(run_store.approval_run, run_id, effort_level, security_risk)
 
             pause_comment = (
                 f"⚠️ [APPROVAL REQUIRED - NexusOps Gatekeeper]\n"
@@ -1140,14 +1141,14 @@ class ClaudeAgentService:
         }
         exec_res = await agent_orchestrator.execute_approved_plan(exec_plan)
         if exec_res.get("success"):
-            run_store.complete_run(
+            await run_blocking(run_store.complete_run,
                 run_id,
                 tool_used=f"Autonomous Execution ({len(ops)} ops)",
                 salesforce_id=exec_res.get("sf_id"),
                 salesforce_url=exec_res.get("url")
             )
         else:
-            run_store.fail_run(run_id, exec_res.get("error", "Execution failed"))
+            await run_blocking(run_store.fail_run, run_id, exec_res.get("error", "Execution failed"))
         return exec_res
 
 
@@ -1156,11 +1157,11 @@ class ClaudeAgentService:
         Executes a previously paused high-effort/sensitive action after human manager approval.
         Updates agent telemetry and transitions the run from awaiting_approval to running to completed.
         """
-        run_store.update_run_for_approval(issue_key, "running", "Manager authorization granted. Executing Salesforce operation...")
+        await run_blocking(run_store.update_run_for_approval, issue_key, "running", "Manager authorization granted. Executing Salesforce operation...")
 
         clean_key = issue_key.upper().strip()
         from app.services.approval_store import approval_store
-        staged_plan = approval_store.get_pending_plan(clean_key)
+        staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key)
         if not staged_plan:
             staged_plan = await run_store.get_pending_plan(clean_key)
 
@@ -1181,13 +1182,13 @@ class ClaudeAgentService:
 
             project_id = project_context_service.resolve_project_id(clean_key)
             project_config = project_context_service.get_project_config(project_id)
-            res = access_resolver_service.resolve(req, project_config)
+            res = await run_blocking(access_resolver_service.resolve, req, project_config)
             plan = access_plan_builder_service.build_plan(clean_key, req, res, project_config)
             return await agent_orchestrator.execute_approved_plan(plan)
 
         err_msg = f"No valid approved execution plan staged for {clean_key}. Unapproved execution blocked."
         logger.error(f"[ClaudeAgentService] {err_msg}")
-        run_store.fail_run(clean_key, err_msg)
+        await run_blocking(run_store.fail_run, clean_key, err_msg)
         try:
             await jira_service.transition_issue(clean_key, "Needs Human")
             await jira_service.add_comment(

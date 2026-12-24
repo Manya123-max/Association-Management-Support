@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from typing import Dict, Any, Optional
 from app.config import settings
 from app.core.auth import get_current_user
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_scope, tenant_session
 
 logger = logging.getLogger("jira_webhook")
 logger.setLevel(logging.INFO)
@@ -173,7 +174,10 @@ async def handle_jira_webhook(
         triggered_action = "none"
         if issue_key != "UNKNOWN" and event_name in ["jira:issue_created", "jira:issue_updated"] and has_auto_label and not is_service_account:
             from app.services.job_queue_service import job_queue_service
-            enqueue_res = await job_queue_service.enqueue_ticket_resolution(issue_key, task_type="WEBHOOK_INGESTION")
+            # There is one webhook secret, and it belongs to the default tenant's Jira. The body
+            # cannot be trusted to say otherwise.
+            with tenant_scope(DEFAULT_TENANT_ID):
+                enqueue_res = await job_queue_service.enqueue_ticket_resolution(issue_key, task_type="WEBHOOK_INGESTION")
             triggered_action = "queue_enqueued" if not enqueue_res.get("duplicate_suppressed") else "duplicate_suppressed"
 
         return {
@@ -405,7 +409,12 @@ async def handle_github_webhook(
             from app.services.jira_milestone_service import jira_milestone_service
             from datetime import datetime, timezone
             async with AsyncSessionLocal() as session:
-                stmt = select(CodeExecutionTask).where(CodeExecutionTask.pr_number == pr_number)
+                # Every repository has its own PR #1, so the number alone is not enough.
+                stmt = (
+                    select(CodeExecutionTask)
+                    .join(GitHubRepository, GitHubRepository.id == CodeExecutionTask.repository_id)
+                    .where(CodeExecutionTask.pr_number == pr_number, GitHubRepository.full_name == repo_full)
+                )
                 task = (await session.execute(stmt)).scalars().first()
                 if task:
                     task.pr_status = final_state
@@ -421,17 +430,18 @@ async def handle_github_webhook(
 
                     if action == "closed":
                         try:
-                            await jira_milestone_service.sync_milestone(
-                                task.ticket_id,
-                                "MERGED_OR_REJECTED",
-                                {"state": final_state, "pr_number": pr_number}
-                            )
-                            if merged:
+                            async with tenant_session(task.tenant_id):
                                 await jira_milestone_service.sync_milestone(
                                     task.ticket_id,
-                                    "FINAL_RESOLUTION",
-                                    {}
+                                    "MERGED_OR_REJECTED",
+                                    {"state": final_state, "pr_number": pr_number}
                                 )
+                                if merged:
+                                    await jira_milestone_service.sync_milestone(
+                                        task.ticket_id,
+                                        "FINAL_RESOLUTION",
+                                        {}
+                                    )
                         except Exception as m_err:
                             logger.warning(f"[GitHub Webhook] Note syncing closed PR milestone: {m_err}")
 

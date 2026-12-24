@@ -1,6 +1,7 @@
 import logging
 import json
 from typing import Dict, Any, Optional
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.services.salesforce_service import salesforce_service
 
@@ -85,7 +86,7 @@ class SFDCDataSyncAgent:
             logger.info(f"[SFDC Sync Agent] Running simulated sync for {issue_key}")
             if is_explicit_case:
                 set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
-                sf_res = salesforce_service.create_case(
+                sf_res = await run_blocking(salesforce_service.create_case,
                     subject=summary,
                     description=description,
                     priority=priority if priority in ["High", "Medium", "Low"] else "Medium"
@@ -115,7 +116,7 @@ class SFDCDataSyncAgent:
                     args = block.input
                     if is_explicit_case:
                         set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
-                        sf_res = salesforce_service.create_case(
+                        sf_res = await run_blocking(salesforce_service.create_case,
                             subject=args.get("subject", summary),
                             description=args.get("description", description),
                             priority=args.get("priority", "Medium"),

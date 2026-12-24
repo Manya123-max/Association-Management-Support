@@ -1,5 +1,6 @@
 import logging
 from typing import Dict, Any
+from app.core.blocking import run_blocking
 from app.services.project_context_service import project_context_service
 from app.services.salesforce_service import salesforce_service
 
@@ -26,7 +27,7 @@ class AppFeatureAgent:
 
         try:
             if salesforce_service and salesforce_service.sf:
-                logs = salesforce_service.sf.query("SELECT Id FROM ApexLog ORDER BY StartTime DESC LIMIT 1")
+                logs = await run_blocking(salesforce_service.sf.query, "SELECT Id FROM ApexLog ORDER BY StartTime DESC LIMIT 1")
                 if logs and logs.get("records"):
                     real_log_id = logs["records"][0]["Id"]
                     log_id = real_log_id

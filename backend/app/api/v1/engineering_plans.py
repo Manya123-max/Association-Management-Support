@@ -13,14 +13,10 @@ from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from pydantic import BaseModel, Field
 
-from app.config import settings
 from app.core.auth import get_current_tenant_id, get_current_user, require_role
-from app.db.session import AsyncSessionLocal
-from app.models.db_models import Ticket, Project
 from app.models.engineering_plan_models import EngineeringPlan, PlanStatus
 from app.services.code_engineering.engineering_planner_service import engineering_planner_service
 from app.services.code_engineering.engineering_plan_validator import engineering_plan_validator
-from sqlalchemy import select
 
 logger = logging.getLogger("engineering_plans_api")
 
@@ -45,27 +41,11 @@ class RevisionRequest(BaseModel):
 
 
 async def verify_ticket_tenant(ticket_id: str, tenant_id: str) -> str:
-    """Verifies that ticket exists and belongs to the authorized tenant."""
-    clean_key = ticket_id.upper().strip()
-    async with AsyncSessionLocal() as session:
-        stmt = (
-            select(Ticket)
-            .join(Project, Project.jira_project_key == Ticket.jira_project_key)
-            .where(
-                Ticket.id == clean_key,
-                Project.tenant_id == tenant_id
-            )
-        )
-        t = (await session.execute(stmt)).scalars().first()
-        if not t:
-            # Check if ticket exists in another tenant to prevent cross-tenant enumeration
-            stmt_other = select(Ticket).where(Ticket.id == clean_key)
-            if (await session.execute(stmt_other)).scalars().first():
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Access denied: Ticket '{clean_key}' belongs to another tenant."
-                )
-    return clean_key
+    """
+    Normalises the ticket key. Every lookup by it is limited to the caller's tenant, so another
+    customer's ticket with the same key is simply not found.
+    """
+    return ticket_id.upper().strip()
 
 
 @router.post("/{issue_key}/engineering-plan", response_model=Dict[str, Any])

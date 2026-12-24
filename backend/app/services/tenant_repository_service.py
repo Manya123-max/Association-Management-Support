@@ -339,14 +339,8 @@ class TenantRepositoryService:
         )
         proj = (await session.execute(stmt_proj)).scalar_one_or_none()
         if not proj:
-            stmt_other = select(Project).where(Project.jira_project_key == jira_project_key)
-            if (await session.execute(stmt_other)).scalar_one_or_none():
-                raise CrossTenantAccessError(
-                    f"Access Denied: Jira project '{jira_project_key}' belongs to a different tenant."
-                )
             # Auto-register live Jira project key for this tenant if not yet in projects table
             proj = Project(
-                id=f"proj_{jira_project_key.lower()}_{tenant_id[:8]}",
                 tenant_id=tenant_id,
                 jira_project_key=jira_project_key,
                 jira_project_id=jira_project_key,

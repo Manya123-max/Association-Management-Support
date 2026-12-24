@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Set, Tuple
 import pandas as pd
 
+from app.core.blocking import run_blocking
 from app.services.sheet_parser_service import sheet_parser_service
 from app.services import agent_run_store as run_store
 from app.services.benchmark_capability_engine import benchmark_capability_engine
@@ -363,7 +364,7 @@ class EffortAnalysisService:
         solved_map: Dict[str, Dict[str, Any]] = {}
 
         # 1. Collect real runs from agent_run_store
-        for r in run_store.get_all_runs():
+        for r in await run_blocking(run_store.get_all_runs):
             tid = str(r.get("ticket_id") or "").strip().upper()
             st = str(r.get("status") or "").lower()
             if not tid:
@@ -905,7 +906,7 @@ class EffortAnalysisService:
         items = []
         for ds_id, ds in self._datasets.items():
             ds_tenant = ds.get("tenant_id", "tenant_default")
-            if tenant_id != "tenant_default" and ds_tenant != tenant_id:
+            if ds_tenant != tenant_id:
                 continue
             items.append({
                 "dataset_id": ds_id,
@@ -927,7 +928,7 @@ class EffortAnalysisService:
         if not ds:
             return None
         ds_tenant = ds.get("tenant_id", "tenant_default")
-        if tenant_id != "tenant_default" and ds_tenant != tenant_id:
+        if ds_tenant != tenant_id:
             return None
         return ds
 

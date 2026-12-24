@@ -1,5 +1,6 @@
 import logging
 from typing import Dict, Any, List
+from app.core.blocking import run_blocking
 from app.services.salesforce_service import salesforce_service
 
 logger = logging.getLogger("salesforce_mcp")
@@ -228,12 +229,12 @@ class SalesforceMCPToolRegistry:
 
         try:
             if tool_name == "salesforce_verify_connection":
-                result = salesforce_service.test_connection()
+                result = await run_blocking(salesforce_service.test_connection)
                 return {"success": result.get("connected", False), "status": result.get("status"), "result": result}
 
             elif tool_name == "salesforce_get_schema":
                 obj_name = arguments.get("object_name", "Account")
-                result = salesforce_service.get_object_schema(obj_name)
+                result = await run_blocking(salesforce_service.get_object_schema, obj_name)
                 return {"success": True, "result": result}
 
             elif tool_name in ["salesforce_query_records", "soql_query"]:
@@ -244,7 +245,7 @@ class SalesforceMCPToolRegistry:
                 if not clean_soql.upper().startswith("SELECT"):
                     return {"success": False, "error": "Only read-only SELECT queries are permitted in SOQL query tool."}
                 try:
-                    res = salesforce_service.query(clean_soql)
+                    res = await run_blocking(salesforce_service.query, clean_soql)
                     records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
                     return {"success": True, "total_size": len(records), "records": records, "query": clean_soql}
                 except Exception as q_err:
@@ -259,7 +260,7 @@ class SalesforceMCPToolRegistry:
                 else:
                     q = arguments.get("custom_soql") or "SELECT Id, Name FROM Account LIMIT 50"
                 try:
-                    res = salesforce_service.query(q)
+                    res = await run_blocking(salesforce_service.query, q)
                     records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
                     return {
                         "success": True,
@@ -282,7 +283,7 @@ class SalesforceMCPToolRegistry:
                         "error": f"Policy Guardrail Violation: Direct DML on '{obj_name}' is forbidden via generic salesforce_create_record tool. Use ops_provision_user or ops_assign_permission_set tools."
                     }
 
-                result = salesforce_service.create_generic_record(obj_name, rec_data)
+                result = await run_blocking(salesforce_service.create_generic_record, obj_name, rec_data)
                 return {"success": result.get("success", False), "result": result}
 
             elif tool_name == "salesforce_update_record":
@@ -291,7 +292,7 @@ class SalesforceMCPToolRegistry:
                 s_field = arguments.get("search_field", "Name")
                 s_val = arguments.get("search_value") or arguments.get("Name")
                 rec_id = arguments.get("record_id")
-                result = salesforce_service.update_generic_record(
+                result = await run_blocking(salesforce_service.update_generic_record,
                     object_name=obj_name,
                     update_data=rec_data,
                     search_field=s_field,
@@ -304,7 +305,7 @@ class SalesforceMCPToolRegistry:
                 obj_name = arguments.get("object_name", "Account")
                 records = arguments.get("records", [])
                 upsert_field = arguments.get("upsert_field")
-                result = salesforce_service.bulk_insert_or_upsert(obj_name, records, upsert_field=upsert_field)
+                result = await run_blocking(salesforce_service.bulk_insert_or_upsert, obj_name, records, upsert_field=upsert_field)
                 return {"success": result.get("inserted_count", 0) > 0, "result": result}
 
             elif tool_name == "salesforce_create_custom_object":
@@ -312,7 +313,7 @@ class SalesforceMCPToolRegistry:
                 plural_label = arguments.get("plural_label", f"{obj_label}s")
                 api_name = arguments.get("api_name", "Custom_Entity__c")
                 desc = arguments.get("description")
-                result = salesforce_service.create_custom_object(obj_label, plural_label, api_name, desc)
+                result = await run_blocking(salesforce_service.create_custom_object, obj_label, plural_label, api_name, desc)
                 return {"success": result.get("success", False), "result": result}
 
             elif tool_name == "salesforce_create_custom_field":
@@ -321,37 +322,37 @@ class SalesforceMCPToolRegistry:
                 field_type = arguments.get("field_type", "Text")
                 field_label = arguments.get("field_label")
                 related_to = arguments.get("related_to_object")
-                result = salesforce_service.create_custom_field_and_relationship(target_obj, field_name, field_type, field_label, related_to)
+                result = await run_blocking(salesforce_service.create_custom_field_and_relationship, target_obj, field_name, field_type, field_label, related_to)
                 return {"success": result.get("success", False), "result": result}
 
             elif tool_name == "salesforce_resolve_missing_field_and_create_record":
                 obj_name = arguments.get("object_name", "Case")
                 missing_fields = arguments.get("missing_fields", [])
                 rec_data = arguments.get("record_data", {})
-                result = salesforce_service.resolve_missing_field_and_create_record(obj_name, missing_fields, rec_data)
+                result = await run_blocking(salesforce_service.resolve_missing_field_and_create_record, obj_name, missing_fields, rec_data)
                 return {"success": result.get("success", False), "result": result}
 
             elif tool_name == "salesforce_query_user":
                 usr = arguments.get("username_or_email")
-                return salesforce_service.query_user(usr)
+                return await run_blocking(salesforce_service.query_user, usr)
 
             elif tool_name == "salesforce_provision_user":
                 email = arguments.get("email")
                 last_name = arguments.get("last_name")
                 profile = arguments.get("profile_name", "Standard User")
                 req_key = arguments.get("request_key")
-                return salesforce_service.provision_user(email=email, last_name=last_name, profile_name=profile, request_key=req_key)
+                return await run_blocking(salesforce_service.provision_user, email=email, last_name=last_name, profile_name=profile, request_key=req_key)
 
             elif tool_name == "salesforce_deactivate_user":
                 usr = arguments.get("username_or_email")
                 req_key = arguments.get("request_key")
-                return salesforce_service.deactivate_user(username_or_email=usr, request_key=req_key)
+                return await run_blocking(salesforce_service.deactivate_user, username_or_email=usr, request_key=req_key)
 
             elif tool_name == "salesforce_assign_permission_set":
                 usr = arguments.get("username_or_email")
                 ps_name = arguments.get("permission_set_name")
                 req_key = arguments.get("request_key")
-                return salesforce_service.assign_permission_set(username_or_email=usr, permission_set_name=ps_name, request_key=req_key)
+                return await run_blocking(salesforce_service.assign_permission_set, username_or_email=usr, permission_set_name=ps_name, request_key=req_key)
 
             else:
                 return {"success": False, "error": f"Unknown Salesforce MCP tool '{tool_name}'"}

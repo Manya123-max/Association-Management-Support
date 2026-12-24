@@ -709,7 +709,7 @@ class ImplementationAgentService:
 
         if session_id in self._in_memory_sessions:
             sess = self._in_memory_sessions[session_id]
-            if sess.tenant_id == tenant_id or tenant_id == "tenant_default":
+            if sess.tenant_id == tenant_id:
                 return sess
 
         return None

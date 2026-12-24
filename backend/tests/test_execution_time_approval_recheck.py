@@ -7,6 +7,7 @@ Verifies:
 4. Enforces requester self-approval restrictions.
 5. Direct Salesforce API mutations enforce policy engine and reject restricted objects.
 """
+import asyncio
 import sys
 import hashlib
 from pathlib import Path
@@ -25,10 +26,7 @@ from app.services.salesforce_service import salesforce_service
 
 
 def run_sync(coro):
-    try:
-        return coro.send(None)
-    except StopIteration as e:
-        return e.value
+    return asyncio.run(coro)
 
 
 def test_execution_rejected_if_not_approved():

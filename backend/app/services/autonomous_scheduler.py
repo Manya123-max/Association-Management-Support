@@ -9,6 +9,7 @@ import time
 import logging
 from typing import Dict, Any, List, Optional
 
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_session
 from app.services.jira_service import jira_service
 from app.services.claude_agent_service import claude_agent_service
 from app.services.notification_service import notification_service
@@ -171,7 +172,10 @@ class AutonomousSchedulerService:
             try:
                 if self.enabled:
                     logger.info("[Autonomous Scheduler] Periodic cycle executing...")
-                    await self.process_queue_once()
+                    # Only the default tenant is scanned on a timer. Other tenants need their own
+                    # on/off switch and project list first.
+                    async with tenant_session(DEFAULT_TENANT_ID):
+                        await self.process_queue_once()
             except asyncio.CancelledError:
                 logger.info("Autonomous Scheduler loop cancelled.")
                 break

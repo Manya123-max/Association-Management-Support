@@ -1,5 +1,6 @@
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
+from app.core.tenant_context import current_tenant_id
 from app.services.salesforce_service import salesforce_service
 
 logger = logging.getLogger("salesforce_metadata_service")
@@ -12,7 +13,7 @@ class SalesforceMetadataService:
     """
 
     def __init__(self):
-        self._cache: Dict[str, Dict[str, Any]] = {}
+        self._cache: Dict[Tuple[str, str], Dict[str, Any]] = {}  # (tenant, object) -> describe
 
     def clear_cache(self):
         """Clears the metadata cache for a new run."""
@@ -21,8 +22,9 @@ class SalesforceMetadataService:
     def get_describe(self, object_name: str, force_refresh: bool = False) -> Dict[str, Any]:
         """Fetches and caches full describe metadata for a target SObject."""
         norm_name = object_name.strip()
-        if not force_refresh and norm_name in self._cache:
-            return self._cache[norm_name]
+        cache_key = (current_tenant_id(), norm_name)
+        if not force_refresh and cache_key in self._cache:
+            return self._cache[cache_key]
 
         try:
             salesforce_service.connect()
@@ -34,7 +36,7 @@ class SalesforceMetadataService:
             logger.warning(f"Salesforce describe fallback for {norm_name}: {e}")
             desc = {"fields": [{"name": "External_Id__c", "createable": True, "type": "string"}]}
 
-        self._cache[norm_name] = desc
+        self._cache[cache_key] = desc
         return desc
 
     def get_fields(self, object_name: str) -> List[Dict[str, Any]]:

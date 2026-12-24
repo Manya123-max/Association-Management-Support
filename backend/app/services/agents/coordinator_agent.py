@@ -1,6 +1,8 @@
 import logging
 import time
 from typing import Dict, Any, Optional, List
+from app.core.tenant_context import current_tenant_id
+from app.core.blocking import run_blocking
 from app.services.agents.ticket_classifier import ticket_classifier, TicketClassificationResult, ResolutionStep
 from app.services.project_context_service import project_context_service
 from app.services.agent_run_store import agent_run_store
@@ -97,6 +99,7 @@ class CoordinatorAgent:
                 action_summary=action_summary,
                 risk_notes=risk_notes or [],
                 required_level=required_level,
+                tenant_id=current_tenant_id(),
             )
             logger.info(
                 "[Coordinator] Approval for %s sent to %s", issue_key,
@@ -183,21 +186,21 @@ class CoordinatorAgent:
         project_config = project_context_service.get_project_config(project_id)
 
         summary = (ticket.get("fields", {}).get("summary") if isinstance(ticket, dict) else ticket.get("summary")) or f"Access Control: {issue_key}"
-        run_id = agent_run_store.start_run(ticket_id=issue_key, summary=summary, priority="Medium")
-        agent_run_store.update_step(run_id, 0, "completed", f"Captured Jira ticket {issue_key}")
+        run_id = await run_blocking(agent_run_store.start_run, ticket_id=issue_key, summary=summary, priority="Medium")
+        await run_blocking(agent_run_store.update_step, run_id, 0, "completed", f"Captured Jira ticket {issue_key}")
 
         # 2. Extract AccessRequest
-        agent_run_store.update_step(run_id, 1, "running", "Extracting Access Control parameters...")
+        await run_blocking(agent_run_store.update_step, run_id, 1, "running", "Extracting Access Control parameters...")
         req = await access_extractor_service.extract_async(ticket)
         if LLM_UNAVAILABLE_FLAG in (req.missing_fields or []):
             msg = "The AI service is temporarily unavailable, so this ticket was not processed. It will be retried; nothing was changed."
-            agent_run_store.fail_run(run_id, msg)
+            await run_blocking(agent_run_store.fail_run, run_id, msg)
             return {"success": False, "status": "retry_later", "retryable": True, "issue_key": issue_key, "message": msg}
         logger.info(f"[Coordinator] Extracted AccessRequest: Family={req.family}, Missing={req.missing_fields}")
 
         # 3. Check for missing required fields
         if req.missing_fields or req.family == "other":
-            agent_run_store.fail_run(run_id, f"Missing required fields: {', '.join(req.missing_fields)}")
+            await run_blocking(agent_run_store.fail_run, run_id, f"Missing required fields: {', '.join(req.missing_fields)}")
             comment = access_comment_service.format_needs_info_comment(req.missing_fields, ["Required fields missing or unrecognized ticket family."])
             await jira_service.add_comment(issue_key, comment)
             set_execution_context(actor="coordinator")
@@ -206,7 +209,7 @@ class CoordinatorAgent:
 
         reasons = access_extractor_service.clarification_reasons(req)
         if reasons:
-            agent_run_store.fail_run(run_id, "Needs clarification from the requester: " + " ".join(reasons))
+            await run_blocking(agent_run_store.fail_run, run_id, "Needs clarification from the requester: " + " ".join(reasons))
             return await self._request_clarification(issue_key, reasons, req.family)
 
         if req.family == "field_access":
@@ -215,22 +218,22 @@ class CoordinatorAgent:
                 "It is changed on the user's Profile (Setup -> Profiles -> Object Settings -> Field Permissions), "
                 "which the agent does not automate. Open the Solution Guide for the exact steps."
             )
-            agent_run_store.fail_run(run_id, msg)
+            await run_blocking(agent_run_store.fail_run, run_id, msg)
             return {"success": False, "status": "manual_required", "family": req.family, "issue_key": issue_key, "message": msg}
 
-        agent_run_store.update_step(run_id, 1, "completed", f"Extracted {req.family} request")
+        await run_blocking(agent_run_store.update_step, run_id, 1, "completed", f"Extracted {req.family} request")
 
         # 4. Resolve Live Org Records
-        agent_run_store.update_step(run_id, 2, "running", "Resolving user & license entitlements in Salesforce...")
-        res = access_resolver_service.resolve(req, project_config)
+        await run_blocking(agent_run_store.update_step, run_id, 2, "running", "Resolving user & license entitlements in Salesforce...")
+        res = await run_blocking(access_resolver_service.resolve, req, project_config)
         logger.info(f"[Coordinator] Resolution Result: Success={res.success}, Ambiguities={res.ambiguity_errors}, Missing={res.missing_records}")
-        agent_run_store.update_step(run_id, 2, "completed", f"Org Resolution: UserFound={res.user_found}, Ambiguities={len(res.ambiguity_errors)}")
+        await run_blocking(agent_run_store.update_step, run_id, 2, "completed", f"Org Resolution: UserFound={res.user_found}, Ambiguities={len(res.ambiguity_errors)}")
 
         # 4b. Stop here if this org has already shown that this licence pairing cannot work.
         # Asking someone to approve a change that is certain to be refused wastes their time.
         licence_block = await self._licence_already_refused(res, req, issue_key)
         if licence_block:
-            agent_run_store.fail_run(run_id, licence_block)
+            await run_blocking(agent_run_store.fail_run, run_id, licence_block)
             await jira_service.add_comment(
                 issue_key,
                 f"**[NexusOps] This cannot be done as asked**\n\n{licence_block}\n\n"
@@ -250,7 +253,7 @@ class CoordinatorAgent:
             }
 
         # 5. Build Execution Plan
-        agent_run_store.update_step(run_id, 3, "running", "Synthesizing execution plan & evaluating governance rules...")
+        await run_blocking(agent_run_store.update_step, run_id, 3, "running", "Synthesizing execution plan & evaluating governance rules...")
         plan = access_plan_builder_service.build_plan(issue_key, req, res, project_config)
         
         # 6. Post Plan Comment to Jira
@@ -266,10 +269,10 @@ class CoordinatorAgent:
             await agent_run_store.save_pending_plan(issue_key, plan)
             await agent_run_store.save_pending_plan(plan_id, plan)
             from app.services.approval_store import approval_store
-            plan["plan_hash"] = approval_store.stage_pending_plan(issue_key, plan)
+            plan["plan_hash"] = await run_blocking(approval_store.stage_pending_plan, issue_key, plan)
             tier_num = plan.get("tier", 2)
             tier_str = f"Tier {tier_num}"
-            agent_run_store.approval_run(run_id, effort="Medium" if tier_num <= 2 else "High", risk=f"{tier_str} Approval Gated")
+            await run_blocking(agent_run_store.approval_run, run_id, effort="Medium" if tier_num <= 2 else "High", risk=f"{tier_str} Approval Gated")
             set_execution_context(actor="coordinator")
             await jira_service.transition_issue(issue_key, "Pending Approval")
 
@@ -289,7 +292,7 @@ class CoordinatorAgent:
             t_priority = (raw_fields.get("priority", {}).get("name") if isinstance(raw_fields.get("priority"), dict) else ticket.get("priority")) or "P1"
 
             try:
-                notification_service.add_notification(
+                await run_blocking(notification_service.add_notification,
                     ticket_id=issue_key,
                     notif_type="approval-required",
                     title=f"Please approve: {t_summary}",
@@ -313,7 +316,7 @@ class CoordinatorAgent:
             }
 
         # 8. Execute Plan via MCP Gateway
-        agent_run_store.update_step(run_id, 5, "running", "Executing mutations via Ops MCP Gateway...")
+        await run_blocking(agent_run_store.update_step, run_id, 5, "running", "Executing mutations via Ops MCP Gateway...")
         set_execution_context(actor="coordinator", env=plan.get("env", "sandbox"), approver=plan.get("approver_email"))
         exec_res = await access_executor_service.execute_plan(plan, actor="coordinator")
         
@@ -330,8 +333,8 @@ class CoordinatorAgent:
                 await agent_run_store.save_pending_plan(issue_key, plan)
                 await agent_run_store.save_pending_plan(plan_id, plan)
                 from app.services.approval_store import approval_store
-                approval_store.stage_pending_plan(issue_key, plan)
-                agent_run_store.approval_run(run_id, effort="High", risk="Tier 3 Approval Gated")
+                await run_blocking(approval_store.stage_pending_plan, issue_key, plan)
+                await run_blocking(agent_run_store.approval_run, run_id, effort="High", risk="Tier 3 Approval Gated")
                 set_execution_context(actor="coordinator")
                 await jira_service.transition_issue(issue_key, "Pending Approval")
 
@@ -340,7 +343,7 @@ class CoordinatorAgent:
                 t_priority = (raw_fields.get("priority", {}).get("name") if isinstance(raw_fields.get("priority"), dict) else ticket.get("priority")) or "P1"
 
                 try:
-                    notification_service.add_notification(
+                    await run_blocking(notification_service.add_notification,
                         ticket_id=issue_key,
                         notif_type="approval-required",
                         title=f"Please approve: {t_summary}",
@@ -362,7 +365,7 @@ class CoordinatorAgent:
                     "error": error_msg
                 }
 
-            agent_run_store.fail_run(run_id, error_msg)
+            await run_blocking(agent_run_store.fail_run, run_id, error_msg)
             comment = f"🚨 **NexusOps AI Agent — Execution Error**\n\nFailed to execute operation: `{error_msg}`.\n\nTicket transition: **Needs Human**."
             await jira_service.add_comment(issue_key, comment)
             set_execution_context(actor="coordinator")
@@ -370,8 +373,8 @@ class CoordinatorAgent:
             return {"success": False, "status": "execution_failed", "error": error_msg, "issue_key": issue_key}
 
         # 9. Readback Verification (HARD RULE 7)
-        agent_run_store.update_step(run_id, 6, "running", "Running post-write readback verification...")
-        verification = access_verifier_service.verify_execution(plan)
+        await run_blocking(agent_run_store.update_step, run_id, 6, "running", "Running post-write readback verification...")
+        verification = await run_blocking(access_verifier_service.verify_execution, plan)
         logger.info(f"[Coordinator] Verification Result for {issue_key}: Verified={verification.get('verified')}")
 
         result_comment = access_comment_service.format_result_comment(plan, verification, actor="NexusOps Coordinator")
@@ -384,12 +387,12 @@ class CoordinatorAgent:
         set_execution_context(actor="coordinator")
         if verification.get("verified"):
             # Only transition to Resolved if readback matches expected_after
-            agent_run_store.complete_run(run_id, tool_used=f"Access Control: {plan.get('family')}", salesforce_id=real_sf_id, salesforce_url=real_sf_url)
+            await run_blocking(agent_run_store.complete_run, run_id, tool_used=f"Access Control: {plan.get('family')}", salesforce_id=real_sf_id, salesforce_url=real_sf_url)
             await jira_service.transition_issue(issue_key, "Resolved")
             return {"success": True, "status": "resolved", "verified": True, "plan": plan, "sf_id": real_sf_id, "url": real_sf_url}
         else:
             # Otherwise transition to Needs Human
-            agent_run_store.fail_run(run_id, f"Readback verification mismatch: {verification.get('mismatches')}")
+            await run_blocking(agent_run_store.fail_run, run_id, f"Readback verification mismatch: {verification.get('mismatches')}")
             await jira_service.transition_issue(issue_key, "Needs Human")
             return {"success": False, "status": "readback_mismatch", "verified": False, "mismatches": verification.get("mismatches"), "error": f"Readback verification mismatch: {verification.get('mismatches')}"}
 
@@ -403,7 +406,7 @@ class CoordinatorAgent:
         # Step 0: Check if plan is already staged awaiting approval or executing, and ticket content unchanged
         from app.services.approval_store import approval_store
         clean_key = issue_key.upper().strip()
-        staged_plan = approval_store.get_pending_plan(clean_key)
+        staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key)
         if not staged_plan:
             staged_plan = await agent_run_store.get_pending_plan(clean_key)
 
@@ -437,7 +440,7 @@ class CoordinatorAgent:
             elif len(ops_list) == 0 or not has_hash:
                 logger.info(f"[Coordinator] Staged plan for {clean_key} is empty or missing hash; discarding corrupt plan to recompute.")
                 staged_plan = None
-                approval_store.clear_ticket(clean_key)
+                await run_blocking(approval_store.clear_ticket, clean_key)
                 await agent_run_store.save_pending_plan(clean_key, None)
             elif plan_status in ["APPROVED", "APPROVED_EXECUTING"]:
                 logger.info(f"[Coordinator] Ticket {clean_key} has active approved execution in progress. Preserving state.")
@@ -460,9 +463,9 @@ class CoordinatorAgent:
                     stored_content_hash = staged_plan.get("content_hash")
                     if stored_content_hash and stored_content_hash == curr_content_hash:
                         logger.info(f"[Coordinator] Preserving existing staged plan awaiting approval for {clean_key}.")
-                        if not approval_store.get_pending_plan(clean_key):
+                        if not await run_blocking(approval_store.get_pending_plan, clean_key):
                             try:
-                                approval_store.stage_pending_plan(clean_key, staged_plan)
+                                await run_blocking(approval_store.stage_pending_plan, clean_key, staged_plan)
                             except Exception as ex_st:
                                 logger.warning(f"Could not re-stage plan into approval_store for {clean_key}: {ex_st}")
                         return {
@@ -638,7 +641,7 @@ class CoordinatorAgent:
                 f"• **Status:** Successfully inserted and verified in Salesforce org."
             )
 
-            notification_service.add_notification(
+            await run_blocking(notification_service.add_notification,
                 ticket_id=issue_key,
                 notif_type="auto-resolved",
                 title=f"[L1 AUTO-RESOLVED] {summary}",
@@ -730,7 +733,7 @@ class CoordinatorAgent:
             "raw_ticket": ticket
         }
         from app.services.approval_store import approval_store
-        plan_hash = approval_store.stage_pending_plan(issue_key, plan_data)
+        plan_hash = await run_blocking(approval_store.stage_pending_plan, issue_key, plan_data)
         plan_data["plan_hash"] = plan_hash
         await agent_run_store.save_pending_plan(plan_id, plan_data)
         await agent_run_store.save_pending_plan(issue_key, plan_data)
@@ -805,7 +808,7 @@ class CoordinatorAgent:
             fallback_comment=legacy_comment,
         )
 
-        notification_service.add_notification(
+        await run_blocking(notification_service.add_notification,
             ticket_id=issue_key,
             notif_type="approval_required",
             title=f"[L2 APPROVAL POP-UP] {summary}",
@@ -903,7 +906,7 @@ class CoordinatorAgent:
                     "test_recommendations": code_eng_result.get("test_recommendations", [])
                 }
                 from app.services.approval_store import approval_store
-                approval_store.stage_pending_plan(issue_key, staged_plan)
+                await run_blocking(approval_store.stage_pending_plan, issue_key, staged_plan)
                 await agent_run_store.save_pending_plan(issue_key, staged_plan)
             except Exception as ce_err:
                 logger.warning(f"[Coordinator] CodeEngineeringAgent analysis note for {issue_key}: {ce_err}")
@@ -943,7 +946,7 @@ class CoordinatorAgent:
 
         await jira_service.add_comment(issue_key, jira_comment)
 
-        notification_service.add_notification(
+        await run_blocking(notification_service.add_notification,
             ticket_id=issue_key,
             notif_type="escalated",
             title=f"[L3 CRITICAL ESCALATION] {summary}",
@@ -986,7 +989,7 @@ class CoordinatorAgent:
             return {"verified": False, "error": f"Fabricated or mock record ID '{sf_id}' rejected. Verification requires live CRM readback."}
 
         if user_id:
-            check = salesforce_service.query_user(user_id)
+            check = await run_blocking(salesforce_service.query_user, user_id)
             if check.get("found") and check.get("user"):
                 u = check["user"]
                 return {
@@ -1013,7 +1016,7 @@ class CoordinatorAgent:
 
                 if soql:
                     try:
-                        qres = salesforce_service.query(soql)
+                        qres = await run_blocking(salesforce_service.query, soql)
                         if isinstance(qres, dict) and int(qres.get("totalSize", 0) or 0) > 0:
                             aid = qres["records"][0]["Id"]
                             ps_lbl = qres["records"][0].get("PermissionSet", {}).get("Label") or ps_name or "PermissionSet"
@@ -1039,7 +1042,7 @@ class CoordinatorAgent:
             if target_obj and salesforce_service.sf and salesforce_service._connected:
                 try:
                     soql = f"SELECT Id FROM {target_obj} WHERE Id = '{sf_id}'"
-                    qres = salesforce_service.query(soql)
+                    qres = await run_blocking(salesforce_service.query, soql)
                     if isinstance(qres, dict) and int(qres.get("totalSize", 0) or 0) > 0:
                         return {
                             "verified": True,
@@ -1080,13 +1083,13 @@ class CoordinatorAgent:
         p_summary = p_fields.get("summary") or f"Parent Ticket {clean_parent}"
         p_priority = (p_fields.get("priority") or {}).get("name") if isinstance(p_fields.get("priority"), dict) else "High"
 
-        run_id = agent_run_store.start_run(clean_parent, p_summary, p_priority or "High")
-        agent_run_store.update_step(run_id, 0, "completed", f"Captured parent issue {clean_parent}")
-        agent_run_store.update_step(run_id, 1, "completed", f"Discovered {len(subtasks)} child subtasks")
-        agent_run_store.update_step(run_id, 2, "completed", "Evaluated hierarchical dependency graph & security policies")
-        agent_run_store.update_step(run_id, 3, "completed", "Planned batch subtask resolution DAG")
-        agent_run_store.update_step(run_id, 4, "completed", "Connected to Salesforce Org")
-        agent_run_store.update_step(run_id, 5, "running", f"Executing {len(subtasks)} subtask(s)...")
+        run_id = await run_blocking(agent_run_store.start_run, clean_parent, p_summary, p_priority or "High")
+        await run_blocking(agent_run_store.update_step, run_id, 0, "completed", f"Captured parent issue {clean_parent}")
+        await run_blocking(agent_run_store.update_step, run_id, 1, "completed", f"Discovered {len(subtasks)} child subtasks")
+        await run_blocking(agent_run_store.update_step, run_id, 2, "completed", "Evaluated hierarchical dependency graph & security policies")
+        await run_blocking(agent_run_store.update_step, run_id, 3, "completed", "Planned batch subtask resolution DAG")
+        await run_blocking(agent_run_store.update_step, run_id, 4, "completed", "Connected to Salesforce Org")
+        await run_blocking(agent_run_store.update_step, run_id, 5, "running", f"Executing {len(subtasks)} subtask(s)...")
 
         subtask_results = []
         total_subtasks = len(subtasks)
@@ -1108,7 +1111,7 @@ class CoordinatorAgent:
 
             sub_msg = f"Executing Subtask {idx+1}/{total_subtasks} ({sub_key}): '{sub_summary[:45]}'"
             logger.info(f"[Coordinator] {sub_msg}...")
-            agent_run_store.update_step(run_id, 5, "running", sub_msg)
+            await run_blocking(agent_run_store.update_step, run_id, 5, "running", sub_msg)
 
             # 1. Transition subtask to In Progress
             try:
@@ -1197,7 +1200,7 @@ class CoordinatorAgent:
 
         if has_parent_spreadsheet:
             logger.info(f"[Coordinator] Parent ticket {clean_parent} has spreadsheet attachment. Executing Salesforce Data Loader Agent...")
-            agent_run_store.update_step(run_id, 5, "running", f"Invoking Salesforce Data Loader Agent on spreadsheet attachment for {clean_parent}...")
+            await run_blocking(agent_run_store.update_step, run_id, 5, "running", f"Invoking Salesforce Data Loader Agent on spreadsheet attachment for {clean_parent}...")
             from app.services.agents.data_loader_agent import data_loader_agent
             loader_res = await data_loader_agent.load_from_jira_ticket(clean_parent)
             if isinstance(loader_res, dict):
@@ -1257,9 +1260,9 @@ class CoordinatorAgent:
 
         # 4. Fail-closed parent transition logic: Resolve parent ONLY if 100% of subtasks succeeded
         if succeeded_subtasks == total_subtasks and failed_subtasks == 0:
-            agent_run_store.update_step(run_id, 5, "completed", f"Successfully resolved {succeeded_subtasks}/{total_subtasks} subtasks")
-            agent_run_store.update_step(run_id, 6, "completed", "100% readback verification passed")
-            agent_run_store.complete_run(
+            await run_blocking(agent_run_store.update_step, run_id, 5, "completed", f"Successfully resolved {succeeded_subtasks}/{total_subtasks} subtasks")
+            await run_blocking(agent_run_store.update_step, run_id, 6, "completed", "100% readback verification passed")
+            await run_blocking(agent_run_store.complete_run,
                 run_id=run_id,
                 tool_used="Multi-Subtask Hierarchical Data Loader",
                 salesforce_id=first_sf_id or "BATCH_COMPLETE",
@@ -1285,7 +1288,7 @@ class CoordinatorAgent:
                 "subtask_results": subtask_results
             }
         else:
-            agent_run_store.fail_run(run_id, f"Partial subtask resolution: {succeeded_subtasks}/{total_subtasks} resolved, {failed_subtasks} failed")
+            await run_blocking(agent_run_store.fail_run, run_id, f"Partial subtask resolution: {succeeded_subtasks}/{total_subtasks} resolved, {failed_subtasks} failed")
             try:
                 await jira_service.transition_issue(clean_parent, "Needs Human")
             except Exception:
@@ -1296,7 +1299,7 @@ class CoordinatorAgent:
                 from app.services.notification_service import notification_service
                 pending_keys = [r["key"] for r in subtask_results if r.get("status") != "Resolved"]
                 pending_str = ", ".join(pending_keys[:5])
-                notification_service.add_notification(
+                await run_blocking(notification_service.add_notification,
                     ticket_id=clean_parent,
                     notif_type="approval-required",
                     title=f"Parent Ticket {clean_parent} Requires Human Approval",

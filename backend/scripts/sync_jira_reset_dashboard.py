@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_session
 from app.db.session import AsyncSessionLocal
 from app.services.jira_service import jira_service
 from app.services.jira_sync_service import jira_sync_service
@@ -10,6 +11,10 @@ from sqlalchemy import select
 logging.basicConfig(level=logging.INFO)
 
 async def main():
+    async with tenant_session(DEFAULT_TENANT_ID):
+        await _sync()
+
+async def _sync():
     async with AsyncSessionLocal() as session:
         print("=== 1. Discovering and enabling Jira projects ===")
         projects = await project_discovery_service.discover_and_sync_projects(session)
@@ -17,7 +22,7 @@ async def main():
         
         for p in projects:
             pkey = p['key']
-            proj_obj = await session.get(Project, pkey)
+            proj_obj = (await session.execute(select(Project).where(Project.jira_project_key == pkey))).scalar_one_or_none()
             if proj_obj:
                 proj_obj.enabled = True
         await session.commit()

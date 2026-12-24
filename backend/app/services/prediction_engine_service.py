@@ -276,7 +276,7 @@ class PredictionEngineService:
             if exclude_dataset_id and ds_id == exclude_dataset_id:
                 continue
             ds_tenant = ds.get("tenant_id", "tenant_default")
-            if tenant_id != "tenant_default" and ds_tenant != tenant_id:
+            if ds_tenant != tenant_id:
                 continue
 
             for t in ds.get("tickets", []):
@@ -1351,7 +1351,7 @@ class PredictionEngineService:
                 p for p in ds_preds
                 if p.get("ticket_id") == clean_tid
                 and p.get("prediction_target") == target.value
-                and p.get("tenant_id", "tenant_default") in (tenant_id, "tenant_default")
+                and p.get("tenant_id", "tenant_default") == tenant_id
             ),
             None,
         )
@@ -1394,7 +1394,7 @@ class PredictionEngineService:
     ) -> Dict[str, Any]:
         filtered = [
             o for o in self._outcomes
-            if (tenant_id == "tenant_default" or o.get("tenant_id") == tenant_id)
+            if o.get("tenant_id", "tenant_default") == tenant_id
             and (dataset_id is None or o.get("dataset_id") == dataset_id)
         ]
 
@@ -1429,7 +1429,7 @@ class PredictionEngineService:
     def get_dataset_predictions(self, dataset_id: str, tenant_id: str = "tenant_default") -> List[Dict[str, Any]]:
         return [
             p for p in self._predictions.get(dataset_id, [])
-            if tenant_id == "tenant_default" or p.get("tenant_id", "tenant_default") == tenant_id
+            if p.get("tenant_id", "tenant_default") == tenant_id
         ]
 
 

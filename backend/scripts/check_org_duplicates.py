@@ -3,6 +3,7 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from app.services.salesforce_service import salesforce_service
 
 def inspect_org_duplicates():
@@ -37,4 +38,5 @@ def inspect_org_duplicates():
         print(f"SObject: {obj:<22} | Total in Org: {total:<5} | Unique Names: {len(unique_names):<5} | Duplicates: {total - len(unique_names)}")
 
 if __name__ == "__main__":
-    inspect_org_duplicates()
+    with tenant_scope(DEFAULT_TENANT_ID):
+        inspect_org_duplicates()

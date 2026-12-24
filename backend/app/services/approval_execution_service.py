@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import desc, select
 
+from app.core.tenant_context import current_tenant_id
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import ApprovalRequest
@@ -64,7 +66,10 @@ class ApprovalExecutionService:
             async with AsyncSessionLocal() as session:
                 stmt = (
                     select(ApprovalRequest)
-                    .where(ApprovalRequest.ticket_id == issue_key.upper())
+                    .where(
+                        ApprovalRequest.ticket_id == issue_key.upper(),
+                        ApprovalRequest.tenant_id == current_tenant_id(),
+                    )
                     .order_by(desc(ApprovalRequest.created_at))
                     .limit(1)
                 )
@@ -84,18 +89,19 @@ class ApprovalExecutionService:
         try:
             name = requester.split("@")[0].replace(".", " ").title()
             url = self._ticket_url(issue_key)
+            dedupe_id = request_id or f"{current_tenant_id()}:{issue_key}"
             if verified:
                 message = completed_email(
                     requester_name=name, ticket_id=issue_key, title=title,
                     what_changed=changes, ticket_url=url,
                 )
-                purpose, dedupe = "approval_completed", f"approval_completed:{request_id or issue_key}"
+                purpose, dedupe = "approval_completed", f"approval_completed:{dedupe_id}"
             else:
                 message = could_not_complete_email(
                     requester_name=name, ticket_id=issue_key, title=title,
                     reason=reason, ticket_url=url,
                 )
-                purpose, dedupe = "approval_failed", f"approval_failed:{request_id or issue_key}"
+                purpose, dedupe = "approval_failed", f"approval_failed:{dedupe_id}"
 
             await email_service.queue(
                 to_email=requester,
@@ -106,8 +112,9 @@ class ApprovalExecutionService:
                 related_type="approval_request",
                 related_id=request_id or issue_key,
                 dedupe_key=dedupe,
+                tenant_id=current_tenant_id(),
             )
-            notification_service.add_notification(
+            await run_blocking(notification_service.add_notification,
                 ticket_id=issue_key,
                 notif_type="auto-resolved" if verified else "escalated",
                 title=f"{issue_key} is done" if verified else f"{issue_key} needs a person to finish it",
@@ -152,7 +159,7 @@ class ApprovalExecutionService:
                     is_compatible=verified,
                     evidence=("Assigned successfully." if verified else error_text),
                     ticket_id=ticket_id,
-                    tenant_id=plan.get("tenant_id") or "tenant_default",
+                    tenant_id=current_tenant_id(),
                 )
         except Exception as e:
             logger.warning(f"[ApprovalExecution] Could not record licence notes for {ticket_id}: {e}")
@@ -171,13 +178,13 @@ class ApprovalExecutionService:
         from app.services.agent_run_store import agent_run_store
         from app.services.policy import set_execution_context
 
-        staged_plan = approval_store.get_pending_plan(clean_key)
+        staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key)
         if not staged_plan:
             try:
                 persisted = await agent_run_store.get_pending_plan(clean_key)
                 if persisted and (persisted.get("operations") or persisted.get("proposed_plan")):
-                    approval_store.stage_pending_plan(clean_key, persisted)
-                    staged_plan = approval_store.get_pending_plan(clean_key)
+                    await run_blocking(approval_store.stage_pending_plan, clean_key, persisted)
+                    staged_plan = await run_blocking(approval_store.get_pending_plan, clean_key)
             except Exception as e:
                 logger.warning(f"[ApprovalExecution] Could not restore the plan for {clean_key}: {e}")
         if not staged_plan:
@@ -199,7 +206,7 @@ class ApprovalExecutionService:
             verified = bool(exec_result.get("success")) and bool(exec_result["readback"].get("verified"))
 
         try:
-            approval_store.mark_execution_result(clean_key, verified=verified, exec_result=exec_result)
+            await run_blocking(approval_store.mark_execution_result, clean_key, verified=verified, exec_result=exec_result)
         except Exception as e:
             logger.warning(f"[ApprovalExecution] Could not record the execution result for {clean_key}: {e}")
 
@@ -237,7 +244,7 @@ class ApprovalExecutionService:
                     f"**Reason:** {reason}\n\n*Passed to a person to look at.*"
                 )
                 await agent_run_store.mark_plan_rejected(clean_key, f"Execution unverified: {reason}")
-                approval_store.clear_ticket(clean_key)
+                await run_blocking(approval_store.clear_ticket, clean_key)
         except Exception as e:
             logger.warning(f"[ApprovalExecution] Could not update Jira for {clean_key}: {e}")
 

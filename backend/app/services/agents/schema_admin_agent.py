@@ -1,5 +1,6 @@
 import logging
 from typing import Dict, Any
+from app.core.blocking import run_blocking
 from app.services.project_context_service import project_context_service
 from app.services.salesforce_service import salesforce_service
 
@@ -23,7 +24,7 @@ class SchemaAdminAgent:
             if task_action in ["TOOLING_DDL_OBJECT", "create_custom_object"]:
                 label = payload.get("label") or payload.get("object_label") or object_name.replace("__c", "").replace("_", " ")
                 api_name = payload.get("api_name") or object_name
-                res = salesforce_service.create_custom_object(
+                res = await run_blocking(salesforce_service.create_custom_object,
                     object_label=label,
                     plural_label=payload.get("plural_label", f"{label}s"),
                     api_name=api_name,
@@ -49,7 +50,7 @@ class SchemaAdminAgent:
                 field_label = payload.get("field_label") or field_name.replace("__c", "").replace("_", " ")
                 related_to = payload.get("related_to_object")
 
-                res = salesforce_service.create_custom_field_and_relationship(
+                res = await run_blocking(salesforce_service.create_custom_field_and_relationship,
                     target_object=object_name,
                     field_name=field_name,
                     field_type=field_type,

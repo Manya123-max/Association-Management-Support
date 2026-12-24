@@ -6,6 +6,8 @@ from typing import Dict, Any, List, Optional
 from pathlib import Path
 from pydantic import BaseModel
 
+from app.core.tenant_context import DEFAULT_TENANT_ID, current_tenant_id
+
 logger = logging.getLogger("episodic_memory_service")
 logger.setLevel(logging.INFO)
 
@@ -56,6 +58,11 @@ class EpisodicMemoryService:
         except Exception as e:
             logger.error(f"Failed to save episodic trajectories: {e}")
 
+    def _own(self) -> List[Dict[str, Any]]:
+        """The current tenant's records. Those written before tenants existed are the default tenant's."""
+        tenant_id = current_tenant_id()
+        return [t for t in self._trajectories if t.get("tenant_id", DEFAULT_TENANT_ID) == tenant_id]
+
     async def record_resolution_trajectory(
         self,
         ticket_id: str,
@@ -69,6 +76,7 @@ class EpisodicMemoryService:
     ) -> Dict[str, Any]:
         """Saves a resolved ticket trajectory into episodic memory."""
         rec = {
+            "tenant_id": current_tenant_id(),
             "ticket_id": ticket_id,
             "project_id": project_id,
             "category": category,
@@ -93,7 +101,7 @@ class EpisodicMemoryService:
         If 3+ successful resolutions exist, distills a reusable SOP template.
         """
         matching = [
-            t for t in self._trajectories
+            t for t in self._own()
             if t.get("category", "").lower() == category.lower() 
             and t.get("project_id", "").lower() == project_id.lower()
             and t.get("execution_outcome") == "SUCCESS"
@@ -117,7 +125,7 @@ class EpisodicMemoryService:
     def get_historical_trajectories(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Retrieves stored trajectories filtered by project context."""
         if not project_id:
-            return self._trajectories
-        return [t for t in self._trajectories if t.get("project_id", "").lower() == project_id.lower()]
+            return self._own()
+        return [t for t in self._own() if t.get("project_id", "").lower() == project_id.lower()]
 
 episodic_memory_service = EpisodicMemoryService()

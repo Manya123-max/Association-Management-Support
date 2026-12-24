@@ -2,10 +2,11 @@ import uuid
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Text, Boolean, Integer, BigInteger, Float, DateTime, ForeignKey, Index, JSON, UniqueConstraint
+    Column, String, Text, Boolean, Integer, BigInteger, Float, DateTime, ForeignKey, ForeignKeyConstraint, Index, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from app.db.session import Base
+from app.db.tenant_scope import TenantOwned
 
 def utc_now():
     return datetime.now(timezone.utc)
@@ -26,12 +27,15 @@ class Tenant(Base):
     github_repositories = relationship("GitHubRepository", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
     project_repository_mappings = relationship("ProjectRepositoryMapping", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
 
-class Project(Base):
+class Project(TenantOwned, Base):
     __tablename__ = "projects"
+    __table_args__ = (
+        # Two customers can both have a project called KAN.
+        UniqueConstraint("tenant_id", "jira_project_key", name="uq_projects_tenant_key"),
+    )
 
-    id = Column(String(64), primary_key=True)                      # e.g. "proj_KAN", "proj_DEEP"
-    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
-    jira_project_key = Column(String(32), unique=True, nullable=False, index=True) # e.g. "KAN", "DEEP", "NRUC"
+    id = Column(String(64), primary_key=True, default=lambda: f"proj_{uuid.uuid4().hex[:12]}")
+    jira_project_key = Column(String(32), nullable=False, index=True) # e.g. "KAN", "DEEP", "NRUC"
     jira_project_id = Column(String(64), nullable=False)            # e.g. "10001"
     name = Column(String(255), nullable=False)                      # e.g. "Salesforce Helpdesk"
     project_type = Column(String(64), default="software")
@@ -45,13 +49,17 @@ class Project(Base):
     config = relationship("ProjectConfig", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
     tickets = relationship("Ticket", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
     sync_state = relationship("SyncState", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
-    repository_mappings = relationship("ProjectRepositoryMapping", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
+    repository_mappings = relationship("ProjectRepositoryMapping", back_populates="project", cascade="all, delete-orphan", lazy="selectin", overlaps="project_repository_mappings,tenant")
 
-class ProjectConfig(Base):
+class ProjectConfig(TenantOwned, Base):
     __tablename__ = "project_config"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "jira_project_key"], ["projects.tenant_id", "projects.jira_project_key"], ondelete="CASCADE"),
+        UniqueConstraint("tenant_id", "jira_project_key", name="uq_project_config_tenant_key"),
+    )
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    jira_project_key = Column(String(32), ForeignKey("projects.jira_project_key", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    jira_project_key = Column(String(32), nullable=False, index=True)
     salesforce_org_id = Column(String(64), nullable=True)
     salesforce_instance_url = Column(String(255), nullable=True)
     salesforce_api_version = Column(String(16), default="59.0")
@@ -63,12 +71,16 @@ class ProjectConfig(Base):
 
     project = relationship("Project", back_populates="config", lazy="selectin")
 
-class Ticket(Base):
+class Ticket(TenantOwned, Base):
     __tablename__ = "tickets"
+    _tenant_in_key = True
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "jira_project_key"], ["projects.tenant_id", "projects.jira_project_key"], ondelete="CASCADE"),
+    )
 
     id = Column(String(64), primary_key=True)                       # e.g. "KAN-104"
     jira_issue_id = Column(String(64), nullable=False, index=True) # e.g. "10127"
-    jira_project_key = Column(String(32), ForeignKey("projects.jira_project_key", ondelete="CASCADE"), nullable=False, index=True)
+    jira_project_key = Column(String(32), nullable=False, index=True)
     summary = Column(Text, nullable=False)
     description = Column(Text, nullable=True)
     status = Column(String(64), nullable=False, index=True)
@@ -90,11 +102,14 @@ class Ticket(Base):
     attachments = relationship("Attachment", back_populates="ticket", cascade="all, delete-orphan", lazy="selectin")
 
 
-class TicketEvent(Base):
+class TicketEvent(TenantOwned, Base):
     __tablename__ = "ticket_events"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "ticket_id"], ["tickets.tenant_id", "tickets.id"], ondelete="CASCADE"),
+    )
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    ticket_id = Column(String(64), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
     event_type = Column(String(64), nullable=False)               # "created", "status_changed", etc.
     author_name = Column(String(128), nullable=True)
     old_value = Column(Text, nullable=True)
@@ -104,11 +119,14 @@ class TicketEvent(Base):
 
     ticket = relationship("Ticket", back_populates="events")
 
-class AgentRun(Base):
+class AgentRun(TenantOwned, Base):
     __tablename__ = "agent_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "ticket_id"], ["tickets.tenant_id", "tickets.id"], ondelete="CASCADE"),
+    )
 
     run_id = Column(String(64), primary_key=True)                   # e.g. "DB35F519"
-    ticket_id = Column(String(64), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
     project_key = Column(String(32), nullable=False)
     summary = Column(Text, nullable=True)
     priority = Column(String(32), nullable=True)
@@ -138,12 +156,15 @@ class RunStep(Base):
 
     agent_run = relationship("AgentRun", back_populates="steps")
 
-class Approval(Base):
+class Approval(TenantOwned, Base):
     __tablename__ = "approvals"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "ticket_id"], ["tickets.tenant_id", "tickets.id"], ondelete="CASCADE"),
+    )
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     run_id = Column(String(64), ForeignKey("agent_runs.run_id", ondelete="CASCADE"), unique=True, nullable=False)
-    ticket_id = Column(String(64), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False)
+    ticket_id = Column(String(64), nullable=False)
     proposed_plan = Column(JSON, nullable=False)
     status = Column(String(32), default="pending", nullable=False, index=True) # "pending", "approved", "rejected"
     reviewer_id = Column(String(128), nullable=True)
@@ -153,11 +174,15 @@ class Approval(Base):
 
     agent_run = relationship("AgentRun", back_populates="approval")
 
-class Attachment(Base):
+class Attachment(TenantOwned, Base):
     __tablename__ = "attachments"
+    _tenant_in_key = True
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "ticket_id"], ["tickets.tenant_id", "tickets.id"], ondelete="CASCADE"),
+    )
 
     id = Column(String(64), primary_key=True)                       # Jira attachment ID
-    ticket_id = Column(String(64), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
     filename = Column(String(255), nullable=False)
     mime_type = Column(String(128), nullable=True)
     size_bytes = Column(BigInteger, nullable=True)
@@ -167,10 +192,14 @@ class Attachment(Base):
 
     ticket = relationship("Ticket", back_populates="attachments")
 
-class SyncState(Base):
+class SyncState(TenantOwned, Base):
     __tablename__ = "sync_state"
+    _tenant_in_key = True
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "jira_project_key"], ["projects.tenant_id", "projects.jira_project_key"], ondelete="CASCADE"),
+    )
 
-    jira_project_key = Column(String(32), ForeignKey("projects.jira_project_key", ondelete="CASCADE"), primary_key=True)
+    jira_project_key = Column(String(32), primary_key=True)
     last_sync_cursor = Column(DateTime(timezone=True), nullable=True)
     last_sync_status = Column(String(32), default="success")      # "success", "syncing", "error"
     last_sync_error = Column(Text, nullable=True)
@@ -247,7 +276,7 @@ class ProjectRepositoryMapping(Base):
 
     id = Column(String(64), primary_key=True, default=lambda: f"prm_{uuid.uuid4().hex[:12]}")
     tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
-    jira_project_key = Column(String(32), ForeignKey("projects.jira_project_key", ondelete="CASCADE"), nullable=False, index=True)
+    jira_project_key = Column(String(32), nullable=False, index=True)
     repository_id = Column(String(64), ForeignKey("github_repositories.id", ondelete="CASCADE"), nullable=False, index=True)
     is_primary = Column(Boolean, default=False, nullable=False)
     priority = Column(Integer, default=1, nullable=False)
@@ -258,11 +287,12 @@ class ProjectRepositoryMapping(Base):
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "jira_project_key"], ["projects.tenant_id", "projects.jira_project_key"], ondelete="CASCADE"),
         UniqueConstraint("jira_project_key", "repository_id", name="uq_project_repo_mapping"),
     )
 
     tenant = relationship("Tenant", back_populates="project_repository_mappings", lazy="selectin")
-    project = relationship("Project", back_populates="repository_mappings", lazy="selectin")
+    project = relationship("Project", back_populates="repository_mappings", lazy="selectin", overlaps="project_repository_mappings,tenant")
     repository = relationship("GitHubRepository", back_populates="project_mappings", lazy="selectin")
 
 
@@ -743,3 +773,50 @@ class LicenseCompatibilityNote(Base):
     learned_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
+
+class StagedPlan(TenantOwned, Base):
+    """The plan waiting for approval on a ticket, and the last one that was decided."""
+    __tablename__ = "staged_plans"
+    _tenant_in_key = True
+
+    ticket_id = Column(String(64), primary_key=True)
+    state = Column(String(16), primary_key=True)                    # "pending" or "resolved"
+    plan = Column(JSON, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class PlanApproval(TenantOwned, Base):
+    """Who approved exactly which plan. Once consumed, the same plan can never be approved again."""
+    __tablename__ = "plan_approvals"
+    _tenant_in_key = True
+
+    ticket_id = Column(String(64), primary_key=True)
+    plan_hash = Column(String(64), primary_key=True)
+    record = Column(JSON, nullable=True)
+    consumed = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+
+
+class AgentRunLog(TenantOwned, Base):
+    """Step-by-step history of the agent's latest run on each ticket, as the console shows it."""
+    __tablename__ = "agent_run_log"
+    _tenant_in_key = True
+
+    run_id = Column(String(64), primary_key=True)
+    ticket_id = Column(String(64), nullable=False, index=True)      # upper case; "" when unknown
+    plan_id = Column(String(128), nullable=True)
+    run = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, index=True)
+
+
+class ConsoleNotification(TenantOwned, Base):
+    __tablename__ = "console_notifications"
+    _tenant_in_key = True
+
+    id = Column(String(160), primary_key=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    notif_type = Column(String(64), nullable=False)
+    recipient_email = Column(String(255), nullable=True)            # empty: shown to the whole console
+    unread = Column(Boolean, default=True, nullable=False)
+    timestamp = Column(Float, nullable=False, index=True)
+    data = Column(JSON, nullable=False)

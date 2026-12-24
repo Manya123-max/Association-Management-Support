@@ -6,6 +6,7 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
+from app.core.tenant_context import DEFAULT_TENANT_ID, bind_tenant
 from app.db.session import AsyncSessionLocal
 from sqlalchemy import select
 from app.models.db_models import Ticket, Project
@@ -24,4 +25,5 @@ async def main():
         print("Ticket counts per project_key:", counts)
 
 if __name__ == "__main__":
+    bind_tenant(DEFAULT_TENANT_ID)
     asyncio.run(main())

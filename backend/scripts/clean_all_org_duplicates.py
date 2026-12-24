@@ -3,6 +3,7 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 from app.services.salesforce_service import salesforce_service
 
 def cleanup_all_duplicates():
@@ -74,4 +75,5 @@ def cleanup_all_duplicates():
     print("=" * 70)
 
 if __name__ == "__main__":
-    cleanup_all_duplicates()
+    with tenant_scope(DEFAULT_TENANT_ID):
+        cleanup_all_duplicates()

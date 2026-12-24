@@ -15,6 +15,7 @@ from typing import Dict, Any, List, Optional, Set
 from datetime import datetime, timezone
 from sqlalchemy import select, update
 
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import EngineeringPlanRecord, Project
@@ -195,7 +196,7 @@ class EngineeringPlannerService:
             # A plan with no actionable steps cannot be staged for approval; keep it as a DRAFT.
             plan.metadata.plan_status = PlanStatus.DRAFT
             return plan
-        approval_store.stage_pending_plan(
+        await run_blocking(approval_store.stage_pending_plan,
             issue_key=clean_ticket_id,
             plan_data=staged
         )
@@ -903,7 +904,7 @@ class EngineeringPlannerService:
 
         # Record in approval store for single-use cryptographic token reference
         try:
-            approval_store.record_approval(
+            await run_blocking(approval_store.record_approval,
                 issue_key=plan.metadata.ticket_id,
                 reviewer_id=reviewer_id,
                 reviewer_email=reviewer_email,

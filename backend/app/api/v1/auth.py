@@ -13,6 +13,8 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.core.tenant_context import DEFAULT_TENANT_ID, tenant_session
+from app.services.tenant_connection_service import TenantConnectionUnavailable
 from app.core.auth import create_access_token, get_current_tenant_id, get_current_user, require_role
 from app.services.identity.password import WeakPasswordError
 from app.services.identity.salesforce_oauth_service import OAuthError, salesforce_oauth_service
@@ -131,7 +133,9 @@ async def complete_salesforce_sign_in(
         reason = error_description or "Salesforce did not complete the sign-in."
         return RedirectResponse(_console_url(f"/login?error={reason}"), status_code=302)
     try:
-        identity, next_path = await salesforce_oauth_service.complete(code, state)
+        # Nobody is signed in yet, and sign-in is only offered for the default tenant's org.
+        async with tenant_session(DEFAULT_TENANT_ID):
+            identity, next_path = await salesforce_oauth_service.complete(code, state)
         user, _created = await user_service.upsert_from_salesforce(
             salesforce_user_id=identity["salesforce_user_id"],
             organization_id=identity["organization_id"],
@@ -139,7 +143,7 @@ async def complete_salesforce_sign_in(
             full_name=identity.get("full_name"),
             details={"username": identity.get("username")},
         )
-    except (OAuthError, AuthError, RegistrationError) as e:
+    except (OAuthError, AuthError, RegistrationError, TenantConnectionUnavailable) as e:
         return RedirectResponse(_console_url(f"/login?error={e}"), status_code=302)
 
     redirect = RedirectResponse(_console_url(next_path), status_code=302)

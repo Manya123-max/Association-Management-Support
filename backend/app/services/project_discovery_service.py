@@ -70,7 +70,6 @@ class ProjectDiscoveryService:
             else:
                 # Discovered NEW project from Jira -> set enabled=True by default
                 new_p = Project(
-                    id=f"proj_{key}",
                     jira_project_key=key,
                     jira_project_id=proj_id,
                     name=name,

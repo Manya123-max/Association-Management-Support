@@ -1,5 +1,6 @@
 import logging
 from typing import Dict, Any
+from app.core.blocking import run_blocking
 from app.services.salesforce_service import salesforce_service
 from app.services.project_context_service import project_context_service
 
@@ -66,14 +67,14 @@ class DataOpsAgent:
                     k: v for k, v in payload.items() 
                     if k not in ["action", "object_name", "search_field", "search_value", "project_id", "issue_key"]
                 }
-                res = salesforce_service.update_generic_record(
+                res = await run_blocking(salesforce_service.update_generic_record,
                     object_name=object_name,
                     update_data=u_fields,
                     search_field=s_field,
                     search_value=s_val
                 )
             else:
-                res = salesforce_service.create_generic_record(object_name, payload or {"Subject": f"Record for {object_name}"})
+                res = await run_blocking(salesforce_service.create_generic_record, object_name, payload or {"Subject": f"Record for {object_name}"})
             if res.get("salesforce_id"):
                 rec_id = res["salesforce_id"]
                 sf_url = res.get("url") or f"{instance_url}/lightning/r/{object_name}/{rec_id}/view"

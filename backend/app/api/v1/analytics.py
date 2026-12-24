@@ -9,6 +9,7 @@ import httpx
 from sqlalchemy import select, func, text
 from fastapi import APIRouter, Depends, Query
 
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.core.auth import get_current_user
 from app.db.session import AsyncSessionLocal, async_engine
@@ -88,7 +89,7 @@ async def get_analytics_overview(
         all_db_tickets = res_curr.scalars().all()
 
         # In-memory runs
-        in_memory_runs = run_store.get_all_runs()
+        in_memory_runs = await run_blocking(run_store.get_all_runs)
 
     # Filter tickets by current cutoff; fallback to all tickets if none in specific window
     curr_tickets = [
@@ -112,7 +113,7 @@ async def get_analytics_overview(
         t for t in active_tickets
         if t.status in ["Resolved", "Done", "Closed"] or (t.salesforce_case_id and t.salesforce_case_id.startswith("500"))
     ]
-    perf_stats = run_store.get_performance_statistics()
+    perf_stats = await run_blocking(run_store.get_performance_statistics)
     auto_resolved_count = max(len(resolved_tickets), perf_stats.get("autonomous_success_count", 0))
     auto_resolved_rate = round((auto_resolved_count / max(1, total_tickets)) * 100, 1)
 
@@ -494,7 +495,7 @@ async def get_system_health():
     # 5. Salesforce Connection Check
     t0 = time.perf_counter()
     try:
-        sf_health = salesforce_service.test_connection()
+        sf_health = await run_blocking(salesforce_service.test_connection)
         latency_sf = round((time.perf_counter() - t0) * 1000, 1)
         is_sf_conn = sf_health.get("connected") or sf_health.get("status") in ["connected", "mock_mode"]
         services["salesforce"] = {

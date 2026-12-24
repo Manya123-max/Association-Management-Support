@@ -82,7 +82,8 @@ async_engine = create_async_engine(
 sync_engine = create_engine(
     SYNC_DATABASE_URL,
     echo=False,
-    future=True
+    future=True,
+    pool_pre_ping=True
 )
 
 AsyncSessionLocal = async_sessionmaker(

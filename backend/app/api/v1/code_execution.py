@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
+from app.core.blocking import run_blocking
 from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.core.auth import get_current_tenant_id, require_role, get_current_user
@@ -91,7 +92,7 @@ def format_pull_request_body(
     commit_sha: Optional[str] = None
 ) -> str:
     """Formats standardized, comprehensive PR description satisfying all 8 Phase 6 requirements."""
-    jira_base = (settings.jira_base_url or "").rstrip("/")
+    jira_base = jira_service.base_url
     jira_url = f"{jira_base}/browse/{ticket_id}" if jira_base else f"/browse/{ticket_id}"
     root_cause = plan.get("root_cause") or "Identified software defect or feature enhancement."
     relevant_files = plan.get("modified_files") or plan.get("relevant_files") or []
@@ -240,7 +241,7 @@ async def stage_code_plan(
         }
 
         # Stage plan in approval store to generate stable SHA-256 integrity hash
-        plan_hash = approval_store.stage_pending_plan(
+        plan_hash = await run_blocking(approval_store.stage_pending_plan,
             issue_key=payload.ticket_id,
             plan_data=plan_dict
         )
@@ -313,7 +314,7 @@ async def approve_code_plan(
     Enforces that plan hash matches exactly before granting approval.
     """
     try:
-        approval_res = approval_store.record_approval(
+        approval_res = await run_blocking(approval_store.record_approval,
             issue_key=payload.issue_key,
             reviewer_id=payload.reviewer_id,
             reviewer_email=payload.reviewer_email,
@@ -403,7 +404,7 @@ async def execute_code_plan(
             )
 
         # Retrieve approval record
-        appr = approval_store.get_approval(task.ticket_id)
+        appr = await run_blocking(approval_store.get_approval, task.ticket_id)
         if not appr or appr.get("status") != "APPROVED" or appr.get("plan_hash") != task.plan_hash:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -419,7 +420,7 @@ async def execute_code_plan(
             )
 
         # Retrieve staged plan
-        staged_plan_data = approval_store.get_pending_plan(task.ticket_id)
+        staged_plan_data = await run_blocking(approval_store.get_pending_plan, task.ticket_id)
         plan_dict = staged_plan_data.get("plan") if (staged_plan_data and isinstance(staged_plan_data, dict) and "plan" in staged_plan_data) else (staged_plan_data or {})
         plan_dict["plan_hash"] = task.plan_hash
         if not plan_dict.get("modified_files"):
@@ -536,7 +537,7 @@ async def execute_code_plan(
         )
 
         # Mark execution result in approval store
-        approval_store.mark_execution_result(
+        await run_blocking(approval_store.mark_execution_result,
             issue_key=task.ticket_id,
             plan_hash=task.plan_hash,
             result={
@@ -651,7 +652,7 @@ async def get_task_for_ticket(
             return {"has_task": False, "ticket_id": ticket_id}
 
         repo = await session.get(GitHubRepository, task.repository_id) if task.repository_id else None
-        staged = approval_store.get_pending_plan(ticket_id)
+        staged = await run_blocking(approval_store.get_pending_plan, ticket_id)
         plan = staged.get("plan") if (staged and isinstance(staged, dict) and "plan" in staged) else staged
         if not plan and task:
             target_files = task.modified_files or []
@@ -700,7 +701,7 @@ async def get_task_for_ticket(
             }
             # Re-stage in approval_store so approval verification succeeds
             try:
-                approval_store.stage_pending_plan(task.ticket_id, plan)
+                await run_blocking(approval_store.stage_pending_plan, task.ticket_id, plan)
             except Exception as e:
                 logger.debug(f"[CodeExecution] Auto-restage fallback notice: {e}")
 
@@ -768,7 +769,7 @@ async def publish_pull_request(
             )
 
         # 1. Approval and Plan Integrity Check
-        appr = approval_store.get_approval(task.ticket_id)
+        appr = await run_blocking(approval_store.get_approval, task.ticket_id)
         if not appr or appr.get("plan_hash") != task.plan_hash:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -814,7 +815,7 @@ async def publish_pull_request(
                 )
 
         # 5. Fetch Staged Plan for PR Description
-        staged_plan_data = approval_store.get_pending_plan(task.ticket_id)
+        staged_plan_data = await run_blocking(approval_store.get_pending_plan, task.ticket_id)
         plan_dict = staged_plan_data.get("plan", {}) if staged_plan_data else {}
         plan_dict["plan_hash"] = task.plan_hash
 

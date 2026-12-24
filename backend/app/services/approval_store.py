@@ -1,24 +1,37 @@
-import os
-import time
+import copy
 import hashlib
 import json
 import logging
+import time
 import uuid
-import threading
-import tempfile
-from typing import Dict, Any, List, Optional, Set
+from typing import Any, Dict, Optional
+
 from fastapi import HTTPException
+from sqlalchemy import delete, select
+
+from app.db.session import SyncSessionLocal
+from app.models.db_models import PlanApproval, StagedPlan
 
 logger = logging.getLogger("approval_store")
 logger.setLevel(logging.INFO)
 
-DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-APPROVAL_STORE_FILE = os.path.join(DATA_DIR, "approval_store.json")
+PENDING, RESOLVED = "pending", "resolved"
+DECIDED = ("RESOLVED", "EXECUTED_VERIFIED", "COMPLETED", "REJECTED")
+
+
+def _storable(data: Dict[str, Any]) -> Dict[str, Any]:
+    """An independent, JSON-safe copy."""
+    return json.loads(json.dumps(data, default=str))
+
 
 class ApprovalStore:
     """
-    In-memory and persistent store for staged pending plans, plan hashes, single-use approvals, and replay prevention.
-    
+    Plans waiting for approval, who approved them, and which approvals have been used up.
+
+    Stored in Postgres and limited to the current tenant, so a plan approved for one customer's
+    KAN-1 can never be picked up for another's. These calls block: from async code, use
+    run_blocking.
+
     STATE MACHINE STATES:
     - PENDING (PENDING_APPROVAL)
     - APPROVED_EXECUTING
@@ -28,75 +41,27 @@ class ApprovalStore:
     - EXPIRED
     """
 
-    def __init__(self):
-        self._lock = threading.RLock()
-        self._pending_plans: Dict[str, Dict[str, Any]] = {}
-        self._resolved_plans: Dict[str, Dict[str, Any]] = {}
-        self._approvals: Dict[str, Dict[str, Any]] = {}
-        self._used_hashes: Set[tuple] = set()
-        self._load_from_disk()
+    # ---------------------------------------------------------------- rows
 
-    def _save_to_disk(self):
-        with self._lock:
-            tmp_path = None
-            try:
-                os.makedirs(DATA_DIR, exist_ok=True)
-                serializable_approvals = {
-                    f"{k[0]}:{k[1]}" if isinstance(k, (tuple, list)) else str(k): v
-                    for k, v in self._approvals.items()
-                }
-                serializable_hashes = [
-                    list(h) if isinstance(h, (tuple, list)) else [str(h)]
-                    for h in self._used_hashes
-                ]
-                payload = {
-                    "pending_plans": self._pending_plans,
-                    "resolved_plans": self._resolved_plans,
-                    "approvals": serializable_approvals,
-                    "used_hashes": serializable_hashes
-                }
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=DATA_DIR,
-                    prefix="approval_store_",
-                    suffix=".tmp",
-                    delete=False
-                ) as f:
-                    tmp_path = f.name
-                    json.dump(payload, f, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, APPROVAL_STORE_FILE)
-            except Exception as e:
-                logger.warning(f"[ApprovalStore] Could not save to disk: {e}")
-                if tmp_path and os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except Exception:
-                        pass
+    @staticmethod
+    def _row(session, key: str, state: str, lock: bool = False) -> Optional[StagedPlan]:
+        stmt = select(StagedPlan).where(StagedPlan.ticket_id == key, StagedPlan.state == state)
+        return session.execute(stmt.with_for_update() if lock else stmt).scalar_one_or_none()
 
-    def _load_from_disk(self):
-        with self._lock:
-            try:
-                if os.path.exists(APPROVAL_STORE_FILE):
-                    with open(APPROVAL_STORE_FILE, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                        self._pending_plans = data.get("pending_plans", {})
-                        self._resolved_plans = data.get("resolved_plans", {})
-                        raw_approvals = data.get("approvals", {})
-                        self._approvals = {}
-                        for k, v in raw_approvals.items():
-                            if ":" in k:
-                                parts = k.split(":", 1)
-                                self._approvals[(parts[0], parts[1])] = v
-                            else:
-                                self._approvals[k] = v
-                        raw_hashes = data.get("used_hashes", [])
-                        self._used_hashes = {tuple(h) if isinstance(h, list) else (str(h), "") for h in raw_hashes}
-                    logger.info(f"[ApprovalStore] Loaded {len(self._pending_plans)} pending plans from disk")
-            except Exception as e:
-                logger.warning(f"[ApprovalStore] Could not load from disk: {e}")
+    def _put(self, session, key: str, state: str, plan: Dict[str, Any]) -> None:
+        row = self._row(session, key, state, lock=True)
+        if row:
+            row.plan = _storable(plan)
+        else:
+            session.add(StagedPlan(ticket_id=key, state=state, plan=_storable(plan)))
+
+    @staticmethod
+    def _approval(session, key: str, plan_hash: str) -> Optional[PlanApproval]:
+        return session.execute(select(PlanApproval).where(
+            PlanApproval.ticket_id == key, PlanApproval.plan_hash == plan_hash
+        )).scalar_one_or_none()
+
+    # ---------------------------------------------------------------- plans
 
     def compute_plan_hash(self, issue_key: str, plan_data: Dict[str, Any]) -> str:
         """
@@ -141,40 +106,42 @@ class ApprovalStore:
             logger.warning(f"[ApprovalStore] Refusing to stage empty plan for {clean_key}")
             raise HTTPException(status_code=400, detail=f"Cannot stage plan for {clean_key}: Zero executable operations provided.")
 
-        with self._lock:
-            status_input = str(plan_data.get("status", "")).upper()
-            if status_input in ["RESOLVED", "EXECUTED_VERIFIED", "COMPLETED", "REJECTED"] or plan_data.get("requires_approval") is False:
-                logger.info(f"[ApprovalStore] Plan for {clean_key} already {status_input}; recording in resolved plans without re-staging.")
-                self._resolved_plans[clean_key] = dict(plan_data)
-                return plan_data.get("plan_hash") or ""
+        status_input = str(plan_data.get("status", "")).upper()
+        if status_input in DECIDED or plan_data.get("requires_approval") is False:
+            logger.info(f"[ApprovalStore] Plan for {clean_key} already {status_input}; recording in resolved plans without re-staging.")
+            with SyncSessionLocal() as session:
+                self._put(session, clean_key, RESOLVED, plan_data)
+                session.commit()
+            return plan_data.get("plan_hash") or ""
 
-            raw_t = plan_data.get("raw_ticket", {})
-            reporter_obj = raw_t.get("fields", {}).get("reporter", {}) if isinstance(raw_t.get("fields"), dict) else {}
-            req_email = reporter_obj.get("emailAddress") or plan_data.get("requester_email") or "reporter@company.com"
-            req_id = reporter_obj.get("accountId") or reporter_obj.get("name") or plan_data.get("requester_id") or "jira_user_01"
+        raw_t = plan_data.get("raw_ticket", {})
+        reporter_obj = raw_t.get("fields", {}).get("reporter", {}) if isinstance(raw_t.get("fields"), dict) else {}
+        req_email = reporter_obj.get("emailAddress") or plan_data.get("requester_email") or "reporter@company.com"
+        req_id = reporter_obj.get("accountId") or reporter_obj.get("name") or plan_data.get("requester_id") or "jira_user_01"
 
-            staged_plan = {
-                **plan_data,
-                "issue_key": clean_key,
-                "status": "PENDING_APPROVAL",
-                "requester_id": req_id,
-                "requester_email": req_email,
-                "proposed_plan": proposed,
-                "proposed_steps": proposed,
-                "created_at": time.time()
-            }
-            plan_hash = self.compute_plan_hash(clean_key, staged_plan)
-            staged_plan["plan_hash"] = plan_hash
-            self._pending_plans[clean_key] = staged_plan
-            self._save_to_disk()
-            logger.info(f"[ApprovalStore] Staged plan for {clean_key} (Hash: {plan_hash[:12]}..., Status: PENDING_APPROVAL)")
-        
+        staged_plan = {
+            **plan_data,
+            "issue_key": clean_key,
+            "status": "PENDING_APPROVAL",
+            "requester_id": req_id,
+            "requester_email": req_email,
+            "proposed_plan": proposed,
+            "proposed_steps": proposed,
+            "created_at": time.time()
+        }
+        plan_hash = self.compute_plan_hash(clean_key, staged_plan)
+        staged_plan["plan_hash"] = plan_hash
+        with SyncSessionLocal() as session:
+            self._put(session, clean_key, PENDING, staged_plan)
+            session.commit()
+        logger.info(f"[ApprovalStore] Staged plan for {clean_key} (Hash: {plan_hash[:12]}..., Status: PENDING_APPROVAL)")
+
         try:
             from app.api.v1.events import broadcast_event
             broadcast_event("plan_staged", {
                 "ticket_id": clean_key,
                 "status": "Pending Approval",
-                "plan": staged_plan
+                "plan": _storable(staged_plan)
             })
         except Exception as e:
             logger.warning(f"Could not broadcast plan_staged SSE event for {clean_key}: {e}")
@@ -182,31 +149,30 @@ class ApprovalStore:
         return plan_hash
 
     def get_pending_plan(self, issue_key: str, include_resolved: bool = False) -> Optional[Dict[str, Any]]:
+        """A copy of the staged plan. Changing it changes nothing until it is staged again."""
         clean_key = issue_key.upper().strip()
-        with self._lock:
-            if clean_key not in self._pending_plans:
-                self._load_from_disk()
-            if clean_key in self._pending_plans:
-                return self._pending_plans[clean_key]
-            if include_resolved and clean_key in self._resolved_plans:
-                return self._resolved_plans[clean_key]
-            try:
-                from app.services.agent_run_store import agent_run_store
-                persisted = agent_run_store.get_pending_plan_sync(clean_key)
-                if persisted and isinstance(persisted, dict):
-                    p_status = str(persisted.get("status", "")).upper()
-                    if p_status in ["RESOLVED", "EXECUTED_VERIFIED", "COMPLETED", "REJECTED"] or persisted.get("requires_approval") is False:
-                        self._resolved_plans[clean_key] = persisted
-                        if include_resolved:
-                            return persisted
-                        return None
-                    ops = persisted.get("operations", [])
-                    proposed = persisted.get("proposed_plan") or persisted.get("proposed_steps") or []
-                    if ops or proposed:
-                        self.stage_pending_plan(clean_key, persisted)
-            except Exception as e:
-                logger.warning(f"Could not load fallback plan from agent_run_store for {clean_key}: {e}")
-            return self._pending_plans.get(clean_key)
+        with SyncSessionLocal() as session:
+            row = self._row(session, clean_key, PENDING)
+            if not row and include_resolved:
+                row = self._row(session, clean_key, RESOLVED)
+            if row:
+                return copy.deepcopy(row.plan)
+
+        # Nothing staged here, but the run history may still hold a plan awaiting approval.
+        from app.services.agent_run_store import agent_run_store
+        persisted = agent_run_store.get_pending_plan_sync(clean_key)
+        if not isinstance(persisted, dict) or not persisted:
+            return None
+        if str(persisted.get("status", "")).upper() in DECIDED or persisted.get("requires_approval") is False:
+            return persisted if include_resolved else None
+        if not (persisted.get("operations") or persisted.get("proposed_plan") or persisted.get("proposed_steps")):
+            return None
+        self.stage_pending_plan(clean_key, persisted)
+        with SyncSessionLocal() as session:
+            row = self._row(session, clean_key, PENDING)
+            return copy.deepcopy(row.plan) if row else None
+
+    # ---------------------------------------------------------------- approvals
 
     def record_approval(
         self,
@@ -230,17 +196,19 @@ class ApprovalStore:
                 status_code=400,
                 detail="Missing mandatory 'plan_hash' parameter in approval request body."
             )
+        self.get_pending_plan(clean_key)  # restores it from the run history if need be
 
-        with self._lock:
-            plan = self.get_pending_plan(clean_key)
-            if not plan:
+        with SyncSessionLocal() as session:
+            # Locked until commit, so two approvals of the same plan are decided one at a time.
+            row = self._row(session, clean_key, PENDING, lock=True)
+            if not row:
                 raise HTTPException(status_code=404, detail=f"No pending plan found awaiting approval for ticket {clean_key}.")
-
+            plan = copy.deepcopy(row.plan)
             stored_hash = plan.get("plan_hash")
-            scoped_key = (clean_key, stored_hash)
+            approval = self._approval(session, clean_key, stored_hash)
 
             # Replay Attack check -> HTTP 409 Conflict if already executed and verified
-            if plan.get("status") == "EXECUTED_VERIFIED" or scoped_key in self._used_hashes:
+            if plan.get("status") == "EXECUTED_VERIFIED" or (approval and approval.consumed):
                 raise HTTPException(
                     status_code=409,
                     detail=f"Replay Attack Prevented: Approval for plan hash '{stored_hash[:12]}' on ticket '{clean_key}' has already been consumed and verified."
@@ -256,22 +224,18 @@ class ApprovalStore:
             # Self-approval check -> HTTP 403 Forbidden
             req_id = plan.get("requester_id")
             req_email = plan.get("requester_email")
-            if reviewer_id and req_id and reviewer_id == req_id:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
-                )
-            if reviewer_email and req_email and reviewer_email.lower() == req_email.lower():
+            if (reviewer_id and req_id and reviewer_id == req_id) or (
+                reviewer_email and req_email and reviewer_email.lower() == req_email.lower()
+            ):
                 raise HTTPException(
                     status_code=403,
                     detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
                 )
 
             now = time.time()
-            approval_id = f"appr_{uuid.uuid4().hex[:12]}"
             approval_rec = {
                 "success": True,
-                "approval_id": approval_id,
+                "approval_id": f"appr_{uuid.uuid4().hex[:12]}",
                 "status": "APPROVED",
                 "issue_key": clean_key,
                 "plan_hash": stored_hash,
@@ -281,32 +245,31 @@ class ApprovalStore:
                 "expires_at": now + ttl_seconds,
                 "used": False
             }
+            if approval:
+                approval.record = approval_rec
+            else:
+                session.add(PlanApproval(ticket_id=clean_key, plan_hash=stored_hash, record=approval_rec))
+            row.plan = {
+                **plan,
+                "status": "APPROVED_EXECUTING",
+                "approver_email": reviewer_email,
+                "reviewer_id": reviewer_id,
+            }
+            session.commit()
 
-            self._approvals[scoped_key] = approval_rec
-            plan["status"] = "APPROVED_EXECUTING"
-            plan["approver_email"] = reviewer_email
-            plan["reviewer_id"] = reviewer_id
-            self._save_to_disk()
-
-            logger.info(f"[ApprovalStore] Approved plan for {clean_key} by {reviewer_email} (Status: APPROVED_EXECUTING, Hash: {stored_hash[:12]})")
-            return approval_rec
+        logger.info(f"[ApprovalStore] Approved plan for {clean_key} by {reviewer_email} (Status: APPROVED_EXECUTING, Hash: {stored_hash[:12]})")
+        return dict(approval_rec)
 
     def get_approval(self, issue_key: str, plan_hash: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        clean_key = issue_key.upper().strip()
-        with self._lock:
-            if not self._approvals:
-                self._load_from_disk()
-
-            for key, rec in self._approvals.items():
-                k_issue = key[0] if isinstance(key, (tuple, list)) else (key.split(":", 1)[0] if ":" in str(key) else rec.get("issue_key", ""))
-                k_hash = key[1] if isinstance(key, (tuple, list)) else (key.split(":", 1)[1] if ":" in str(key) else rec.get("plan_hash", ""))
-                if k_issue.upper().strip() == clean_key:
-                    if plan_hash is None or plan_hash == k_hash or plan_hash == rec.get("plan_hash"):
-                        rec_copy = dict(rec)
-                        if "status" not in rec_copy:
-                            rec_copy["status"] = "APPROVED"
-                        return rec_copy
+        """The approval for this exact plan, or the latest one on the ticket if no plan is given."""
+        stmt = select(PlanApproval).where(PlanApproval.ticket_id == issue_key.upper().strip())
+        if plan_hash is not None:
+            stmt = stmt.where(PlanApproval.plan_hash == plan_hash)
+        with SyncSessionLocal() as session:
+            found = [r.record for r in session.execute(stmt).scalars() if r.record]
+        if not found:
             return None
+        return {"status": "APPROVED", **max(found, key=lambda r: r.get("timestamp") or 0)}
 
     def mark_execution_result(
         self,
@@ -319,61 +282,60 @@ class ApprovalStore:
     ):
         """
         Updates plan lifecycle status based on execution & readback verification:
-        - If verified True: status becomes EXECUTED_VERIFIED, plan_hash is burned in _used_hashes, pending plan cleared.
-        - If verified False: status becomes EXECUTED_FAILED, plan_hash is NOT burned so re-execution/plan revision can occur.
+        - If verified True: status becomes EXECUTED_VERIFIED, the approval is used up, pending plan cleared.
+        - If verified False: status becomes EXECUTED_FAILED, the approval is NOT used up so re-execution/plan revision can occur.
         """
         clean_key = issue_key.upper().strip()
-        with self._lock:
-            plan = self._pending_plans.get(clean_key)
-            if not plan:
+        with SyncSessionLocal() as session:
+            row = self._row(session, clean_key, PENDING, lock=True)
+            if not row:
                 return
+            plan = copy.deepcopy(row.plan)
 
             final_result = exec_result or result or {}
             if verified is None:
                 status_val = str(final_result.get("status", "")).upper()
                 verified = status_val in ["COMPLETED", "PR_CREATED", "EXECUTED_VERIFIED", "SUCCESS"]
 
-            stored_hash = plan_hash or plan.get("plan_hash")
-            scoped_key = (clean_key, stored_hash)
-
             if verified:
                 plan["status"] = "EXECUTED_VERIFIED"
                 plan["requires_approval"] = False
+                stored_hash = plan_hash or plan.get("plan_hash")
                 if stored_hash:
-                    self._used_hashes.add(scoped_key)
-                    if scoped_key in self._approvals:
-                        self._approvals[scoped_key]["used"] = True
-                self._resolved_plans[clean_key] = dict(plan)
+                    approval = self._approval(session, clean_key, stored_hash)
+                    if approval:
+                        approval.consumed = True
+                        approval.record = {**approval.record, "used": True} if approval.record else None
+                    else:
+                        session.add(PlanApproval(ticket_id=clean_key, plan_hash=stored_hash, consumed=True))
+                self._put(session, clean_key, RESOLVED, plan)
+                session.delete(row)
                 logger.info(f"[ApprovalStore] Plan for {clean_key} EXECUTED_VERIFIED. Hash burned.")
-                del self._pending_plans[clean_key]
-                self._save_to_disk()
             else:
                 plan["status"] = "EXECUTED_FAILED"
-                plan["last_execution_error"] = final_result.get("error") or final_result.get("error_details") or "Execution or readback verification failed"
-                self._save_to_disk()
+                plan["last_execution_error"] = str(
+                    final_result.get("error") or final_result.get("error_details") or "Execution or readback verification failed"
+                )
+                row.plan = plan
                 logger.warning(f"[ApprovalStore] Plan for {clean_key} EXECUTED_FAILED. Hash preserved for retry/new plan.")
+            session.commit()
 
     def reject_plan(self, issue_key: str, reviewer_id: str, reason: str = "Rejected by human reviewer"):
         clean_key = issue_key.upper().strip()
-        with self._lock:
-            plan = self._pending_plans.get(clean_key)
-            if plan:
-                plan["status"] = "REJECTED"
-                plan["rejection_reason"] = reason
-                self._resolved_plans[clean_key] = dict(plan)
+        with SyncSessionLocal() as session:
+            row = self._row(session, clean_key, PENDING, lock=True)
+            if row:
+                self._put(session, clean_key, RESOLVED, {**row.plan, "status": "REJECTED", "rejection_reason": reason})
+                session.delete(row)
+                session.commit()
                 logger.info(f"[ApprovalStore] Plan for {clean_key} REJECTED by {reviewer_id}.")
-                del self._pending_plans[clean_key]
-                self._save_to_disk()
 
     def clear_ticket(self, issue_key: str):
         clean_key = issue_key.upper().strip()
-        with self._lock:
-            if clean_key in self._pending_plans:
-                del self._pending_plans[clean_key]
-            self._resolved_plans.pop(clean_key, None)
-            self._used_hashes = {k for k in self._used_hashes if k[0] != clean_key}
-            self._approvals = {k: v for k, v in self._approvals.items() if k[0] != clean_key}
-            self._save_to_disk()
-            logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
+        with SyncSessionLocal() as session:
+            session.execute(delete(StagedPlan).where(StagedPlan.ticket_id == clean_key))
+            session.execute(delete(PlanApproval).where(PlanApproval.ticket_id == clean_key))
+            session.commit()
+        logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
 
 approval_store = ApprovalStore()
