@@ -143,6 +143,8 @@ class Settings(BaseSettings):
     ai_code_implementation_enabled: bool = Field(default=False, env="AI_CODE_IMPLEMENTATION_ENABLED")
     engineering_implementation_enabled: bool = Field(default=False, env="ENGINEERING_IMPLEMENTATION_ENABLED")
     sandbox_execution_enabled: bool = Field(default=False, env="SANDBOX_EXECUTION_ENABLED")
+    sandbox_runner_mode: str = Field(default="disabled", env="SANDBOX_RUNNER_MODE")
+    sandbox_runner_image: str = Field(default="python:3.11-slim", env="SANDBOX_RUNNER_IMAGE")
     implementation_max_steps: int = Field(default=15, env="IMPLEMENTATION_MAX_STEPS")
     implementation_max_file_changes: int = Field(default=10, env="IMPLEMENTATION_MAX_FILE_CHANGES")
     implementation_max_diff_bytes: int = Field(default=100000, env="IMPLEMENTATION_MAX_DIFF_BYTES")

@@ -54,6 +54,7 @@ class StagePlanRequest(BaseModel):
     repository_id: Optional[str] = Field(None, description="Optional target repository ID")
     ticket_summary: Optional[str] = None
     ticket_description: Optional[str] = None
+    test_command: Optional[List[str]] = Field(None, description="Fixed allowlisted test command locked into approved plan hash")
 
 
 class ApprovePlanRequest(BaseModel):
@@ -229,12 +230,19 @@ async def stage_code_plan(
                 detail=f"No verifiable code change could be derived for {payload.ticket_id}: {analysis.root_cause}"
             )
 
+        fixed_test_command = payload.test_command if payload.test_command is not None else ["pytest", "-q"]
+        try:
+            fixed_test_command = sandbox_execution_service.validate_command(fixed_test_command)
+        except SandboxSecurityError as sec_err:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(sec_err))
+
         plan_dict = {
             "ticket_id": payload.ticket_id,
             "tenant_id": tenant_id,
             "repository_id": repo.id,
             "repository_name": repo.full_name,
             "branch": f"agentic/{payload.ticket_id}",
+            "test_command": fixed_test_command,
             "requester_id": current_user.get("id") or current_user.get("username"),
             "requester_email": current_user.get("email") or current_user.get("username"),
             "requester_username": current_user.get("username"),
@@ -461,6 +469,17 @@ async def execute_code_plan(
         # Retrieve staged plan
         staged_plan_data = approval_store.get_pending_plan(task.ticket_id)
         plan_dict = staged_plan_data.get("plan") if (staged_plan_data and isinstance(staged_plan_data, dict) and "plan" in staged_plan_data) else (staged_plan_data or {})
+        locked_test_command = plan_dict.get("test_command")
+        if payload.test_command is not None and list(payload.test_command) != list(locked_test_command or []):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Execution rejected: test_command is locked inside the approved plan hash and cannot be modified at execution time.",
+            )
+        if not sandbox_execution_service.is_isolation_ready():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sandbox execution blocked: isolated container runner (--network=none, non-root) is not configured.",
+            )
         plan_dict["plan_hash"] = task.plan_hash
         if not plan_dict.get("modified_files"):
             plan_dict["modified_files"] = task.modified_files or []
@@ -562,7 +581,7 @@ async def execute_code_plan(
                 except Exception as ex:
                     logger.debug(f"[CodeExecution] Could not scan test directory '{dir_path}': {ex}")
 
-        # Execute in isolated sandbox
+        # Execute in isolated sandbox using strictly the hash-locked test command
         executed_task = await sandbox_execution_service.execute_code_task(
             task_id=task.id,
             tenant_id=tenant_id,
@@ -570,7 +589,7 @@ async def execute_code_plan(
             repo=repo,
             approved_plan=plan_dict,
             session=session,
-            test_command=payload.test_command,
+            test_command=locked_test_command,
             initial_files=initial_files
         )
 

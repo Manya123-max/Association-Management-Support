@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.config import settings
 from app.models.db_models import CodeExecutionTask, GitHubRepository
 from app.services.approval_store import approval_store
 
@@ -131,10 +132,63 @@ class SandboxExecutionService:
 
         if custom_env:
             for k, v in custom_env.items():
-                if not any(secret_kw in k.upper() for secret_kw in ["SECRET", "TOKEN", "KEY", "PASS", "AUTH", "DATABASE"]):
+                if not any(secret_kw in k.upper() for secret_kw in ["SECRET", "TOKEN", "KEY", "PASS", "AUTH", "DATABASE", "PROXY", "CREDENTIAL"]):
                     clean_env[k] = v
 
         return clean_env
+
+    def validate_command(self, cmd: List[str]) -> List[str]:
+        """Validate command binary against ALLOWED_COMMANDS and block dangerous arguments."""
+        if not cmd:
+            raise SandboxSecurityError("Empty command list provided.")
+
+        binary = Path(cmd[0]).name.lower()
+        if binary.endswith(".exe"):
+            binary = binary[:-4]
+
+        if binary not in ALLOWED_COMMANDS:
+            raise SandboxSecurityError(
+                f"Execution blocked: Binary '{binary}' is not in the sandbox allowlist {sorted(list(ALLOWED_COMMANDS))}."
+            )
+
+        cmd_str = " ".join(cmd)
+        for pattern in DISALLOWED_PATTERNS:
+            if pattern in cmd_str:
+                raise SandboxSecurityError(f"Execution blocked: Command contains disallowed pattern '{pattern}'.")
+        return list(cmd)
+
+    def is_isolation_ready(self) -> bool:
+        """Return True only when an isolated container runner (--network=none, non-root) is enabled."""
+        return str(getattr(settings, "sandbox_runner_mode", "disabled")).strip().lower() == "docker"
+
+    def build_isolated_container_command(
+        self,
+        cmd: List[str],
+        cwd: Path,
+        clean_env: Optional[Dict[str, str]] = None,
+        image: Optional[str] = None,
+    ) -> List[str]:
+        """Build a hardened non-root, no-network Docker container invocation for sandbox execution."""
+        validated = self.validate_command(cmd)
+        env_map = clean_env if clean_env is not None else self.sanitize_environment()
+        img = image or getattr(settings, "sandbox_runner_image", "python:3.11-slim")
+        docker_cmd = [
+            "docker", "run", "--rm",
+            "--network=none",
+            "--user", "65534:65534",
+            "--cap-drop=ALL",
+            "--security-opt", "no-new-privileges:true",
+            "--pids-limit=64",
+            "--memory=512m",
+            "-v", f"{cwd.resolve()}:/workspace",
+            "-w", "/workspace",
+        ]
+        for k, v in env_map.items():
+            if not any(secret_kw in k.upper() for secret_kw in ["SECRET", "TOKEN", "KEY", "PASS", "AUTH", "DATABASE", "PROXY", "CREDENTIAL"]):
+                docker_cmd.extend(["-e", f"{k}={v}"])
+        docker_cmd.append(img)
+        docker_cmd.extend(validated)
+        return docker_cmd
 
     def assert_path_within_workspace(self, target_path: Path, workspace_path: Path) -> Path:
         """
@@ -207,23 +261,7 @@ class SandboxExecutionService:
         """
         Executes a single command under strict allowlist, timeout, and environment restrictions.
         """
-        if not cmd:
-            raise SandboxSecurityError("Empty command list provided.")
-
-        binary = Path(cmd[0]).name.lower()
-        if binary.endswith(".exe"):
-            binary = binary[:-4]
-
-        if binary not in ALLOWED_COMMANDS:
-            raise SandboxSecurityError(
-                f"Execution blocked: Binary '{binary}' is not in the sandbox allowlist {sorted(list(ALLOWED_COMMANDS))}."
-            )
-
-        cmd_str = " ".join(cmd)
-        for pattern in DISALLOWED_PATTERNS:
-            if pattern in cmd_str:
-                raise SandboxSecurityError(f"Execution blocked: Command contains disallowed pattern '{pattern}'.")
-
+        self.validate_command(cmd)
         clean_env = self.sanitize_environment(env_overrides)
 
         logger.info(f"[Sandbox] Executing: {' '.join(cmd)} in {cwd} (Timeout: {timeout_seconds}s)")
@@ -380,7 +418,25 @@ class SandboxExecutionService:
                     "message": "No executable test suite found in sandbox; syntax/diff checks only."
                 }
         try:
-            res = self.execute_sandboxed_command(cmd, cwd=workspace_path, timeout_seconds=timeout_seconds)
+            if self.is_isolation_ready() and os.path.basename(cmd[0]) in ("pytest", "python", "python3", "npm", "node", "ruff"):
+                isolated_cmd = self.build_isolated_container_command(cmd, cwd=workspace_path)
+                proc = subprocess.run(
+                    isolated_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=timeout_seconds,
+                    shell=False,
+                )
+                res = {
+                    "success": proc.returncode == 0,
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout,
+                    "stderr": proc.stderr,
+                    "duration_ms": 0,
+                }
+            else:
+                res = self.execute_sandboxed_command(cmd, cwd=workspace_path, timeout_seconds=timeout_seconds)
             return {
                 "command": " ".join(cmd),
                 "passed": res["success"],
@@ -574,6 +630,12 @@ class SandboxExecutionService:
         branch_name = f"agentic/{ticket_id}_{plan_hash[:8]}"
         approved_files = approved_plan.get("modified_files") or approved_plan.get("relevant_files") or []
         changes = approved_plan.get("changes") or approved_plan.get("proposed_changes") or []
+        locked_test_command = approved_plan.get("test_command")
+        if locked_test_command is not None and test_command is not None and list(test_command) != list(locked_test_command):
+            raise SandboxSecurityError(
+                "Execution rejected: test_command does not match the approved plan hash."
+            )
+        effective_test_command = locked_test_command if locked_test_command is not None else test_command
 
         # Find or create DB task record
         stmt = select(CodeExecutionTask).where(CodeExecutionTask.id == task_id)
@@ -637,8 +699,8 @@ class SandboxExecutionService:
             if not diff_valid:
                 raise ScopeViolationError(diff_err)
 
-            # Run tests in sandbox
-            test_res = self.run_sandbox_tests(workspace, test_command)
+            # Run tests in sandbox using strictly the hash-locked test command
+            test_res = self.run_sandbox_tests(workspace, effective_test_command)
             task.test_results = test_res
 
             if test_res.get("skipped"):

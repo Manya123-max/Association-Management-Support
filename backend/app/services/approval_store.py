@@ -111,6 +111,8 @@ class ApprovalStore:
             "operations": plan_data.get("operations", []),
             "proposed_plan": plan_data.get("proposed_plan") or plan_data.get("proposed_steps") or []
         }
+        if "test_command" in plan_data:
+            normalized["test_command"] = plan_data["test_command"]
         serialized = json.dumps(normalized, sort_keys=True)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
