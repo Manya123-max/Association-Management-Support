@@ -236,7 +236,7 @@ class ApexCodeContextService:
                 repo = await tenant_repository_service.resolve_repository_for_ticket(
                     session=session,
                     tenant_id=tenant_id,
-                    project_key=project_key
+                    jira_project_key=project_key
                 )
                 if repo:
                     return repo.full_name, repo.default_branch or "main"
