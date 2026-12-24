@@ -163,21 +163,31 @@ async def get_current_user(
     Unified authentication. Accepts the session cookie set at sign-in, or a Bearer token for
     API clients. Tenant context always comes from the validated account, never from a parameter.
     """
+    user_info: Optional[Dict[str, Any]] = None
     session_cookie = request.cookies.get(settings.auth_cookie_name) if request else None
     if session_cookie:
-        return await _user_from_session_token(session_cookie)
-
-    if bearer and bearer.credentials:
-        return await _user_from_session_token(bearer.credentials)
-
-    if _is_dev_fallback_allowed(request):
-        return {
+        user_info = await _user_from_session_token(session_cookie)
+    elif bearer and bearer.credentials:
+        user_info = await _user_from_session_token(bearer.credentials)
+    elif _is_dev_fallback_allowed(request):
+        user_info = {
             "id": "usr_admin_01",
             "username": "admin_user",
             "email": "admin@company.com",
             "role": "admin",
-            "tenant_id": "tenant_default"
+            "tenant_id": "tenant_default",
+            "must_change_password": False,
         }
+
+    if user_info is not None:
+        if user_info.get("must_change_password"):
+            req_path = ((request.url.path if getattr(request, "url", None) else "") or "").rstrip("/")
+            if req_path not in {"/api/v1/auth/me", "/api/v1/auth/change-password", "/api/v1/auth/logout"}:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Password change required before accessing the console.",
+                )
+        return user_info
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

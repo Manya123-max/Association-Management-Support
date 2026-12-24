@@ -18,6 +18,7 @@ import { GitHubIntegrationPage } from './pages/GitHubIntegrationPage';
 import { EffortBenchmarkPage } from './pages/EffortBenchmarkPage';
 import { ApprovalsPage } from './pages/ApprovalsPage';
 import { LoginPage } from './pages/LoginPage';
+import { ChangePasswordPage } from './pages/ChangePasswordPage';
 import { ApprovalReviewPage } from './pages/ApprovalReviewPage';
 import { ConsoleUsersPage } from './pages/ConsoleUsersPage';
 import { apiService } from './services/apiService';
@@ -36,6 +37,9 @@ function RequireSignIn({ children }) {
   if (!user) {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
+  }
+  if (user.must_change_password && location.pathname !== '/change-password') {
+    return <Navigate to="/change-password" replace />;
   }
   return children;
 }
@@ -60,6 +64,14 @@ export function App() {
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route
+              path="/change-password"
+              element={
+                <RequireSignIn>
+                  <ChangePasswordPage />
+                </RequireSignIn>
+              }
+            />
             <Route path="/approvals/:requestId" element={<ApprovalReviewPage />} />
             <Route
               path="*"
