@@ -349,7 +349,7 @@ async def get_ticket(
 @router.post("/{issue_key}/process", response_model=Dict[str, Any])
 async def process_ticket_remediation(
     issue_key: str,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"]))
 ):
     """
     Triggers multi-agent orchestration for a ticket (Ingestion -> AI Reasoner -> Access/Remediation -> Execution/Approval).
