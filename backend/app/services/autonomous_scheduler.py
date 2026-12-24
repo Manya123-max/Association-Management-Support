@@ -49,11 +49,32 @@ class AutonomousSchedulerService:
         logger.info(f"Autonomous Scheduler enabled state set to: {self.enabled}")
         return self.enabled
 
+    async def _configured_project_keys(self) -> List[str]:
+        """Resolve all configured Jira project keys (config + active DB projects)."""
+        from app.config import settings
+        keys: List[str] = list(settings.jira_project_keys_list or [])
+        try:
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import Project
+            from sqlalchemy import select
+            async with AsyncSessionLocal() as session:
+                rows = (await session.execute(select(Project.jira_project_key).where(Project.is_active == True))).scalars().all()
+                for pk in rows:
+                    clean = str(pk or "").strip().upper()
+                    if clean and clean not in keys:
+                        keys.append(clean)
+        except Exception as db_err:
+            logger.debug(f"[Autonomous Queue] Project DB lookup skipped: {db_err}")
+
+        if not keys and getattr(jira_service, "project_key", None):
+            keys.append(str(jira_service.project_key).strip().upper())
+        return keys or ["KAN"]
+
     async def process_queue_once(self) -> Dict[str, Any]:
         """
-        Processes open tickets in FIFO queue order:
-        1. Low/Medium effort -> Solved autonomously with Claude SDK Agent.
-        2. High/Sensitive -> Paused for Human Manager Approval.
+        Processes open tickets in FIFO queue order across all configured Jira projects:
+        1. Pages through all backlog issues so waiting tickets never block newer ones.
+        2. Skips waiting/already-resolved/already-active tickets cleanly.
         """
         if self._is_processing:
             logger.info("Autonomous queue is already currently processing a batch. Skipping concurrent trigger.")
@@ -64,24 +85,41 @@ class AutonomousSchedulerService:
         results = []
 
         try:
-            # Query open Jira tickets (To Do, Open, Backlog)
-            jql = 'project = KAN AND status in ("To Do", "Open", "Backlog") ORDER BY created ASC'
-            issues = await jira_service.search_issues(jql=jql, max_results=25)
-            logger.info(f"[Autonomous Queue] Found {len(issues)} candidate ticket(s) in backlog")
+            from app.services.job_queue_service import job_queue_service
+
+            project_keys = await self._configured_project_keys()
+            if len(project_keys) == 1:
+                project_clause = f"project = {project_keys[0]}"
+            else:
+                quoted = ", ".join(project_keys)
+                project_clause = f"project in ({quoted})"
+
+            jql = f'{project_clause} AND status in ("To Do", "Open", "Backlog") ORDER BY created ASC'
+            issues = await jira_service.search_all_issues(jql=jql, page_size=100)
+            logger.info(f"[Autonomous Queue] Found {len(issues)} candidate ticket(s) across projects {project_keys}")
+
+            waiting_statuses = {
+                "done", "resolved", "closed",
+                "waiting for approval", "awaiting approval", "pending approval", "waiting for customer"
+            }
 
             for item in issues:
                 issue_key = item.get("key")
                 if not issue_key:
                     continue
 
+                if job_queue_service.get_ticket_task(issue_key):
+                    logger.info(f"Ticket {issue_key} is already active in job queue. Skipping so newer tickets advance.")
+                    continue
+
                 # Fetch full issue details to inspect comments & status
                 try:
                     full_issue = await jira_service.get_issue(issue_key)
                     fields = full_issue.get("fields", {})
-                    status_name = fields.get("status", {}).get("name", "To Do")
+                    status_name = str(fields.get("status", {}).get("name", "To Do") or "").strip()
 
-                    # Skip if already resolved or closed
-                    if status_name in ["Done", "Resolved", "Closed"]:
+                    # Skip if resolved, closed, or waiting for external/approval action
+                    if status_name.lower() in waiting_statuses:
                         continue
 
                     summary = fields.get("summary", item.get("summary", "Jira Ticket"))
