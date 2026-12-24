@@ -952,6 +952,15 @@ class JiraService:
                 response.raise_for_status()
                 return response.json()
             except Exception as e:
+                existing_comment = await self._find_existing_comment(client, issue_key, comment_text)
+                if existing_comment:
+                    logger.info(f"Comment on {issue_key} already persisted before error/timeout; returning existing comment {existing_comment.get('id')}.")
+                    return existing_comment
+
+                if isinstance(e, httpx.TimeoutException) or "timeout" in str(e).lower() or "timed out" in str(e).lower():
+                    logger.error(f"Timeout adding comment to Jira issue {issue_key} and no existing match confirmed; aborting retry to prevent duplicate: {e}")
+                    return {"id": "comment-timeout-unverified", "body": comment_text, "status": "Error", "error": str(e)}
+
                 logger.warning(f"Could not add ADF comment to Jira issue {issue_key}: {e}. Retrying with plain text fallback...")
                 fallback_payload = {
                     "body": {
@@ -973,14 +982,52 @@ class JiraService:
                     logger.error(f"Fallback comment also failed for {issue_key}: {fb_err}")
                     return {"id": "comment-logged", "body": comment_text, "status": "Logged"}
 
+    @staticmethod
+    def _extract_comment_plain_text(comment_obj: Dict[str, Any]) -> str:
+        body = comment_obj.get("body")
+        if isinstance(body, str):
+            return body
+        if not isinstance(body, dict):
+            return ""
+        parts: List[str] = []
+
+        def _walk(node: Any) -> None:
+            if isinstance(node, dict):
+                if "text" in node and isinstance(node["text"], str):
+                    parts.append(node["text"])
+                for child in node.get("content") or []:
+                    _walk(child)
+            elif isinstance(node, list):
+                for item in node:
+                    _walk(item)
+
+        _walk(body)
+        return "".join(parts)
+
+    async def _find_existing_comment(self, client: httpx.AsyncClient, issue_key: str, comment_text: str) -> Optional[Dict[str, Any]]:
+        """Query existing Jira comments to prevent duplicate posts after a timeout or ambiguous error."""
+        try:
+            url = f"{self.base_url}/rest/api/3/issue/{issue_key}/comment"
+            res = await client.get(url, headers=self._get_headers())
+            if res.status_code != 200:
+                return None
+            comments = (res.json() or {}).get("comments") or []
+            needle = " ".join(str(comment_text or "").split()).strip()
+            if not needle:
+                return None
+            probe = needle[:120]
+            for c in reversed(comments):
+                existing = " ".join(self._extract_comment_plain_text(c).split()).strip()
+                if existing and (existing == needle or probe in existing):
+                    return c
+        except Exception as check_err:
+            logger.debug(f"Could not verify existing comments on {issue_key}: {check_err}")
+        return None
+
     def _guard(self, tool: str, args: Dict[str, Any]):
         """Internal service-level policy guard enforcing centralized governance on Jira transitions."""
         from app.services.policy import policy_engine
         policy_engine.guard(tool, args)
-
-    async def update_status(self, issue_key: str, status_name: str) -> Dict[str, Any]:
-        """Alias for transition_issue with service-level policy guard check."""
-        return await self.transition_issue(issue_key, status_name)
 
     async def transition_issue(self, issue_key: str, target_status: str) -> Dict[str, Any]:
         """Transition issue status (e.g. 'In Progress', 'Done', 'Resolved') and invalidate cache."""
