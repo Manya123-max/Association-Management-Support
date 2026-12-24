@@ -21,10 +21,10 @@ class Tenant(Base):
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     # Relationships
-    projects = relationship("Project", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
-    github_installations = relationship("GitHubInstallation", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
-    github_repositories = relationship("GitHubRepository", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
-    project_repository_mappings = relationship("ProjectRepositoryMapping", back_populates="tenant", cascade="all, delete-orphan", lazy="selectin")
+    projects = relationship("Project", back_populates="tenant", cascade="all, delete-orphan", lazy="select")
+    github_installations = relationship("GitHubInstallation", back_populates="tenant", cascade="all, delete-orphan", lazy="select")
+    github_repositories = relationship("GitHubRepository", back_populates="tenant", cascade="all, delete-orphan", lazy="select")
+    project_repository_mappings = relationship("ProjectRepositoryMapping", back_populates="tenant", cascade="all, delete-orphan", lazy="select")
 
 class Project(Base):
     __tablename__ = "projects"
@@ -41,11 +41,11 @@ class Project(Base):
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     # Relationships
-    tenant = relationship("Tenant", back_populates="projects", lazy="selectin")
-    config = relationship("ProjectConfig", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
-    tickets = relationship("Ticket", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
-    sync_state = relationship("SyncState", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="selectin")
-    repository_mappings = relationship("ProjectRepositoryMapping", back_populates="project", cascade="all, delete-orphan", lazy="selectin")
+    tenant = relationship("Tenant", back_populates="projects", lazy="select")
+    config = relationship("ProjectConfig", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="select")
+    tickets = relationship("Ticket", back_populates="project", cascade="all, delete-orphan", lazy="select")
+    sync_state = relationship("SyncState", back_populates="project", uselist=False, cascade="all, delete-orphan", lazy="select")
+    repository_mappings = relationship("ProjectRepositoryMapping", back_populates="project", cascade="all, delete-orphan", lazy="select")
 
 class ProjectConfig(Base):
     __tablename__ = "project_config"
@@ -61,7 +61,7 @@ class ProjectConfig(Base):
     vector_namespace = Column(String(128), nullable=True)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    project = relationship("Project", back_populates="config", lazy="selectin")
+    project = relationship("Project", back_populates="config", lazy="select")
 
 class Ticket(Base):
     __tablename__ = "tickets"
@@ -86,10 +86,10 @@ class Ticket(Base):
     deleted_at = Column(DateTime(timezone=True), nullable=True)
     raw_jira_fields = Column(JSON, default=dict)
 
-    project = relationship("Project", back_populates="tickets", lazy="selectin")
-    events = relationship("TicketEvent", back_populates="ticket", cascade="all, delete-orphan", lazy="selectin")
-    agent_runs = relationship("AgentRun", back_populates="ticket", cascade="all, delete-orphan", lazy="selectin")
-    attachments = relationship("Attachment", back_populates="ticket", cascade="all, delete-orphan", lazy="selectin")
+    project = relationship("Project", back_populates="tickets", lazy="select")
+    events = relationship("TicketEvent", back_populates="ticket", cascade="all, delete-orphan", lazy="select")
+    agent_runs = relationship("AgentRun", back_populates="ticket", cascade="all, delete-orphan", lazy="select")
+    attachments = relationship("Attachment", back_populates="ticket", cascade="all, delete-orphan", lazy="select")
 
 
 class TicketEvent(Base):
@@ -211,8 +211,8 @@ class GitHubInstallation(Base):
         UniqueConstraint("tenant_id", "installation_id", name="uq_tenant_github_installation"),
     )
 
-    tenant = relationship("Tenant", back_populates="github_installations", lazy="selectin")
-    repositories = relationship("GitHubRepository", back_populates="installation", cascade="all, delete-orphan", lazy="selectin")
+    tenant = relationship("Tenant", back_populates="github_installations", lazy="select")
+    repositories = relationship("GitHubRepository", back_populates="installation", cascade="all, delete-orphan", lazy="select")
 
 class GitHubRepository(Base):
     __tablename__ = "github_repositories"
@@ -240,9 +240,9 @@ class GitHubRepository(Base):
         UniqueConstraint("tenant_id", "full_name", name="uq_tenant_repo_fullname"),
     )
 
-    tenant = relationship("Tenant", back_populates="github_repositories", lazy="selectin")
-    installation = relationship("GitHubInstallation", back_populates="repositories", lazy="selectin")
-    project_mappings = relationship("ProjectRepositoryMapping", back_populates="repository", cascade="all, delete-orphan", lazy="selectin")
+    tenant = relationship("Tenant", back_populates="github_repositories", lazy="select")
+    installation = relationship("GitHubInstallation", back_populates="repositories", lazy="select")
+    project_mappings = relationship("ProjectRepositoryMapping", back_populates="repository", cascade="all, delete-orphan", lazy="select")
 
 class ProjectRepositoryMapping(Base):
     __tablename__ = "project_repository_mappings"
@@ -263,9 +263,9 @@ class ProjectRepositoryMapping(Base):
         UniqueConstraint("jira_project_key", "repository_id", name="uq_project_repo_mapping"),
     )
 
-    tenant = relationship("Tenant", back_populates="project_repository_mappings", lazy="selectin")
-    project = relationship("Project", back_populates="repository_mappings", lazy="selectin")
-    repository = relationship("GitHubRepository", back_populates="project_mappings", lazy="selectin")
+    tenant = relationship("Tenant", back_populates="project_repository_mappings", lazy="select")
+    project = relationship("Project", back_populates="repository_mappings", lazy="select")
+    repository = relationship("GitHubRepository", back_populates="project_mappings", lazy="select")
 
 
 class CodeExecutionTask(Base):
@@ -293,8 +293,8 @@ class CodeExecutionTask(Base):
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
-    tenant = relationship("Tenant", lazy="selectin")
-    repository = relationship("GitHubRepository", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
+    repository = relationship("GitHubRepository", lazy="select")
 
     def record_audit_event(self, event_name: str, payload: Optional[Dict[str, Any]] = None):
         """Appends an event to the audit_events list."""
@@ -343,8 +343,8 @@ class EngineeringPlanRecord(Base):
         Index("ix_engineering_plans_ticket_status", "ticket_id", "status"),
     )
 
-    tenant = relationship("Tenant", lazy="selectin")
-    repository = relationship("GitHubRepository", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
+    repository = relationship("GitHubRepository", lazy="select")
 
     def record_audit_event(self, event_name: str, actor: str = "system", payload: Optional[Dict[str, Any]] = None):
         """Records an immutable audit event for plan lifecycle tracking."""
@@ -393,8 +393,8 @@ class ImplementationSessionRecord(Base):
         Index("ix_impl_sessions_tenant_ticket", "tenant_id", "ticket_id"),
     )
 
-    tenant = relationship("Tenant", lazy="selectin")
-    plan = relationship("EngineeringPlanRecord", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
+    plan = relationship("EngineeringPlanRecord", lazy="select")
 
     def record_audit_event(self, event_name: str, actor: str = "system", payload: Optional[Dict[str, Any]] = None):
         """Records an immutable audit event for implementation lifecycle tracking."""
@@ -434,7 +434,7 @@ class BenchmarkDatasetRecord(Base):
         UniqueConstraint("tenant_id", "file_hash", name="uq_benchmark_tenant_file_hash"),
     )
 
-    tenant = relationship("Tenant", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
 
 
 class PredictionRecord(Base):
@@ -466,7 +466,7 @@ class PredictionRecord(Base):
         Index("ix_pred_tenant_dataset_ticket", "tenant_id", "dataset_id", "ticket_id"),
     )
 
-    tenant = relationship("Tenant", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
 
 
 class PredictionModelMetadataRecord(Base):
@@ -502,7 +502,7 @@ class PredictionActualOutcomeRecord(Base):
     evaluation_status = Column(String(32), default="EVALUATED", nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now)
 
-    tenant = relationship("Tenant", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
 
 
 class UserProfileSetting(Base):
@@ -524,7 +524,7 @@ class UserProfileSetting(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    tenant = relationship("Tenant", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
 
 
 class PlatformConnection(Base):
@@ -551,7 +551,7 @@ class PlatformConnection(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    tenant = relationship("Tenant", lazy="selectin")
+    tenant = relationship("Tenant", lazy="select")
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", name="uq_platform_conn_tenant_provider"),
     )
@@ -657,7 +657,7 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
-    identities = relationship("UserIdentity", back_populates="user", cascade="all, delete-orphan", lazy="selectin")
+    identities = relationship("UserIdentity", back_populates="user", cascade="all, delete-orphan", lazy="select")
 
     @property
     def role(self) -> str:
