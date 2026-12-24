@@ -438,33 +438,43 @@ async def get_system_health():
             except Exception:
                 pass
 
-    # 3. Qdrant Check
-    t0 = time.perf_counter()
-    qdrant_host = os.environ.get("QDRANT_HOST", "qdrant")
-    qdrant_port = int(os.environ.get("QDRANT_PORT", 6333))
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            resp = await client.get(f"http://{qdrant_host}:{qdrant_port}/healthz")
-            latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
-            is_ok = resp.status_code == 200
-            services["qdrant"] = {
-                "name": "Qdrant Vector DB",
-                "category": "Knowledge Base",
-                "status": "healthy" if is_ok else "degraded",
-                "response_time_ms": latency_qdrant,
-                "last_check": now_str,
-                "detail": "Golden KB collection ready" if is_ok else f"HTTP {resp.status_code}"
-            }
-    except Exception as e:
-        latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
+    # 3. Qdrant Check (optional vector store; absent/disabled in lean production deploy is not an error)
+    qdrant_host = (os.environ.get("QDRANT_HOST") or "").strip()
+    if not getattr(settings, "qdrant_enabled", False) or not qdrant_host:
         services["qdrant"] = {
             "name": "Qdrant Vector DB",
             "category": "Knowledge Base",
-            "status": "offline",
-            "response_time_ms": latency_qdrant,
+            "status": "disabled",
+            "response_time_ms": 0.0,
             "last_check": now_str,
-            "detail": f"Qdrant unreachable ({qdrant_host}:{qdrant_port})"
+            "detail": "Optional (disabled in this deployment)"
         }
+    else:
+        t0 = time.perf_counter()
+        qdrant_port = int(os.environ.get("QDRANT_PORT", 6333))
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get(f"http://{qdrant_host}:{qdrant_port}/healthz")
+                latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
+                is_ok = resp.status_code == 200
+                services["qdrant"] = {
+                    "name": "Qdrant Vector DB",
+                    "category": "Knowledge Base",
+                    "status": "healthy" if is_ok else "degraded",
+                    "response_time_ms": latency_qdrant,
+                    "last_check": now_str,
+                    "detail": "Golden KB collection ready" if is_ok else f"HTTP {resp.status_code}"
+                }
+        except Exception:
+            latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
+            services["qdrant"] = {
+                "name": "Qdrant Vector DB",
+                "category": "Knowledge Base",
+                "status": "offline",
+                "response_time_ms": latency_qdrant,
+                "last_check": now_str,
+                "detail": f"Qdrant unreachable ({qdrant_host}:{qdrant_port})"
+            }
 
     # 4. Jira Connection Check
     t0 = time.perf_counter()
