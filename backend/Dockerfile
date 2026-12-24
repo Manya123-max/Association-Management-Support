@@ -16,6 +16,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     && rm -rf /var/lib/apt/lists/*
 
+# Create unprivileged runtime user and group
+RUN addgroup --system appuser && adduser --system --ingroup appuser appuser
+
 # Copy dependencies list
 COPY requirements.txt .
 
@@ -25,8 +28,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy backend application code
 COPY . .
 
-# Ensure data directory exists
-RUN mkdir -p /app/data
+# Ensure writable non-root data directory exists
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
+
+USER appuser
 
 # Expose port
 EXPOSE 8000

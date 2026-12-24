@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     minify: false,
-    sourcemap: true
+    sourcemap: false
   },
   server: {
     port: 3000,

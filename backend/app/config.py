@@ -159,6 +159,10 @@ class Settings(BaseSettings):
     allow_mocks: bool = Field(default=False, env="ALLOW_MOCKS")
     allow_dev_auth_fallback: bool = Field(default=False, env="ALLOW_DEV_AUTH_FALLBACK")
     allow_unsigned_webhooks: bool = Field(default=False, env="ALLOW_UNSIGNED_WEBHOOKS")
+    trusted_proxy_cidrs: str = Field(
+        default="127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+        env="TRUSTED_PROXY_CIDRS",
+    )
 
     # Postgres & Redis Configuration
     postgres_password: str = Field(default="", env="POSTGRES_PASSWORD")
@@ -232,6 +236,8 @@ class Settings(BaseSettings):
                 raise ValueError("SECURITY BLOCKER: JWT_SECRET must be a custom secret of at least 32 characters outside development.")
             if not self.jira_webhook_secret or self.jira_webhook_secret in known_insecure_defaults:
                 raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET must be configured outside development.")
+            if not (self.connector_encryption_key or "").strip():
+                raise ValueError("SECURITY BLOCKER: CONNECTOR_ENCRYPTION_KEY must be configured outside development.")
             if self.allow_dev_auth_fallback or self.allow_unsigned_webhooks or self.allow_mocks:
                 raise ValueError("SECURITY BLOCKER: ALLOW_DEV_AUTH_FALLBACK / ALLOW_UNSIGNED_WEBHOOKS / ALLOW_MOCKS must be false outside development.")
 

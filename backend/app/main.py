@@ -1,3 +1,4 @@
+import ipaddress
 import sys
 import os
 import time
@@ -6,6 +7,7 @@ import logging
 import threading
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
+from typing import Optional
 
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
@@ -95,20 +97,113 @@ async def lifespan(app: FastAPI):
         job_queue_service.stop_worker()
         email_service.stop_worker()
 
+def _build_docs_urls(environment: str):
+    """Disable interactive API docs and OpenAPI schema outside local development."""
+    if str(environment or "").strip().lower() == "development":
+        return ("/docs", "/redoc", "/openapi.json")
+    return (None, None, None)
+
+
+_docs_url, _redoc_url, _openapi_url = _build_docs_urls(settings.environment)
+
 app = FastAPI(
     title="NexusOps Managed Services Platform",
     description="Secure Backend API for NexusOps",
     version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=_docs_url,
+    redoc_url=_redoc_url,
+    openapi_url=_openapi_url,
     lifespan=lifespan
 )
 
+
+def _is_trusted_proxy_ip(ip_str: Optional[str]) -> bool:
+    if not ip_str:
+        return False
+    clean = str(ip_str).strip()
+    if clean in {"testclient", "localhost"}:
+        return True
+    try:
+        addr = ipaddress.ip_address(clean)
+    except ValueError:
+        return False
+    raw_cidrs = getattr(settings, "trusted_proxy_cidrs", "") or "127.0.0.1/32,::1/128"
+    for cidr in raw_cidrs.split(","):
+        c = cidr.strip()
+        if not c:
+            continue
+        try:
+            if addr in ipaddress.ip_network(c, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _resolve_rate_limit_key(request: Request) -> str:
+    """Rate-limit signed-in users by user ID, otherwise by trusted proxy client IP."""
+    headers = getattr(request, "headers", {}) or {}
+    cookies = getattr(request, "cookies", {}) or {}
+
+    token = cookies.get(settings.auth_cookie_name)
+    if not token:
+        auth_header = headers.get("authorization") or ""
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+
+    if token:
+        try:
+            from app.core.auth import decode_jwt_token
+            payload = decode_jwt_token(token)
+            sub = payload.get("sub")
+            if sub:
+                return f"user:{sub}"
+        except Exception:
+            pass
+
+    client_obj = getattr(request, "client", None)
+    socket_host = getattr(client_obj, "host", None) if client_obj else None
+    client_ip = socket_host or "unknown"
+
+    if _is_trusted_proxy_ip(socket_host):
+        forwarded_for = headers.get("x-forwarded-for")
+        real_ip = headers.get("x-real-ip")
+        if forwarded_for:
+            hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
+            # Pick the right-most non-trusted proxy hop (closest client attested by our proxy), or first hop
+            for hop in reversed(hops):
+                if not _is_trusted_proxy_ip(hop):
+                    client_ip = hop
+                    break
+            else:
+                if hops:
+                    client_ip = hops[0]
+        elif real_ip and real_ip.strip():
+            client_ip = real_ip.strip()
+
+    return f"ip:{client_ip}"
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Attaches standard HTTP security response headers."""
+
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault("X-XSS-Protection", "0")
+        if str(settings.environment).lower() != "development":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return response
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """
-    In-memory sliding-window rate limiter per client IP.
+    In-memory sliding-window rate limiter per signed-in user or trusted client IP.
     Skips /health, /api/v1/events/stream, and GET /api/v1/notifications*,
-    and bounds the tracked IP table to prevent unbounded memory growth.
+    and bounds the tracked bucket table to prevent unbounded memory growth.
     """
 
     def __init__(self, app, max_requests: int = 600, window_seconds: int = 60, max_ips: int = 10000):
@@ -128,29 +223,20 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         ):
             return await call_next(request)
 
-        forwarded_for = request.headers.get("x-forwarded-for")
-        real_ip = request.headers.get("x-real-ip")
-        if forwarded_for and forwarded_for.split(",")[0].strip():
-            client_ip = forwarded_for.split(",")[0].strip()
-        elif real_ip and real_ip.strip():
-            client_ip = real_ip.strip()
-        elif request.client and request.client.host:
-            client_ip = request.client.host
-        else:
-            client_ip = "unknown"
+        client_key = _resolve_rate_limit_key(request)
 
         now = time.monotonic()
         cutoff = now - self.window_seconds
 
         with self._lock:
-            timestamps = self._requests.get(client_ip)
+            timestamps = self._requests.get(client_key)
             if timestamps is None:
                 if len(self._requests) >= self.max_ips:
                     self._requests.popitem(last=False)
                 timestamps = deque()
-                self._requests[client_ip] = timestamps
+                self._requests[client_key] = timestamps
             else:
-                self._requests.move_to_end(client_ip)
+                self._requests.move_to_end(client_key)
 
             while timestamps and timestamps[0] <= cutoff:
                 timestamps.popleft()
@@ -178,6 +264,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RateLimitMiddleware, max_requests=600, window_seconds=60, max_ips=10000)
 
 # Generic Exception Handler (Preserves standard HTTPExceptions while masking raw unhandled errors)
