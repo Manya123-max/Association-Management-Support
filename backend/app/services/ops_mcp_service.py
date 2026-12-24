@@ -2,6 +2,7 @@ import re
 import logging
 from typing import Dict, Any, List
 from app.services.salesforce_service import salesforce_service
+from app.services.agents.data_loader_agent import data_loader_agent
 from app.services.policy import policy_engine, PolicyViolationError, PolicyApprovalRequiredError
 
 logger = logging.getLogger("ops_mcp")
