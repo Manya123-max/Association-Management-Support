@@ -120,11 +120,13 @@ async def lifespan(app: FastAPI):
         try:
             await _verify_database_on_startup(async_engine, max_attempts=5, delay_seconds=2.0)
 
-            # Ensure canonical default tenant exists
+            # Ensure canonical default tenant exists and import any legacy JSON state idempotently
             from app.db.session import AsyncSessionLocal
             from app.services.tenant_repository_service import tenant_repository_service
+            from app.db.json_state_migration import migrate_json_state_to_db
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
+            await asyncio.to_thread(migrate_json_state_to_db)
             await connectors.restore_active_runtime_connectors("tenant_default")
         except Exception as e:
             logger.error(

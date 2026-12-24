@@ -12,26 +12,75 @@ from typing import Dict, Any, List, Optional
 logger = logging.getLogger(__name__)
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-NOTIFICATIONS_FILE = os.path.join(DATA_DIR, "notifications.json")
+DEFAULT_NOTIFICATIONS_FILE = os.path.join(DATA_DIR, "notifications.json")
+NOTIFICATIONS_FILE = DEFAULT_NOTIFICATIONS_FILE
 OLD_NOTIFICATIONS_FILE = os.path.join(os.path.dirname(__file__), "notifications.json")
 MAX_NOTIFICATIONS = 200
 
 _notifications: List[Dict[str, Any]] = []
 
+_KNOWN_NOTIF_KEYS = {
+    "id", "ticketId", "ticket_id", "type", "notif_type", "title", "message",
+    "severity", "operationalPriority", "effortLevel", "securityRisk",
+    "sfdcCaseId", "sfdcUrl", "summary", "recipientEmail", "recipient_email",
+    "recipientName", "actionUrl", "unread", "timestamp",
+}
+
+
+def _row_to_notif_dict(row) -> Dict[str, Any]:
+    extra = dict(row.extra_payload or {})
+    item = {
+        **extra,
+        "id": row.id,
+        "ticketId": row.ticket_id,
+        "ticket_id": row.ticket_id,
+        "type": row.notif_type,
+        "notif_type": row.notif_type,
+        "title": row.title,
+        "message": row.message,
+        "time": extra.get("time", "Just now"),
+        "timestamp": row.created_at_ts,
+        "severity": row.severity,
+        "unread": bool(row.unread),
+        "operationalPriority": row.operational_priority,
+        "effortLevel": row.effort_level,
+        "securityRisk": row.security_risk,
+        "sfdcCaseId": row.sfdc_case_id,
+        "sfdcUrl": row.sfdc_url,
+        "summary": row.summary,
+        "recipientEmail": row.recipient_email,
+        "recipient_email": row.recipient_email,
+        "recipientName": row.recipient_name,
+        "actionUrl": row.action_url,
+    }
+    return item
+
 
 def _load_from_disk():
     global _notifications
-    os.makedirs(DATA_DIR, exist_ok=True)
-    
-    # Auto-migrate legacy file if new one doesn't exist
-    if not os.path.exists(NOTIFICATIONS_FILE) and os.path.exists(OLD_NOTIFICATIONS_FILE):
+    if NOTIFICATIONS_FILE == DEFAULT_NOTIFICATIONS_FILE:
         try:
-            import shutil
-            shutil.copy2(OLD_NOTIFICATIONS_FILE, NOTIFICATIONS_FILE)
-            logger.info(f"Migrated legacy notifications.json to {NOTIFICATIONS_FILE}")
-        except Exception as e:
-            logger.warning(f"Could not migrate legacy notifications: {e}")
+            from sqlalchemy import select, desc
+            from app.db.session import SyncSessionLocal
+            from app.models.db_models import AppNotificationRecord
 
+            with SyncSessionLocal() as session:
+                rows = session.execute(
+                    select(AppNotificationRecord).order_by(desc(AppNotificationRecord.created_at_ts)).limit(MAX_NOTIFICATIONS)
+                ).scalars().all()
+                if not rows and (os.path.exists(DEFAULT_NOTIFICATIONS_FILE) or os.path.exists(OLD_NOTIFICATIONS_FILE)):
+                    legacy = DEFAULT_NOTIFICATIONS_FILE if os.path.exists(DEFAULT_NOTIFICATIONS_FILE) else OLD_NOTIFICATIONS_FILE
+                    from app.db.json_state_migration import migrate_json_state_to_db
+                    migrate_json_state_to_db(notifications_path=legacy)
+                    rows = session.execute(
+                        select(AppNotificationRecord).order_by(desc(AppNotificationRecord.created_at_ts)).limit(MAX_NOTIFICATIONS)
+                    ).scalars().all()
+                _notifications = [_row_to_notif_dict(r) for r in rows]
+                return
+        except Exception as e:
+            logger.debug(f"PostgreSQL notification load fallback: {e}")
+
+    os.makedirs(DATA_DIR, exist_ok=True)
     target_file = NOTIFICATIONS_FILE if os.path.exists(NOTIFICATIONS_FILE) else OLD_NOTIFICATIONS_FILE
     if os.path.exists(target_file):
         try:
@@ -46,6 +95,68 @@ def _load_from_disk():
 
 
 def _save_to_disk():
+    if NOTIFICATIONS_FILE == DEFAULT_NOTIFICATIONS_FILE:
+        try:
+            from sqlalchemy import delete
+            from app.db.session import SyncSessionLocal
+            from app.models.db_models import AppNotificationRecord
+
+            with SyncSessionLocal() as session:
+                keep_ids = []
+                for n in _notifications[:MAX_NOTIFICATIONS]:
+                    nid = str(n.get("id") or f"notif-{uuid.uuid4().hex[:10]}")
+                    keep_ids.append(nid)
+                    rec = session.get(AppNotificationRecord, nid)
+                    rec_email = (n.get("recipientEmail") or n.get("recipient_email") or "").lower() or None
+                    extra = {k: v for k, v in n.items() if k not in _KNOWN_NOTIF_KEYS}
+                    if rec:
+                        rec.ticket_id = str(n.get("ticketId") or n.get("ticket_id") or "")
+                        rec.notif_type = str(n.get("type") or n.get("notif_type") or "info")
+                        rec.title = str(n.get("title") or "")[:512]
+                        rec.message = str(n.get("message") or "")
+                        rec.severity = str(n.get("severity") or "info")
+                        rec.operational_priority = n.get("operationalPriority")
+                        rec.effort_level = n.get("effortLevel")
+                        rec.security_risk = n.get("securityRisk")
+                        rec.sfdc_case_id = n.get("sfdcCaseId")
+                        rec.sfdc_url = n.get("sfdcUrl")
+                        rec.summary = n.get("summary")
+                        rec.recipient_email = rec_email
+                        rec.recipient_name = n.get("recipientName")
+                        rec.action_url = n.get("actionUrl")
+                        rec.unread = bool(n.get("unread", True))
+                        rec.created_at_ts = float(n.get("timestamp") or time.time())
+                        rec.extra_payload = extra
+                    else:
+                        session.add(AppNotificationRecord(
+                            id=nid,
+                            ticket_id=str(n.get("ticketId") or n.get("ticket_id") or ""),
+                            notif_type=str(n.get("type") or n.get("notif_type") or "info"),
+                            title=str(n.get("title") or "")[:512],
+                            message=str(n.get("message") or ""),
+                            severity=str(n.get("severity") or "info"),
+                            operational_priority=n.get("operationalPriority"),
+                            effort_level=n.get("effortLevel"),
+                            security_risk=n.get("securityRisk"),
+                            sfdc_case_id=n.get("sfdcCaseId"),
+                            sfdc_url=n.get("sfdcUrl"),
+                            summary=n.get("summary"),
+                            recipient_email=rec_email,
+                            recipient_name=n.get("recipientName"),
+                            action_url=n.get("actionUrl"),
+                            unread=bool(n.get("unread", True)),
+                            created_at_ts=float(n.get("timestamp") or time.time()),
+                            extra_payload=extra,
+                        ))
+                if keep_ids:
+                    session.execute(delete(AppNotificationRecord).where(AppNotificationRecord.id.notin_(keep_ids)))
+                else:
+                    session.execute(delete(AppNotificationRecord))
+                session.commit()
+            return
+        except Exception as e:
+            logger.debug(f"PostgreSQL notification save fallback: {e}")
+
     os.makedirs(DATA_DIR, exist_ok=True)
     tmp_file = f"{NOTIFICATIONS_FILE}.tmp.{os.getpid()}"
     try:

@@ -25,7 +25,8 @@ from app.models.effort_benchmark_models import MeasurementSource, PredictionTarg
 logger = logging.getLogger("nexusops.effort_analysis")
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-BENCHMARK_STORE_FILE = os.path.join(DATA_DIR, "effort_benchmarks.json")
+DEFAULT_BENCHMARK_STORE_FILE = os.path.join(DATA_DIR, "effort_benchmarks.json")
+BENCHMARK_STORE_FILE = DEFAULT_BENCHMARK_STORE_FILE
 
 # Flexible column aliases (lowercased, normalized)
 COLUMN_ALIASES = {
@@ -96,6 +97,23 @@ class EffortAnalysisService:
         self._load_store()
 
     def _load_store(self) -> None:
+        if BENCHMARK_STORE_FILE == DEFAULT_BENCHMARK_STORE_FILE:
+            try:
+                from sqlalchemy import select
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import BenchmarkDatasetRecord
+
+                with SyncSessionLocal() as session:
+                    rows = session.execute(select(BenchmarkDatasetRecord)).scalars().all()
+                    if not rows and os.path.exists(DEFAULT_BENCHMARK_STORE_FILE):
+                        from app.db.json_state_migration import migrate_json_state_to_db
+                        migrate_json_state_to_db(benchmarks_path=DEFAULT_BENCHMARK_STORE_FILE)
+                        rows = session.execute(select(BenchmarkDatasetRecord)).scalars().all()
+                    self._datasets = {r.id: (r.dataset_payload or {}) for r in rows}
+                    return
+            except Exception as e:
+                logger.debug(f"[EffortAnalysis] PostgreSQL load fallback: {e}")
+
         if os.path.exists(BENCHMARK_STORE_FILE):
             try:
                 with open(BENCHMARK_STORE_FILE, "r", encoding="utf-8") as f:
@@ -107,7 +125,56 @@ class EffortAnalysisService:
                 logger.warning(f"[EffortAnalysis] Could not load benchmark store: {e}")
 
     def _save_store(self) -> None:
-        os.makedirs(DATA_DIR, exist_ok=True)
+        if BENCHMARK_STORE_FILE == DEFAULT_BENCHMARK_STORE_FILE:
+            try:
+                from sqlalchemy import delete
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import BenchmarkDatasetRecord, Tenant, utc_now
+
+                with SyncSessionLocal() as session:
+                    keep_ids = []
+                    for ds_id, ds in self._datasets.items():
+                        keep_ids.append(ds_id)
+                        tid = ds.get("tenant_id", "tenant_default") or "tenant_default"
+                        if not session.get(Tenant, tid):
+                            session.add(Tenant(id=tid, name="Default Organization", slug=tid.replace("tenant_", "") or "default"))
+                            session.flush()
+                        fhash = str(ds.get("file_hash") or ds_id)
+                        rec = session.get(BenchmarkDatasetRecord, ds_id)
+                        if rec:
+                            rec.dataset_name = str(ds.get("dataset_name") or ds.get("filename") or ds_id)
+                            rec.filename = str(ds.get("filename") or f"{ds_id}.xlsx")
+                            rec.file_hash = fhash
+                            rec.total_tickets = int(ds.get("total_tickets") or 0)
+                            rec.analysis_status = str(ds.get("analysis_status") or "COMPLETED")
+                            rec.dataset_payload = ds
+                            rec.updated_at = utc_now()
+                        else:
+                            session.add(BenchmarkDatasetRecord(
+                                id=ds_id,
+                                tenant_id=tid,
+                                dataset_name=str(ds.get("dataset_name") or ds.get("filename") or ds_id),
+                                filename=str(ds.get("filename") or f"{ds_id}.xlsx"),
+                                file_hash=fhash,
+                                source=str(ds.get("source") or "EXCEL_UPLOAD"),
+                                total_tickets=int(ds.get("total_tickets") or 0),
+                                analysis_status=str(ds.get("analysis_status") or "COMPLETED"),
+                                uploaded_by=str(ds.get("uploaded_by") or "system"),
+                                dataset_payload=ds,
+                                created_at=utc_now(),
+                                updated_at=utc_now(),
+                            ))
+                    if keep_ids:
+                        session.execute(delete(BenchmarkDatasetRecord).where(BenchmarkDatasetRecord.id.notin_(keep_ids)))
+                    else:
+                        session.execute(delete(BenchmarkDatasetRecord))
+                    session.commit()
+                return
+            except Exception as e:
+                logger.debug(f"[EffortAnalysis] PostgreSQL save fallback: {e}")
+
+        store_dir = os.path.dirname(BENCHMARK_STORE_FILE) or DATA_DIR
+        os.makedirs(store_dir, exist_ok=True)
         tmp = f"{BENCHMARK_STORE_FILE}.tmp.{os.getpid()}"
         try:
             with open(tmp, "w", encoding="utf-8") as f:

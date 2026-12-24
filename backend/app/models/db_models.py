@@ -483,6 +483,7 @@ class PredictionModelMetadataRecord(Base):
     validation_metrics = Column(JSON, default=dict)
     model_status = Column(String(32), default="INSUFFICIENT_DATA", nullable=False)
     deployment_status = Column(String(32), default="NOT_DEPLOYED", nullable=False)
+    model_artifact = Column(JSON, nullable=True)
 
 
 class PredictionActualOutcomeRecord(Base):
@@ -745,4 +746,103 @@ class LicenseCompatibilityNote(Base):
     observations = Column(Integer, default=1, nullable=False)
     learned_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ApprovalStateRecord(Base):
+    """PostgreSQL backing store for staged & resolved approval plans."""
+    __tablename__ = "approval_state_records"
+
+    issue_key = Column(String(64), primary_key=True)
+    state_kind = Column(String(32), nullable=False, default="pending", index=True)  # pending | resolved
+    plan_hash = Column(String(64), nullable=True, index=True)
+    status = Column(String(64), nullable=False, default="PENDING_APPROVAL", index=True)
+    plan_payload = Column(JSON, nullable=False, default=dict)
+    approval_record = Column(JSON, nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ApprovalUsedHashRecord(Base):
+    """Single-use cryptographic plan hash replay guard."""
+    __tablename__ = "approval_used_hashes"
+
+    plan_hash = Column(String(64), primary_key=True)
+    issue_key = Column(String(64), primary_key=True)
+    used_at = Column(DateTime(timezone=True), default=utc_now)
+
+
+class AgentRunStateRecord(Base):
+    """PostgreSQL backing store for live & historical agent_run_store executions."""
+    __tablename__ = "agent_run_state_records"
+
+    run_id = Column(String(64), primary_key=True)
+    ticket_id = Column(String(64), nullable=True, index=True)
+    status = Column(String(32), nullable=False, default="running", index=True)
+    started_at_ts = Column(Float, nullable=False, index=True)
+    payload = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class AppNotificationRecord(Base):
+    """PostgreSQL backing store for recipient-scoped operational notifications."""
+    __tablename__ = "app_notifications"
+
+    id = Column(String(128), primary_key=True)
+    ticket_id = Column(String(64), nullable=False, index=True)
+    notif_type = Column(String(64), nullable=False, index=True)
+    title = Column(String(512), nullable=False)
+    message = Column(Text, nullable=False)
+    severity = Column(String(32), nullable=False, default="info")
+    operational_priority = Column(String(16), nullable=True)
+    effort_level = Column(String(32), nullable=True)
+    security_risk = Column(String(32), nullable=True)
+    sfdc_case_id = Column(String(64), nullable=True)
+    sfdc_url = Column(Text, nullable=True)
+    summary = Column(Text, nullable=True)
+    recipient_email = Column(String(255), nullable=True, index=True)
+    recipient_name = Column(String(255), nullable=True)
+    action_url = Column(Text, nullable=True)
+    unread = Column(Boolean, nullable=False, default=True, index=True)
+    created_at_ts = Column(Float, nullable=False, index=True)
+    extra_payload = Column(JSON, nullable=False, default=dict)
+
+
+class RunbookToolRegistryRecord(Base):
+    """PostgreSQL backing store for discovered MCP runbook tool registry."""
+    __tablename__ = "runbook_tool_registries"
+
+    registry_key = Column(String(64), primary_key=True)
+    registry_payload = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class EpisodicTrajectoryRecord(Base):
+    """PostgreSQL backing store for episodic memory resolution trajectories."""
+    __tablename__ = "episodic_trajectories"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"ep_{uuid.uuid4().hex[:12]}")
+    ticket_id = Column(String(64), nullable=False, index=True)
+    project_id = Column(String(64), nullable=False, index=True)
+    category = Column(String(128), nullable=False, index=True)
+    symptom_summary = Column(Text, nullable=False, default="")
+    extracted_hints = Column(JSON, nullable=False, default=list)
+    executed_tools = Column(JSON, nullable=False, default=list)
+    execution_outcome = Column(String(32), nullable=False, default="SUCCESS")
+    human_approval = Column(Boolean, nullable=False, default=True)
+    recorded_at_ts = Column(Float, nullable=False, index=True)
+
+
+class ExecutionUndoLogRecord(Base):
+    """PostgreSQL backing store for relational rollback / undo logs."""
+    __tablename__ = "execution_undo_logs"
+
+    run_id = Column(String(64), primary_key=True)
+    created_ids = Column(JSON, nullable=False, default=dict)
+    deleted_snapshots = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+
+
+# Naming aliases used by benchmark & predictive engine queries
+EffortBenchmarkRecord = BenchmarkDatasetRecord
+BenchmarkPredictionRecord = PredictionRecord
+PredictionModelArtifact = PredictionModelMetadataRecord
 

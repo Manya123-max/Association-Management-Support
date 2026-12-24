@@ -94,14 +94,16 @@ DEFAULT_RUNBOOKS: Dict[str, Dict[str, Any]] = {
 
 
 class RunbookService:
+    DEFAULT_REGISTRY_FILE = "tool_registry.json"
+
     def __init__(self):
         self.runbooks = DEFAULT_RUNBOOKS
-        self.registry_file = "tool_registry.json"
+        self.registry_file = self.DEFAULT_REGISTRY_FILE
 
     def discover_tools(self) -> Dict[str, List[str]]:
         """
         Discovers tools available across connected Jira, Salesforce, and Ops MCP services.
-        Generates tool_registry.json as the single source of truth.
+        Persists the registry in PostgreSQL (with isolated file override for tests).
         """
         from app.services.jira_mcp_service import jira_mcp_registry
         from app.services.salesforce_mcp_service import salesforce_mcp_registry
@@ -121,6 +123,27 @@ class RunbookService:
             "ops": ops_tools
         }
 
+        if self.registry_file == self.DEFAULT_REGISTRY_FILE:
+            try:
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import RunbookToolRegistryRecord, utc_now
+
+                with SyncSessionLocal() as session:
+                    rec = session.get(RunbookToolRegistryRecord, "default")
+                    if rec:
+                        rec.registry_payload = registry
+                        rec.updated_at = utc_now()
+                    else:
+                        session.add(RunbookToolRegistryRecord(
+                            registry_key="default",
+                            registry_payload=registry,
+                            updated_at=utc_now(),
+                        ))
+                    session.commit()
+                return registry
+            except Exception as e:
+                logger.debug(f"PostgreSQL runbook registry save note: {e}")
+
         try:
             with open(self.registry_file, "w") as f:
                 json.dump(registry, f, indent=2)
@@ -130,7 +153,19 @@ class RunbookService:
         return registry
 
     def get_registered_tools(self) -> Dict[str, List[str]]:
-        """Reads cached tool_registry.json or runs tool discovery on the fly."""
+        """Reads cached tool registry from PostgreSQL or runs tool discovery on the fly."""
+        if self.registry_file == self.DEFAULT_REGISTRY_FILE:
+            try:
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import RunbookToolRegistryRecord
+
+                with SyncSessionLocal() as session:
+                    rec = session.get(RunbookToolRegistryRecord, "default")
+                    if rec and isinstance(rec.registry_payload, dict) and rec.registry_payload:
+                        return rec.registry_payload
+            except Exception as e:
+                logger.debug(f"PostgreSQL runbook registry read note: {e}")
+
         if os.path.exists(self.registry_file):
             try:
                 with open(self.registry_file, "r") as f:

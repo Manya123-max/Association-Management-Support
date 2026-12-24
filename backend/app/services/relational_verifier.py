@@ -7,8 +7,8 @@ from app.services.salesforce_service import salesforce_service
 logger = logging.getLogger("relational_verifier")
 logger.setLevel(logging.INFO)
 
-UNDO_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "undo_logs")
-os.makedirs(UNDO_DIR, exist_ok=True)
+DEFAULT_UNDO_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data", "undo_logs")
+UNDO_DIR = DEFAULT_UNDO_DIR
 
 class RelationalVerifier:
     """
@@ -78,8 +78,31 @@ class RelationalVerifier:
 
     def save_undo_log(self, run_id: str, created_ids: Dict[str, List[str]], deleted_snapshots: Optional[List[Dict]] = None) -> str:
         """
-        Saves run execution state to an undo log file.
+        Saves run execution state to PostgreSQL (with isolated directory override for tests).
         """
+        if UNDO_DIR == DEFAULT_UNDO_DIR:
+            try:
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import ExecutionUndoLogRecord, utc_now
+
+                with SyncSessionLocal() as session:
+                    rec = session.get(ExecutionUndoLogRecord, run_id)
+                    if rec:
+                        rec.created_ids = created_ids
+                        rec.deleted_snapshots = deleted_snapshots or []
+                    else:
+                        session.add(ExecutionUndoLogRecord(
+                            run_id=run_id,
+                            created_ids=created_ids,
+                            deleted_snapshots=deleted_snapshots or [],
+                            created_at=utc_now(),
+                        ))
+                    session.commit()
+                return f"db://execution_undo_logs/{run_id}"
+            except Exception as e:
+                logger.debug(f"[RelationalVerifier] DB undo log save fallback: {e}")
+
+        os.makedirs(UNDO_DIR, exist_ok=True)
         filepath = os.path.join(UNDO_DIR, f"{run_id}.json")
         log_data = {
             "run_id": run_id,
@@ -95,12 +118,29 @@ class RelationalVerifier:
         """
         Rolls back all records created during execution run by ID.
         """
-        filepath = os.path.join(UNDO_DIR, f"{run_id}.json")
-        if not os.path.exists(filepath):
-            return {"success": False, "error": f"Undo log for run '{run_id}' not found."}
+        log_data = None
+        if UNDO_DIR == DEFAULT_UNDO_DIR:
+            try:
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import ExecutionUndoLogRecord
 
-        with open(filepath, "r") as f:
-            log_data = json.load(f)
+                with SyncSessionLocal() as session:
+                    rec = session.get(ExecutionUndoLogRecord, run_id)
+                    if rec:
+                        log_data = {
+                            "run_id": rec.run_id,
+                            "created_ids": rec.created_ids or {},
+                            "deleted_snapshots": rec.deleted_snapshots or [],
+                        }
+            except Exception as e:
+                logger.debug(f"[RelationalVerifier] DB undo log load fallback: {e}")
+
+        if log_data is None:
+            filepath = os.path.join(UNDO_DIR, f"{run_id}.json")
+            if not os.path.exists(filepath):
+                return {"success": False, "error": f"Undo log for run '{run_id}' not found."}
+            with open(filepath, "r") as f:
+                log_data = json.load(f)
 
         salesforce_service.connect()
         sf = salesforce_service.sf

@@ -15,7 +15,8 @@ from typing import Dict, Any, List, Optional
 logger = logging.getLogger(__name__)
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-DATA_FILE = os.path.join(DATA_DIR, "agent_runs.json")
+DEFAULT_DATA_FILE = os.path.join(DATA_DIR, "agent_runs.json")
+DATA_FILE = DEFAULT_DATA_FILE
 OLD_DATA_FILE = os.path.join(os.path.dirname(__file__), "agent_runs.json")
 MAX_RUNS = 200
 
@@ -35,27 +36,66 @@ def is_test_or_obsolete_ticket(ticket_id: Optional[str]) -> bool:
     return any(t.startswith(p) for p in TEST_TICKET_PREFIXES)
 
 
+def _rebuild_pending_plans_from_runs() -> None:
+    global _pending_plans
+    _pending_plans = {}
+    for r in _runs:
+        if r.get("status") in ["awaiting_approval", "PENDING_APPROVAL"] and r.get("ticket_id"):
+            _pending_plans[r["ticket_id"].upper()] = r.get("pending_plan") or {
+                "issue_key": r["ticket_id"].upper(),
+                "plan_id": r.get("plan_id") or r.get("run_id"),
+                "status": "PENDING_APPROVAL",
+                "proposed_plan": r.get("proposed_plan", []),
+                "classification": r.get("classification", {}),
+                "raw_ticket": r.get("raw_ticket") or {"key": r["ticket_id"].upper(), "summary": r.get("summary")},
+            }
+
+
 def _load_from_disk():
     global _runs, _pending_plans
     with _lock:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        
-        # Auto-migrate old file if new location doesn't exist yet
-        if not os.path.exists(DATA_FILE) and os.path.exists(OLD_DATA_FILE):
+        if DATA_FILE == DEFAULT_DATA_FILE:
             try:
-                import shutil
-                shutil.copy2(OLD_DATA_FILE, DATA_FILE)
-                logger.info(f"Migrated legacy agent_runs.json to {DATA_FILE}")
-            except Exception as e:
-                logger.warning(f"Could not migrate legacy agent runs: {e}")
+                from sqlalchemy import select, desc
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import AgentRunStateRecord
 
+                with SyncSessionLocal() as session:
+                    rows = session.execute(
+                        select(AgentRunStateRecord).order_by(desc(AgentRunStateRecord.started_at_ts)).limit(MAX_RUNS)
+                    ).scalars().all()
+                    if not rows and (os.path.exists(DEFAULT_DATA_FILE) or os.path.exists(OLD_DATA_FILE)):
+                        legacy = DEFAULT_DATA_FILE if os.path.exists(DEFAULT_DATA_FILE) else OLD_DATA_FILE
+                        from app.db.json_state_migration import migrate_json_state_to_db
+                        migrate_json_state_to_db(agent_runs_path=legacy)
+                        rows = session.execute(
+                            select(AgentRunStateRecord).order_by(desc(AgentRunStateRecord.started_at_ts)).limit(MAX_RUNS)
+                        ).scalars().all()
+                    cleaned_runs = []
+                    seen_tickets = set()
+                    for rec in rows:
+                        r = rec.payload or {}
+                        tid = (r.get("ticket_id") or "").strip().upper()
+                        if is_test_or_obsolete_ticket(tid):
+                            continue
+                        if tid:
+                            if tid in seen_tickets:
+                                continue
+                            seen_tickets.add(tid)
+                        cleaned_runs.append(r)
+                    _runs = cleaned_runs
+                    _rebuild_pending_plans_from_runs()
+                    return
+            except Exception as e:
+                logger.debug(f"PostgreSQL agent run load fallback: {e}")
+
+        os.makedirs(DATA_DIR, exist_ok=True)
         target_file = DATA_FILE if os.path.exists(DATA_FILE) else OLD_DATA_FILE
         if os.path.exists(target_file):
             try:
                 with open(target_file, "r", encoding="utf-8") as f:
                     loaded = json.load(f)
                     if isinstance(loaded, list):
-                        # Purge test artifacts and deduplicate runs by ticket_id (preserving newest)
                         cleaned_runs = []
                         seen_tickets = set()
                         for r in loaded:
@@ -72,19 +112,7 @@ def _load_from_disk():
 
                         _runs = cleaned_runs
                         logger.info(f"Loaded {len(_runs)} authoritative agent runs from {target_file}")
-                        
-                        _pending_plans = {}
-                        # Reconstruct pending plans from persisted runs
-                        for r in _runs:
-                            if r.get("status") in ["awaiting_approval", "PENDING_APPROVAL"] and r.get("ticket_id"):
-                                _pending_plans[r["ticket_id"].upper()] = r.get("pending_plan") or {
-                                    "issue_key": r["ticket_id"].upper(),
-                                    "plan_id": r.get("plan_id") or r.get("run_id"),
-                                    "status": "PENDING_APPROVAL",
-                                    "proposed_plan": r.get("proposed_plan", []),
-                                    "classification": r.get("classification", {}),
-                                    "raw_ticket": r.get("raw_ticket") or {"key": r["ticket_id"].upper(), "summary": r.get("summary")}
-                                }
+                        _rebuild_pending_plans_from_runs()
             except Exception as e:
                 logger.warning(f"Could not load agent runs from disk ({e}). Starting with empty in-memory runs.")
                 _runs = []
@@ -92,6 +120,42 @@ def _load_from_disk():
 
 def _save_to_disk():
     with _lock:
+        if DATA_FILE == DEFAULT_DATA_FILE:
+            try:
+                from sqlalchemy import delete
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import AgentRunStateRecord, utc_now
+
+                with SyncSessionLocal() as session:
+                    keep_ids = []
+                    for r in _runs[:MAX_RUNS]:
+                        rid = str(r.get("run_id") or uuid.uuid4().hex[:8].upper())
+                        keep_ids.append(rid)
+                        rec = session.get(AgentRunStateRecord, rid)
+                        if rec:
+                            rec.ticket_id = (str(r.get("ticket_id")).upper() if r.get("ticket_id") else None)
+                            rec.status = str(r.get("status") or "running")
+                            rec.started_at_ts = float(r.get("started_at") or time.time())
+                            rec.payload = r
+                            rec.updated_at = utc_now()
+                        else:
+                            session.add(AgentRunStateRecord(
+                                run_id=rid,
+                                ticket_id=(str(r.get("ticket_id")).upper() if r.get("ticket_id") else None),
+                                status=str(r.get("status") or "running"),
+                                started_at_ts=float(r.get("started_at") or time.time()),
+                                payload=r,
+                                updated_at=utc_now(),
+                            ))
+                    if keep_ids:
+                        session.execute(delete(AgentRunStateRecord).where(AgentRunStateRecord.run_id.notin_(keep_ids)))
+                    else:
+                        session.execute(delete(AgentRunStateRecord))
+                    session.commit()
+                return
+            except Exception as e:
+                logger.debug(f"PostgreSQL agent run save fallback: {e}")
+
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp_file = None
         try:
