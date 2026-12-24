@@ -843,7 +843,7 @@ export function EffortBenchmarkPage() {
                             </thead>
                             <tbody className="divide-y divide-slate-100">
                               {predAnalytics.projected_comparisons.slice(0, 15).map((pr) => (
-                                <tr key={pr.ticket_id} className="hover:bg-slate-50 cursor-pointer" onClick={() => handleOpenDrilldown(pr.ticket_id)}>
+                                <tr key={pr.ticket_id} className="hover:bg-slate-50 cursor-pointer" onClick={() => openTicketDrilldown(pr.ticket_id)}>
                                   <td className="py-2 px-3 font-mono font-bold text-purple-700">{pr.ticket_id}</td>
                                   <td className="py-2 px-3 font-mono">
                                     {pr.human_effort_minutes}m <span className="text-[10px] text-slate-400">({pr.human_provenance})</span>
