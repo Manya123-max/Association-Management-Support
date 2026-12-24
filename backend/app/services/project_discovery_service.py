@@ -1,10 +1,8 @@
 import logging
-from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone
+from typing import Dict, Any, List
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.session import AsyncSessionLocal
 from app.models.db_models import Project, ProjectConfig, SyncState, Ticket, utc_now
 from app.services.jira_service import jira_service
 from app.services.project_context_service import project_context_service

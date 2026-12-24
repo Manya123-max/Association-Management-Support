@@ -1,5 +1,4 @@
 import os
-import io
 import logging
 import re
 import httpx

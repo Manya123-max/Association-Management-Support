@@ -9,7 +9,7 @@ Provides secure, tenant-isolated endpoints for:
 """
 
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 

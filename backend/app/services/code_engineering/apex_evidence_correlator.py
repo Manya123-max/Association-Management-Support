@@ -7,7 +7,7 @@ traceable evidence set.
 
 import re
 import logging
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 
 from app.models.apex_intelligence_models import (
     ApexCodeAnalysisResult,

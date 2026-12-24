@@ -2,7 +2,7 @@ import hmac
 import hashlib
 import logging
 from collections import deque
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from typing import Dict, Any, Optional
 from app.config import settings
 from app.core.auth import get_current_user

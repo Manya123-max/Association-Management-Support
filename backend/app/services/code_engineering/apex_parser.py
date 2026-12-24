@@ -6,7 +6,7 @@ DML statements, governor limit hazards (queries/DML in loops), and null pointer 
 
 import re
 import logging
-from typing import List, Dict, Any, Tuple, Optional
+from typing import List, Dict, Any, Optional
 from app.models.apex_intelligence_models import (
     ApexSymbol,
     ApexDependency,

@@ -6,7 +6,7 @@ request in the console, where approving is a separate, deliberate step.
 """
 import html
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 
 def _escape_lines(lines: List[str]) -> str:

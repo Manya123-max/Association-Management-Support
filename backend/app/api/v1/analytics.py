@@ -1,18 +1,17 @@
 import os
 import time
-import socket
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import httpx
-from sqlalchemy import select, func, text
+from sqlalchemy import select, text
 from fastapi import APIRouter, Depends, Query
 
 from app.config import settings
 from app.core.auth import get_current_user
 from app.db.session import AsyncSessionLocal, async_engine
-from app.models.db_models import Ticket, AgentRun, RunStep
+from app.models.db_models import Ticket
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
 from app.services import agent_run_store as run_store

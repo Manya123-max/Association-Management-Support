@@ -17,7 +17,7 @@ from sqlalchemy import select, update, func
 
 from app.config import settings
 from app.db.session import AsyncSessionLocal
-from app.models.db_models import EngineeringPlanRecord, Project
+from app.models.db_models import EngineeringPlanRecord
 from app.models.engineering_plan_models import (
     EngineeringPlan,
     PlanMetadata,
@@ -44,7 +44,6 @@ from app.services.code_engineering.engineering_planning_context_builder import (
 )
 from app.services.code_engineering.engineering_plan_validator import engineering_plan_validator
 from app.services.approval_store import approval_store
-from app.services.policy import policy_engine
 
 logger = logging.getLogger("engineering_planner_service")
 logger.setLevel(logging.INFO)

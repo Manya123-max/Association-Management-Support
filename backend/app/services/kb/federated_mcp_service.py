@@ -1,13 +1,11 @@
 import os
 import re
-import io
 import time
 import json
 import base64
 import logging
 import xml.etree.ElementTree as ET
 from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone
 
 import httpx
 from app.config import settings

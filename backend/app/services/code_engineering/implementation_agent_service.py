@@ -10,19 +10,16 @@ Provides controlled, sequential AI code modification inside isolated workspaces:
 - Complete audit trails and database persistence with safe fallback
 """
 
-import os
-import re
 import ast
 import json
 import uuid
 import hashlib
 import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple, Set
+from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timezone
 
 from app.config import settings
-from app.models.engineering_plan_models import EngineeringPlan, PlanStatus
 from app.models.implementation_models import (
     ImplementationSession, ImplementationSessionStatus, FileOperation, CheckStatus,
     AllowedFileScope, FileChangeManifestItem, ImplementationStepResult,

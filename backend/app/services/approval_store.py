@@ -6,7 +6,7 @@ import logging
 import uuid
 import threading
 import tempfile
-from typing import Dict, Any, List, Optional, Set
+from typing import Dict, Any, Optional, Set
 from fastapi import HTTPException
 
 logger = logging.getLogger("approval_store")

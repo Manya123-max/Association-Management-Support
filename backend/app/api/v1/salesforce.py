@@ -1,6 +1,6 @@
 import asyncio
 import time
-from fastapi import APIRouter, HTTPException, Query, Body, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
 from app.core.auth import get_current_user, require_role, get_current_tenant_id

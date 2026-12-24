@@ -1,6 +1,6 @@
 import io
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 import pandas as pd
 
 logger = logging.getLogger("sheet_parser_service")

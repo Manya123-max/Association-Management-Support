@@ -1,8 +1,7 @@
 import logging
 import re
-from typing import Dict, Any, List, Optional, Set
+from typing import Dict, Any, List, Set
 from app.services.salesforce_service import salesforce_service
-from app.services.salesforce_metadata_service import salesforce_metadata_service
 
 logger = logging.getLogger("relational_validator")
 logger.setLevel(logging.INFO)

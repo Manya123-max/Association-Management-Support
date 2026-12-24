@@ -6,7 +6,7 @@ Jira account say holds administrative access, matched on an email address the pe
 they own. That means switching to a different org or Jira account re-derives everyone's role.
 """
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from sqlalchemy import select
 

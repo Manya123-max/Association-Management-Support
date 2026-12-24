@@ -23,7 +23,7 @@ from app.models.apex_intelligence_models import (
 )
 from app.services.code_engineering.apex_parser import apex_parser
 from app.services.tenant_repository_service import tenant_repository_service
-from app.services.github_service import github_service, CrossTenantAccessError, GitHubInstallationError
+from app.services.github_service import github_service, CrossTenantAccessError
 
 logger = logging.getLogger(__name__)
 

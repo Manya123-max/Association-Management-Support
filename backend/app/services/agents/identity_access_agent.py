@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from app.services.salesforce_service import salesforce_service
 from app.services.project_context_service import project_context_service
 

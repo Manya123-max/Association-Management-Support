@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from app.models.access_request import AccessRequest
 from app.services.access_resolver_service import AccessResolutionResult
 from app.services.policy import policy_engine, PolicyDecision

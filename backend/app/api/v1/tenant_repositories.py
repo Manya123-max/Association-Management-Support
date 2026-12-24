@@ -1,10 +1,10 @@
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Body, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.db.session import AsyncSessionLocal
-from app.core.auth import get_current_tenant_id, require_role, get_current_user
+from app.core.auth import get_current_tenant_id, require_role
 from app.services.tenant_repository_service import (
     tenant_repository_service,
     CrossTenantAccessError,

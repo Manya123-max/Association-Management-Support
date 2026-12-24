@@ -2,12 +2,11 @@ import logging
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
-from sqlalchemy import select, func, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from app.db.session import AsyncSessionLocal
-from app.models.db_models import Project, Ticket, TicketEvent, Attachment, SyncState, utc_now
+from app.models.db_models import Project, Ticket, Attachment, SyncState, utc_now
 from app.services.jira_service import jira_service
 
 logger = logging.getLogger("jira_sync_service")

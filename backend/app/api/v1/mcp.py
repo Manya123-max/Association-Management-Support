@@ -2,8 +2,8 @@ import asyncio
 import re
 import logging
 from fastapi import APIRouter, HTTPException, Body, Depends, status
-from typing import Dict, Any, List, Optional
-from app.core.auth import get_current_user, require_role
+from typing import Dict, Any, Optional
+from app.core.auth import get_current_user
 from app.config import settings
 from app.services.jira_mcp_service import jira_mcp_registry
 from app.services.salesforce_mcp_service import salesforce_mcp_registry

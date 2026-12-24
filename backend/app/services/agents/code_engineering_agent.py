@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from typing import Dict, Any, List, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import AsyncSessionLocal
@@ -15,7 +15,7 @@ from app.services.tenant_repository_service import (
     ArbitraryRepositorySelectionError
 )
 from app.services.github_service import github_service
-from app.services.policy import PROMPT_INJECTION_KEYWORDS, PolicyViolationError
+from app.services.policy import PROMPT_INJECTION_KEYWORDS
 
 logger = logging.getLogger("code_engineering_agent")
 logger.setLevel(logging.INFO)

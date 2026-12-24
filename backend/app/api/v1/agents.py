@@ -8,7 +8,6 @@ from app.services.agents import (
     log_sanitizer_agent,
     infra_cert_agent
 )
-from app.services.jira_service import jira_service
 from app.services import agent_run_store as run_store
 
 router = APIRouter(prefix="/agents", tags=["Multi-Agent Orchestration Engine"], dependencies=[Depends(get_current_user)])

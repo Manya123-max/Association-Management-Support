@@ -1,14 +1,11 @@
 import hashlib
-import json
 import logging
 import os
-from typing import Dict, Any, Optional
-from datetime import datetime, timezone
+from typing import Dict, Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from app.db.session import AsyncSessionLocal
 from app.models.db_models import Project, Ticket, TicketEvent, WebhookDelivery, utc_now
 from app.services.jira_sync_service import jira_sync_service
 

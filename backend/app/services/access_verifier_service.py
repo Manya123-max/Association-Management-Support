@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from app.services.salesforce_service import salesforce_service, _escape_soql_literal
 
 logger = logging.getLogger("access_verifier_service")

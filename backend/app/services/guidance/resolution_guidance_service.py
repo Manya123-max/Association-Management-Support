@@ -6,11 +6,10 @@ Deterministically assembles multi-store operational guidance:
 - Agent Execution Telemetry (autonomous duration estimates)
 - Similar Historical Tickets Reference
 """
-import os
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import numpy as np
 
 from app.models.playbook_models import (

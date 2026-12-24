@@ -1,13 +1,11 @@
-import os
 import json
 import time
 import uuid
 import asyncio
 import logging
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional
 from sqlalchemy import select
 
-from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import AgentRun, RunStep, Ticket, utc_now
 

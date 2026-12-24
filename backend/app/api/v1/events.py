@@ -3,7 +3,7 @@ import time
 import json
 import logging
 import uuid
-from typing import AsyncGenerator, Dict, Any
+from typing import AsyncGenerator
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import StreamingResponse
 from app.core.auth import get_current_user

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Query, HTTPException, Depends
+from fastapi import APIRouter, Query, Depends
 from typing import Dict, Any, List
 from app.core.auth import get_current_user, require_role
 from app.services.notification_service import notification_service

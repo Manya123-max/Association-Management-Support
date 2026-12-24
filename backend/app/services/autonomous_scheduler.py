@@ -11,8 +11,6 @@ import uuid
 from typing import Dict, Any, List, Optional
 
 from app.services.jira_service import jira_service
-from app.services.claude_agent_service import claude_agent_service
-from app.services.notification_service import notification_service
 
 logger = logging.getLogger("autonomous_scheduler")
 logger.setLevel(logging.INFO)

@@ -6,7 +6,6 @@ from app.services.agent_run_store import agent_run_store
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
 from app.services.notification_service import notification_service
-from app.services.document_reader_service import document_reader_service
 from app.services.agents.nexus_ai_engine import nexus_ai_engine
 from app.services.agents.sfdc_sync_agent import sfdc_sync_agent
 from app.services.agents.log_sanitizer_agent import log_sanitizer_agent

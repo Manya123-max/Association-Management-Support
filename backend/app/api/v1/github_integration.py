@@ -1,10 +1,10 @@
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.db.session import AsyncSessionLocal
-from app.core.auth import get_current_tenant_id, require_role, get_current_user
+from app.core.auth import get_current_tenant_id, require_role
 from app.config import settings
 from app.services.github_auth_service import (
     github_auth_service,

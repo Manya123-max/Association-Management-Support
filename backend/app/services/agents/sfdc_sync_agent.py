@@ -1,7 +1,6 @@
 import asyncio
 import logging
-import json
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from app.config import settings
 from app.services.salesforce_service import salesforce_service
 

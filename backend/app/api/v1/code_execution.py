@@ -11,13 +11,12 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from app.config import settings
 from app.db.session import AsyncSessionLocal
-from app.core.auth import get_current_tenant_id, require_role, get_current_user
-from app.models.db_models import CodeExecutionTask, GitHubRepository, ProjectRepositoryMapping, GitHubInstallation
+from app.core.auth import get_current_tenant_id, require_role
+from app.models.db_models import CodeExecutionTask, GitHubRepository, ProjectRepositoryMapping
 from app.services.approval_store import approval_store
 from app.services.policy import policy_engine, set_execution_context
 from app.services.sandbox_execution_service import (

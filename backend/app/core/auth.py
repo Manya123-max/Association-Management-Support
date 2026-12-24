@@ -1,12 +1,10 @@
-import hmac
-import hashlib
 import ipaddress
 import logging
 import time
 from urllib.parse import urlsplit
 import jwt
 from typing import Dict, Any, List, Optional
-from fastapi import Request, HTTPException, Security, Depends, status
+from fastapi import Request, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.config import settings
 

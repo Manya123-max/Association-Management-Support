@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Set, Tuple, Optional
+from typing import Dict, Any, List, Set, Optional
 from app.services.salesforce_service import salesforce_service
 
 logger = logging.getLogger("topological_data_planner")

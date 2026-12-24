@@ -4,12 +4,10 @@ Provides strict scope boundary enforcement, canonical path normalization,
 sensitive file defense, and distinct implementation authorization gating.
 """
 
-import os
 import re
 import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple, Set
-from datetime import datetime, timezone
+from typing import Dict, Optional
 import uuid
 
 from app.models.engineering_plan_models import EngineeringPlan, PlanStatus

@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.services.salesforce_service import salesforce_service
 from app.services.jira_service import jira_service
-from app.services.policy import PolicyEngine, PolicyDecision
 from app.services.access_extractor_service import access_extractor_service
 from app.services.guide_verifier import verify_guide
 from app.services.llm_resilience import call_llm, LLMUnavailableError, LLM_UNAVAILABLE_FLAG

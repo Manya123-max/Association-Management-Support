@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from app.services.salesforce_service import salesforce_service
 from app.services.policy import policy_engine, PolicyDecision
 from app.services.relational_verifier import relational_verifier

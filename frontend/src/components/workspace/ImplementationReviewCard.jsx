@@ -31,8 +31,7 @@ export function ImplementationReviewCard({ ticketId, approvedPlan, onImplementat
       } else {
         setSession(null);
       }
-    } catch (err) {
-      console.debug("No implementation session found or implementation disabled:", err);
+    } catch {
       setSession(null);
     } finally {
       setLoading(false);

@@ -20,7 +20,7 @@ from app.services import agent_run_store as run_store
 from app.services.benchmark_capability_engine import benchmark_capability_engine
 from app.services.benchmark_analytics_service import benchmark_analytics_service
 from app.services.prediction_engine_service import prediction_engine_service
-from app.models.effort_benchmark_models import MeasurementSource, PredictionTarget
+from app.models.effort_benchmark_models import MeasurementSource
 
 logger = logging.getLogger("nexusops.effort_analysis")
 

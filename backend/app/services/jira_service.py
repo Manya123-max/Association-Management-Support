@@ -5,7 +5,7 @@ import logging
 from typing import Dict, Any, List, Optional
 import httpx
 from app.config import settings
-from app.models.ticket import JiraIssueCreateRequest, JiraIssueUpdateRequest, NormalizedTicket
+from app.models.ticket import JiraIssueCreateRequest
 
 logger = logging.getLogger("jira_service")
 logger.setLevel(logging.INFO)

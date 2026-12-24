@@ -1,5 +1,5 @@
 import asyncio
-from fastapi import APIRouter, HTTPException, Query, Body, Depends, Request
+from fastapi import APIRouter, HTTPException, Query, Depends
 from typing import Dict, Any, Optional
 from app.core.auth import get_current_user, require_role
 from app.services.jira_service import jira_service

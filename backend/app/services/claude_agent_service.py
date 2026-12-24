@@ -1,7 +1,6 @@
 import logging
-import asyncio
 import re
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from app.config import settings
 from app.services.salesforce_service import salesforce_service, _escape_soql_literal
 from app.services.jira_service import jira_service

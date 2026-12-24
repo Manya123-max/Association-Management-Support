@@ -3,7 +3,7 @@ import logging
 import re
 import time
 from fastapi import APIRouter, HTTPException, Body, Depends, status, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from typing import Dict, Any, List, Optional
 from app.config import settings
 from app.core.auth import get_current_user, require_role, get_current_tenant_id
@@ -13,7 +13,6 @@ from app.services.approval_store import approval_store
 from app.services.notification_service import notification_service
 from app.services.agents.agent_orchestrator import agent_orchestrator
 from app.services.agents.ticket_classifier import ticket_classifier
-from app.services.relational_verifier import relational_verifier
 
 logger = logging.getLogger("tickets_api")
 logger.setLevel(logging.INFO)

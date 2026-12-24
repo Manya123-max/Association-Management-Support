@@ -6,7 +6,6 @@ and strict read-only repository retrieval.
 """
 
 import re
-import json
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 from pydantic import BaseModel, Field
@@ -15,8 +14,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import Ticket, Project
-from app.models.apex_diagnosis_models import ApexDiagnosisResult, ApexEvidenceItem, ApexHypothesis
-from app.models.apex_intelligence_models import ApexCodeAnalysisResult
+from app.models.apex_diagnosis_models import ApexDiagnosisResult
 from app.services.jira_service import jira_service
 from app.services.tenant_repository_service import tenant_repository_service
 from app.services.github_service import github_service

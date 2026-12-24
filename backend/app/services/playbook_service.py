@@ -2,7 +2,6 @@
 Playbook Service.
 Loads, validates, and provides fast in-memory access to operational playbooks.
 """
-import os
 import glob
 import logging
 from pathlib import Path

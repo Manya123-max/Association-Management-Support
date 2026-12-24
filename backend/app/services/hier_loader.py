@@ -7,11 +7,11 @@ in-memory ID mapping, external ID lookups, and multi-layer readback verification
 
 import logging
 from typing import Dict, Any, List, Optional
-from app.services.topological_data_planner import topological_data_planner, TopologicalDataPlanner
-from app.services.relational_graph_builder import relational_graph_builder, RelationalGraphBuilder
-from app.services.relational_validator import relational_validator, RelationalValidator
-from app.services.relational_verifier import relational_verifier, RelationalVerifier
-from app.services.relational_executor import relational_executor, RelationalExecutor
+from app.services.topological_data_planner import topological_data_planner
+from app.services.relational_graph_builder import relational_graph_builder
+from app.services.relational_validator import relational_validator
+from app.services.relational_verifier import relational_verifier
+from app.services.relational_executor import relational_executor
 from app.services.salesforce_service import salesforce_service
 
 logger = logging.getLogger("hier_loader")

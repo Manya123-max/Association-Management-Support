@@ -2,7 +2,7 @@
 Intelligent Fallback Diagnostic Service.
 Analyzes failed Salesforce operations and generates structured Human Remediation Runbooks.
 """
-from typing import Dict, Any, List
+from typing import Dict, Any
 import logging
 
 logger = logging.getLogger("fallback_diagnostic")

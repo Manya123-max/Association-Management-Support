@@ -1,10 +1,9 @@
 import os
 import glob
 import re
-import io
 import json
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 import pandas as pd
 
 logger = logging.getLogger("document_reader_service")
