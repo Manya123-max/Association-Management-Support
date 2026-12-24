@@ -2,6 +2,8 @@
 
 **ResolveNow AI** (by **4CECloud Labs**) is an autonomous and human-in-the-loop **Enterprise AI Managed Services (AMS)** orchestration platform. It connects **Jira Cloud**, **Salesforce CRM**, **GitHub**, **Confluence**, and **SharePoint** with **Anthropic Claude** and a deterministic **Policy & Governance Engine** to triage, diagnose, verify, and execute enterprise support tickets safely.
 
+> **Deployment Scope (Single-Client)**: ResolveNow AI is engineered and supported as a **single-client (single-organization)** platform — one dedicated deployment per customer connecting that customer's Salesforce org, Jira Cloud workspace, and authorized GitHub repositories. Cross-organization multi-tenancy is intentionally deferred and not supported in this release.
+
 ---
 
 ## 1. What Is This Project?
