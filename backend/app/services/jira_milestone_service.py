@@ -131,7 +131,7 @@ class JiraMilestoneService:
             try:
                 curr_status = await self.get_current_jira_status(clean_key)
                 if curr_status and curr_status.lower() != desired_transition.lower():
-                    set_execution_context(actor="coordinator", env="sandbox")
+                    set_execution_context(actor="coordinator")
                     await jira_service.transition_issue(clean_key, desired_transition)
                     transitioned = True
                     logger.info(f"[JiraMilestone] Transitioned {clean_key} from '{curr_status}' to '{desired_transition}'")

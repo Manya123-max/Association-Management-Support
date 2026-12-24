@@ -505,7 +505,7 @@ async def approve_and_execute_plan(
     agent_run_store.set_plan_approved_sync(clean_key, reviewer_email, client_plan_hash)
     
     from app.services.policy import set_execution_context
-    set_execution_context(actor="coordinator", approver=reviewer_email)
+    set_execution_context(actor="coordinator", env=staged_plan.get("env"), approver=reviewer_email)
 
     # Execute approved plan through orchestrator
     exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
@@ -619,7 +619,7 @@ async def reset_ticket_status(
     clean_key = issue_key.upper().strip()
 
     from app.services.policy import set_execution_context
-    set_execution_context(actor="coordinator", env="sandbox")
+    set_execution_context(actor="coordinator")
 
     try:
         await jira_service.transition_issue(clean_key, "In Progress")
@@ -1003,18 +1003,23 @@ async def execute_ticket_password_reset(
     if not re.search(r"[A-Z]", pwd) or not re.search(r"[a-z]", pwd) or not re.search(r"[0-9]", pwd):
         raise HTTPException(status_code=400, detail="Password must contain uppercase, lowercase, and numbers.")
 
-    from app.services.policy import set_execution_context
-    set_execution_context(actor="coordinator", env="sandbox")
+    from app.services.policy import set_execution_context, PolicyApprovalRequiredError, PolicyViolationError
+    set_execution_context(actor="coordinator")
 
     # 1. Execute password reset in Salesforce
     from app.services.salesforce_service import salesforce_service
-    res = await asyncio.to_thread(
-        salesforce_service.reset_user_password,
-        username_or_email=usr,
-        new_password=pwd,
-        require_change_on_login=payload.require_change_on_login,
-        request_key=clean_key
-    )
+    try:
+        res = await asyncio.to_thread(
+            salesforce_service.reset_user_password,
+            username_or_email=usr,
+            new_password=pwd,
+            require_change_on_login=payload.require_change_on_login,
+            request_key=clean_key
+        )
+    except PolicyApprovalRequiredError as pare:
+        raise HTTPException(status_code=403, detail=f"Approval Required (Tier {pare.tier}): {pare.reason}")
+    except PolicyViolationError as pve:
+        raise HTTPException(status_code=403, detail=f"Policy Blocked: {pve.reason}")
 
     if not res.get("success"):
         raise HTTPException(status_code=500, detail=res.get("error", "Failed to reset password in Salesforce."))

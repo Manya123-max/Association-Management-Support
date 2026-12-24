@@ -124,7 +124,7 @@ class ProjectDiscoveryService:
                     existing_cfg.salesforce_org_id = sf_org.get("org_id")
                     existing_cfg.salesforce_instance_url = sf_org.get("instance_url")
                     existing_cfg.salesforce_api_version = sf_org.get("api_version", "59.0")
-                    existing_cfg.sandbox_mode = sf_org.get("sandbox_mode", True)
+                    existing_cfg.sandbox_mode = sf_org.get("sandbox_mode", False)
                     existing_cfg.security_policies = folder_cfg.get("security_policies", {})
                     existing_cfg.sops = project_context_service.get_project_sops(key)
                     existing_cfg.vector_namespace = folder_cfg.get("vector_namespace")
@@ -134,7 +134,7 @@ class ProjectDiscoveryService:
                         salesforce_org_id=sf_org.get("org_id"),
                         salesforce_instance_url=sf_org.get("instance_url"),
                         salesforce_api_version=sf_org.get("api_version", "59.0"),
-                        sandbox_mode=sf_org.get("sandbox_mode", True),
+                        sandbox_mode=sf_org.get("sandbox_mode", False),
                         security_policies=folder_cfg.get("security_policies", {}),
                         sops=project_context_service.get_project_sops(key),
                         vector_namespace=folder_cfg.get("vector_namespace")

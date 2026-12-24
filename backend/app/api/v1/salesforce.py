@@ -109,7 +109,7 @@ async def create_salesforce_record(
     Requires a stored approval from approval_store; never treats the caller as approver.
     """
     clean_ticket, stored_approver = _require_stored_approval(request.ticket_id, request.plan_hash)
-    set_execution_context(actor="coordinator", env="production", approver=stored_approver)
+    set_execution_context(actor="coordinator", env=salesforce_service.get_policy_environment(), approver=stored_approver)
     try:
         result = await asyncio.to_thread(salesforce_service.create_generic_record, request.object_name, request.record_data)
         approval_store.mark_execution_result(clean_ticket, verified=bool(result.get("success")), exec_result=result)
@@ -129,7 +129,7 @@ async def create_healthcare_demo_visit(
     Requires a stored approval from approval_store; never treats the caller as approver.
     """
     clean_ticket, stored_approver = _require_stored_approval(request.ticket_id, request.plan_hash)
-    set_execution_context(actor="coordinator", env="production", approver=stored_approver)
+    set_execution_context(actor="coordinator", env=salesforce_service.get_policy_environment(), approver=stored_approver)
     try:
         result = await asyncio.to_thread(
             salesforce_service.create_drug_demo_visit_record,

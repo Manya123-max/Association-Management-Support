@@ -27,15 +27,60 @@ class SalesforceService:
         self._runtime_instance_url: Optional[str] = None
         self._runtime_access_token: Optional[str] = None
         self._runtime_refresh_token: Optional[str] = None
-        self._runtime_env: str = "sandbox"
+        self._runtime_env: Optional[str] = None
         self._runtime_tenant_id: str = "tenant_default"
+        self._org_is_sandbox: Optional[bool] = None
+        self._org_id: Optional[str] = None
+
+    def set_connected_org_metadata(
+        self,
+        org_id: Optional[str] = None,
+        is_sandbox: Optional[bool] = None,
+        instance_url: Optional[str] = None,
+    ) -> None:
+        """Record authoritative Salesforce Organization identity and sandbox flag."""
+        if org_id is not None:
+            self._org_id = org_id
+        if is_sandbox is not None:
+            self._org_is_sandbox = bool(is_sandbox)
+        if instance_url:
+            self._runtime_instance_url = instance_url
+
+    def get_policy_environment(self) -> str:
+        """
+        Derive policy environment ('sandbox' or 'production') from the connected org.
+        Unknown or unverified org always resolves to 'production' (fail-closed).
+        """
+        if self._org_is_sandbox is True:
+            return "sandbox"
+        if self._org_is_sandbox is False:
+            return "production"
+
+        if not self.is_configured() and not self._runtime_instance_url and self._runtime_env is None:
+            return "production"
+
+        inst = (
+            self._runtime_instance_url
+            or (getattr(self.sf, "sf_instance", None) if self.sf else None)
+            or ""
+        ).lower()
+        if ".sandbox." in inst or re.search(r"(^|[./])cs\d+\.salesforce\.com", inst):
+            return "sandbox"
+
+        if self._runtime_env in ("sandbox", "production"):
+            return self._runtime_env
+
+        if self.is_configured() and (settings.sf_domain or "").strip().lower() == "test":
+            return "sandbox"
+
+        return "production"
 
     def set_runtime_oauth(
         self,
         instance_url: str,
         access_token: str,
         refresh_token: Optional[str] = None,
-        env: str = "sandbox",
+        env: Optional[str] = None,
         tenant_id: str = "tenant_default",
     ) -> bool:
         """Bind active OAuth Web Server session credentials for Salesforce API calls."""
@@ -44,7 +89,14 @@ class SalesforceService:
         self._runtime_access_token = access_token
         if refresh_token:
             self._runtime_refresh_token = refresh_token
-        self._runtime_env = env or "sandbox"
+        clean_env = (env or "").strip().lower()
+        self._runtime_env = clean_env if clean_env in ("sandbox", "production") else None
+        if clean_env == "sandbox" or ".sandbox." in (instance_url or "").lower():
+            self._org_is_sandbox = True
+        elif clean_env == "production":
+            self._org_is_sandbox = False
+        else:
+            self._org_is_sandbox = None
         self._runtime_tenant_id = tenant_id or "tenant_default"
         self.sf = Salesforce(
             instance_url=instance_url,
@@ -60,6 +112,9 @@ class SalesforceService:
         self._runtime_instance_url = None
         self._runtime_access_token = None
         self._runtime_refresh_token = None
+        self._runtime_env = None
+        self._org_is_sandbox = None
+        self._org_id = None
         self.sf = None
         self._connected = False
 
@@ -74,7 +129,7 @@ class SalesforceService:
         import httpx
         from simple_salesforce import Salesforce
 
-        token_host = "test.salesforce.com" if self._runtime_env == "sandbox" else "login.salesforce.com"
+        token_host = "test.salesforce.com" if self.get_policy_environment() == "sandbox" else "login.salesforce.com"
         token_url = f"https://{token_host}/services/oauth2/token"
         try:
             with httpx.Client(timeout=12.0) as client:
@@ -442,16 +497,27 @@ class SalesforceService:
                 }
 
         try:
-            org = self._exec_sf(lambda: self.sf.query("SELECT Id, Name, OrganizationType FROM Organization"))
+            try:
+                org = self._exec_sf(lambda: self.sf.query("SELECT Id, Name, OrganizationType, IsSandbox FROM Organization"))
+            except Exception:
+                org = self._exec_sf(lambda: self.sf.query("SELECT Id, Name, OrganizationType FROM Organization"))
             records = org.get("records", [])
             org_info = records[0] if records else {}
+            sf_inst = getattr(self.sf, "sf_instance", "")
+            self.set_connected_org_metadata(
+                org_id=org_info.get("Id"),
+                is_sandbox=org_info.get("IsSandbox") if "IsSandbox" in org_info else None,
+                instance_url=f"https://{sf_inst}" if sf_inst and not str(sf_inst).startswith("http") else (sf_inst or None),
+            )
             return {
                 "status": "connected",
                 "connected": True,
                 "org_id": org_info.get("Id"),
                 "org_name": org_info.get("Name"),
                 "org_type": org_info.get("OrganizationType"),
-                "instance_url": getattr(self.sf, "sf_instance", "")
+                "is_sandbox": self._org_is_sandbox,
+                "policy_environment": self.get_policy_environment(),
+                "instance_url": sf_inst,
             }
         except Exception as e:
             logger.error(f"Salesforce query error: {e}")

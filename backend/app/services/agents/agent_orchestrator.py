@@ -153,7 +153,7 @@ class AgentOrchestrator:
         approver = ctx.get("approver") or plan.get("approver_email") or plan.get("reviewer_email")
         if approver == "L2_Engineer":
             approver = ctx.get("approver")
-        env = plan.get("env", "sandbox")
+        env = plan.get("env")
         set_execution_context(actor="coordinator", env=env, approver=approver)
 
         # Re-check approval validity at execution time

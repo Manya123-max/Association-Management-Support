@@ -314,7 +314,7 @@ class CoordinatorAgent:
 
         # 8. Execute Plan via MCP Gateway
         agent_run_store.update_step(run_id, 5, "running", "Executing mutations via Ops MCP Gateway...")
-        set_execution_context(actor="coordinator", env=plan.get("env", "sandbox"), approver=plan.get("approver_email"))
+        set_execution_context(actor="coordinator", env=plan.get("env"), approver=plan.get("approver_email"))
         exec_res = await access_executor_service.execute_plan(plan, actor="coordinator")
         
         if not exec_res.get("success"):
@@ -397,7 +397,7 @@ class CoordinatorAgent:
         """
         Main entry point for ingesting and processing Jira issues.
         """
-        set_execution_context(actor="coordinator", env="sandbox")
+        set_execution_context(actor="coordinator")
         logger.info(f"[Coordinator] Ingesting ticket {issue_key}...")
 
         # Step 0: Check if plan is already staged awaiting approval or executing, and ticket content unchanged
@@ -623,7 +623,7 @@ class CoordinatorAgent:
 
             # Set authorized Coordinator context for status transition to Resolved
             from app.services.policy import set_execution_context
-            set_execution_context(actor="coordinator", env="sandbox")
+            set_execution_context(actor="coordinator")
 
             await jira_service.update_status(issue_key, "Resolved")
             await jira_service.add_comment(
@@ -768,7 +768,7 @@ class CoordinatorAgent:
             logger.info(f"Dry run breakdown generation note: {e}")
 
         # Notify Jira
-        set_execution_context(actor="coordinator", env="sandbox")
+        set_execution_context(actor="coordinator")
         await jira_service.update_status(issue_key, "Pending Approval")
 
         raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
@@ -908,7 +908,7 @@ class CoordinatorAgent:
             except Exception as ce_err:
                 logger.warning(f"[Coordinator] CodeEngineeringAgent analysis note for {issue_key}: {ce_err}")
 
-        set_execution_context(actor="coordinator", env="sandbox")
+        set_execution_context(actor="coordinator")
         await jira_service.update_status(issue_key, "Escalated")
 
         if code_eng_result:
@@ -1268,7 +1268,7 @@ class CoordinatorAgent:
 
             # Set authorized Coordinator context for status transition to Resolved
             from app.services.policy import set_execution_context
-            set_execution_context(actor="coordinator", env="sandbox")
+            set_execution_context(actor="coordinator")
 
             try:
                 await jira_service.transition_issue(clean_parent, "Resolved")

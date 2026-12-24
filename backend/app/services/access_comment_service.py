@@ -15,7 +15,7 @@ class AccessCommentService:
 
     def format_plan_comment(self, plan: Dict[str, Any]) -> str:
         ticket = plan.get("ticket_key")
-        env = plan.get("env", "sandbox").upper()
+        env = str(plan.get("env") or "production").upper()
         tier = plan.get("tier", 1)
         req_approval = plan.get("requires_approval", False)
         reasons = plan.get("approval_reasons", [])

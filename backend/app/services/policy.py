@@ -57,7 +57,25 @@ PROMPT_INJECTION_KEYWORDS = [
 
 from contextvars import ContextVar
 
-_execution_context: ContextVar[Dict[str, Any]] = ContextVar("execution_context", default={"actor": "agent", "env": "sandbox", "explicit_case_intent": False})
+_execution_context: ContextVar[Dict[str, Any]] = ContextVar(
+    "execution_context",
+    default={"actor": "agent", "env": "production", "explicit_case_intent": False},
+)
+
+
+def resolve_policy_environment(explicit_env: Optional[str] = None) -> str:
+    """Resolve policy env; explicit sandbox/prod overrides, otherwise connected org env (unknown -> production)."""
+    clean = str(explicit_env or "").strip().lower()
+    if clean == "sandbox":
+        return "sandbox"
+    if clean in ("production", "prod", "live"):
+        return "production"
+    try:
+        from app.services.salesforce_service import salesforce_service
+        return salesforce_service.get_policy_environment()
+    except Exception:
+        return "production"
+
 
 class PolicyViolationError(Exception):
     def __init__(self, code: str, reason: str):
@@ -72,8 +90,16 @@ class PolicyApprovalRequiredError(Exception):
         self.tier = tier
         super().__init__(f"[Policy REQUIRE_APPROVAL - {code}] {reason}")
 
-def set_execution_context(actor: str = "agent", env: str = "sandbox", approver: Optional[str] = None, explicit_case_intent: bool = False):
-    return _execution_context.set({"actor": actor, "env": env, "approver": approver, "explicit_case_intent": explicit_case_intent})
+def set_execution_context(
+    actor: str = "agent",
+    env: Optional[str] = None,
+    approver: Optional[str] = None,
+    explicit_case_intent: bool = False,
+):
+    resolved_env = resolve_policy_environment(env)
+    return _execution_context.set(
+        {"actor": actor, "env": resolved_env, "approver": approver, "explicit_case_intent": explicit_case_intent}
+    )
 
 def get_execution_context() -> Dict[str, Any]:
     return _execution_context.get()
@@ -109,7 +135,7 @@ class PolicyEngine:
     def evaluate(tool: str, args: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         ctx = ctx or {}
         actor = ctx.get("actor", "agent")
-        env = str(ctx.get("env", "sandbox")).lower()
+        env = str(ctx.get("env") or "production").lower()
         has_approver = bool(ctx.get("approver"))
 
         if tool not in KNOWN_MCP_TOOLS:

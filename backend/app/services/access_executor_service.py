@@ -25,11 +25,12 @@ class AccessExecutorService:
 
     async def execute_plan(self, plan: Dict[str, Any], actor: str = "agent") -> Dict[str, Any]:
         ticket_key = plan.get("ticket_key", "UNKNOWN")
-        env = plan.get("env", "sandbox")
+        env = plan.get("env")
         approver = plan.get("approver_email")
 
         # Set execution context for Policy Engine
         set_execution_context(actor=actor, env=env, approver=approver)
+        env = (env or "production").lower()
 
         if plan.get("requires_approval") and not approver and env in ["prod", "production"]:
             logger.warning(f"Execution Blocked: Plan for {ticket_key} requires explicit approval.")

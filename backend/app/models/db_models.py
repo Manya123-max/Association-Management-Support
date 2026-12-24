@@ -55,7 +55,7 @@ class ProjectConfig(Base):
     salesforce_org_id = Column(String(64), nullable=True)
     salesforce_instance_url = Column(String(255), nullable=True)
     salesforce_api_version = Column(String(16), default="59.0")
-    sandbox_mode = Column(Boolean, default=True)
+    sandbox_mode = Column(Boolean, default=False)
     security_policies = Column(JSON, default=dict)
     sops = Column(JSON, default=list)
     vector_namespace = Column(String(128), nullable=True)

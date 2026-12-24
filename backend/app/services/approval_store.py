@@ -107,7 +107,7 @@ class ApprovalStore:
             "issue_key": clean_key,
             "family": plan_data.get("family", ""),
             "target_user_id": plan_data.get("target_user_id", ""),
-            "env": plan_data.get("env", "sandbox"),
+            "env": plan_data.get("env", "production"),
             "operations": plan_data.get("operations", []),
             "proposed_plan": plan_data.get("proposed_plan") or plan_data.get("proposed_steps") or []
         }

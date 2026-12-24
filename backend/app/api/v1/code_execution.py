@@ -476,7 +476,6 @@ async def execute_code_plan(
         # Re-assert policy engine guard
         set_execution_context(
             actor="coordinator",
-            env="sandbox",
             approver=appr.get("reviewer_email", "approver@ams.internal")
         )
         try:
@@ -819,7 +818,6 @@ async def publish_pull_request(
         # 2. Policy Engine Guardrails
         set_execution_context(
             actor="coordinator",
-            env="sandbox",
             approver=appr.get("reviewer_email", "approver@ams.internal")
         )
         try:

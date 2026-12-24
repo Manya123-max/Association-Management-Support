@@ -148,7 +148,7 @@ class ProjectContextService:
                     "org_id": getattr(salesforce_service, 'org_id', 'SFDC_LIVE_ORG'),
                     "instance_url": sf_url,
                     "api_version": "59.0",
-                    "sandbox_mode": True
+                    "sandbox_mode": False
                 },
                 "security_policies": {"password_min_length": 8, "require_approval_for_ddl": True},
                 "licenses": {"total_user_licenses": 50, "allocated_user_licenses": 35},

@@ -37,7 +37,8 @@ class AccessPlanBuilderService:
         
         project_config = project_config or {}
         jira_key = (issue_key.split("-")[0] if "-" in issue_key else issue_key).upper()
-        env = (req.environment or project_config.get("default_env", "sandbox")).lower()
+        from app.services.salesforce_service import salesforce_service
+        env = (req.environment or project_config.get("default_env") or salesforce_service.get_policy_environment()).lower()
 
         # Build initial 'before' state
         before_state = {
