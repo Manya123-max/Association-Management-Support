@@ -1,6 +1,6 @@
 import os
 import sys
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator, Dict
 from dotenv import load_dotenv
 
 # Ensure environment variables from workspace .env are loaded outside test runs
@@ -64,7 +64,7 @@ if any(m in _ASYNC_URL for m in _POOLER_MARKERS) or os.getenv(
 ).strip().lower() in {"1", "true"}:
     _async_connect_args["statement_cache_size"] = 0
 
-engine_kwargs = {"echo": False, "future": True}
+engine_kwargs: Dict[str, Any] = {"echo": False, "future": True}
 if not DATABASE_URL.startswith("sqlite"):
     if _IS_TEST_ENV:
         from sqlalchemy.pool import NullPool

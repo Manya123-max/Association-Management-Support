@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     jira_project_keys: str = Field(default="", env="JIRA_PROJECT_KEYS")
     jira_webhook_secret: str = Field(default="", env="JIRA_WEBHOOK_SECRET")
     jira_rovo_mcp_url: str = Field(default="https://mcp.atlassian.com/v1", env="JIRA_ROVO_MCP_URL")
-    
+
     # Anthropic Claude SDK & Unified Model Configuration
     anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
     anthropic_model: str = Field(default="claude-sonnet-5-5", env="ANTHROPIC_MODEL")
@@ -179,6 +179,9 @@ class Settings(BaseSettings):
     redis_ssl_ca_certs: Optional[str] = Field(default=None, env="REDIS_SSL_CA_CERTS")
     redis_ssl_cert_reqs: str = Field(default="required", env="REDIS_SSL_CERT_REQS")
     disable_embedded_workers: bool = Field(default=False, env="DISABLE_EMBEDDED_WORKERS")
+    log_format: str = Field(default="text", env="LOG_FORMAT")
+    alert_webhook_url: str = Field(default="", env="ALERT_WEBHOOK_URL")
+    alert_email: str = Field(default="", env="ALERT_EMAIL")
 
     def validate_secrets(self) -> None:
         """

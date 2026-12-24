@@ -7,7 +7,7 @@ from typing import Dict, Any, Optional
 from sqlalchemy import select
 
 from app.db.session import AsyncSessionLocal
-from app.models.db_models import AgentRun, RunStep, Ticket, utc_now
+from app.models.db_models import AgentRun, Ticket, utc_now
 
 logger = logging.getLogger("job_queue_service")
 logger.setLevel(logging.INFO)
@@ -375,9 +375,14 @@ class JobQueueService:
                     await self._in_memory_queue.put(task_data)
                 return {"status": "retrying", "attempt": attempt, "error": str(e)}
             else:
-                # Retries exhausted: escalate ticket safely
+                # Retries exhausted: escalate ticket safely and fire monitoring alert
                 task_data["status"] = "failed"
                 task_data["error"] = str(e)
+                try:
+                    from app.core.monitoring import monitoring_service
+                    await monitoring_service.record_job_failure(clean_key, task_id, str(e), attempt)
+                except Exception as mon_err:
+                    logger.warning(f"Monitoring alert failed for {clean_key}: {mon_err}")
                 try:
                     from app.services.jira_service import jira_service
                     await jira_service.add_comment(

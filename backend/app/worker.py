@@ -17,6 +17,7 @@ if backend_dir not in sys.path:
 
 from app.api.v1 import connectors
 from app.config import settings
+from app.core.monitoring import configure_logging
 from app.db.json_state_migration import migrate_json_state_to_db
 from app.db.session import AsyncSessionLocal, async_engine
 from app.main import _verify_database_on_startup
@@ -25,10 +26,7 @@ from app.services.email_service import email_service
 from app.services.job_queue_service import MAX_CONCURRENT_JOBS, job_queue_service
 from app.services.tenant_repository_service import tenant_repository_service
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
+configure_logging("cms-worker")
 logger = logging.getLogger("resolvenow.worker")
 
 

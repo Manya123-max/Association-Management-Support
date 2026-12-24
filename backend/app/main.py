@@ -18,22 +18,20 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import settings
+from app.core.monitoring import configure_logging, monitoring_service
 from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, profile, connectors, approvals, auth
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 from app.services.email_service import email_service
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-)
+configure_logging("cms-backend")
 logger = logging.getLogger("nexusops")
 
 from sqlalchemy import text
 import asyncio
 
 from app.db.session import async_engine
-import app.models.db_models
+from app.models import db_models as _db_models  # noqa: F401
 
 async def _verify_database_on_startup(engine=None, max_attempts: int = 5, delay_seconds: float = 2.0) -> Optional[str]:
     """Require a reachable, Alembic-migrated PostgreSQL database before serving requests."""
@@ -337,6 +335,7 @@ async def generic_exception_handler(request: Request, exc: Exception):
             headers=getattr(exc, "headers", None)
         )
     logger.error(f"Unhandled server error on {request.url.path}: {exc}")
+    await monitoring_service.record_http_error(request.url.path, request.method, str(exc))
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"error": "An internal server error occurred. Please contact system administrator."}

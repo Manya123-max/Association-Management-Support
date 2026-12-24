@@ -147,3 +147,19 @@ AWS_REGION=ap-south-1 \
 ```
 
 Then confirm database row counts, `/health` status `200`, and sign-in at `https://ops.yourcompany.com/login`.
+
+---
+
+## 6. Centralized Logs & Alerting
+
+All containers in [`docker-compose.prod.yml`](docker-compose.prod.yml) use the bounded `json-file` logging driver (`25m` × 5 files), and `cms-backend` + `cms-worker` emit structured single-line JSON logs when `ENVIRONMENT=production` (or `LOG_FORMAT=json`):
+
+1. **Central Log Aggregation**: Forward `/var/lib/docker/containers/*/*-json.log` with Amazon CloudWatch Agent, Fluent Bit, or Grafana Promtail, or inspect live streams directly via:
+   ```bash
+   docker compose -f docker-compose.prod.yml logs -f cms-backend cms-worker caddy
+   ```
+2. **Error & Failed-Job Alerts**: Configure `ALERT_WEBHOOK_URL` (Slack incoming webhook, PagerDuty bridge, or Amazon SNS HTTPS endpoint) in AWS Secrets Manager (`resolvenow/prod/env`). ResolveNow automatically dispatches deduplicated alerts on unhandled HTTP `500` responses and background worker job exhaustion.
+3. **Downtime Monitoring Cron**: Schedule [`scripts/health-monitor.sh`](scripts/health-monitor.sh) every minute on the EC2 host to alert on `/health` failures and recoveries:
+   ```cron
+   * * * * * ALERT_WEBHOOK_URL="https://hooks.slack.com/services/..." /opt/resolvenow/scripts/health-monitor.sh >> /var/log/resolvenow-monitor.log 2>&1
+   ```
