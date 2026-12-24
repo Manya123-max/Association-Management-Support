@@ -12,6 +12,7 @@ Security Guarantees:
 7. Guaranteed Cleanup: Temporary workspaces are always cleaned up in finally blocks.
 """
 
+import asyncio
 import os
 import re
 import stat
@@ -299,6 +300,33 @@ class SandboxExecutionService:
         except Exception as e:
             logger.error(f"[Sandbox] Execution failed: {e}")
             raise
+
+    async def execute_sandboxed_command_async(
+        self,
+        cmd: List[str],
+        cwd: Path,
+        timeout_seconds: int = 60,
+        env_overrides: Optional[Dict[str, str]] = None,
+        askpass_env: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Async wrapper running execute_sandboxed_command off the event loop."""
+        return await asyncio.to_thread(
+            self.execute_sandboxed_command,
+            cmd,
+            cwd,
+            timeout_seconds,
+            env_overrides,
+            askpass_env,
+        )
+
+    async def run_tests_async(
+        self,
+        workspace_path: Path,
+        test_command: Optional[List[str]] = None,
+        timeout_seconds: int = 120,
+    ) -> Dict[str, Any]:
+        """Async wrapper running run_sandbox_tests off the event loop."""
+        return await asyncio.to_thread(self.run_sandbox_tests, workspace_path, test_command, timeout_seconds)
 
     def init_workspace_git(self, workspace_path: Path, branch_name: str):
         """Initializes a local git repository in the workspace for tracking changes."""
@@ -706,26 +734,26 @@ class SandboxExecutionService:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(content, encoding="utf-8")
 
-            # Initialize git repository and checkout branch
-            self.init_workspace_git(workspace, branch_name)
+            # Initialize git repository and checkout branch off the event loop
+            await asyncio.to_thread(self.init_workspace_git, workspace, branch_name)
 
             # Commit initial files as base commit so diff only captures proposed changes
-            self.execute_sandboxed_command(["git", "add", "-A"], cwd=workspace)
-            self.execute_sandboxed_command(["git", "commit", "-m", "Initial baseline"], cwd=workspace)
+            await self.execute_sandboxed_command_async(["git", "add", "-A"], cwd=workspace)
+            await self.execute_sandboxed_command_async(["git", "commit", "-m", "Initial baseline"], cwd=workspace)
 
             # Apply only approved code changes
-            applied = self.apply_approved_patch(workspace, changes, approved_files)
+            applied = await asyncio.to_thread(self.apply_approved_patch, workspace, changes, approved_files)
             task.modified_files = applied
 
             # Validate git diff
-            diff_text, diff_valid, diff_err = self.validate_git_diff(workspace, approved_files)
+            diff_text, diff_valid, diff_err = await asyncio.to_thread(self.validate_git_diff, workspace, approved_files)
             task.diff_content = diff_text
 
             if not diff_valid:
                 raise ScopeViolationError(diff_err)
 
             # Run tests in sandbox using strictly the hash-locked test command
-            test_res = self.run_sandbox_tests(workspace, effective_test_command)
+            test_res = await self.run_tests_async(workspace, effective_test_command)
             task.test_results = test_res
 
             if test_res.get("skipped"):
@@ -747,7 +775,7 @@ class SandboxExecutionService:
             else:
                 # Create commit on dedicated branch
                 commit_msg = f"fix({ticket_id}): {approved_plan.get('root_cause', 'Apply approved code changes')[:72]}"
-                commit_sha = self.create_commit(workspace, commit_msg)
+                commit_sha = await asyncio.to_thread(self.create_commit, workspace, commit_msg)
                 task.commit_sha = commit_sha
                 task.status = "COMPLETED"
                 task.completed_at = datetime.now(timezone.utc)

@@ -437,7 +437,7 @@ class ImplementationAgentService:
             session.status = ImplementationSessionStatus.VALIDATING
             session.record_audit("SANDBOX_TESTS_START", actor=operator)
 
-            test_res = self.sandbox.run_sandbox_tests(workspace_path, timeout_seconds=30)
+            test_res = await self.sandbox.run_tests_async(workspace_path, timeout_seconds=30)
             test_passed = bool(test_res.get("passed", False))
             validation_checks.append(ValidationCheckResult(
                 check_type="UNIT_TEST",

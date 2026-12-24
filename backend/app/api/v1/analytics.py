@@ -504,7 +504,7 @@ async def get_system_health():
     # 5. Salesforce Connection Check
     t0 = time.perf_counter()
     try:
-        sf_health = salesforce_service.test_connection()
+        sf_health = await asyncio.to_thread(salesforce_service.test_connection)
         latency_sf = round((time.perf_counter() - t0) * 1000, 1)
         is_sf_conn = sf_health.get("connected") or sf_health.get("status") in ["connected", "mock_mode"]
         services["salesforce"] = {

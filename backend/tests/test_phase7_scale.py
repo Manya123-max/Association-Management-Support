@@ -151,11 +151,12 @@ async def test_p3_salesforce_and_subprocess_offloaded_off_event_loop():
             await asyncio.sleep(0.02)
             ticks += 1
 
-    with patch.object(mcp_router.salesforce_service, "test_connection", side_effect=slow_test_conn):
+    with patch.object(mcp_router.salesforce_service, "test_connection", side_effect=slow_test_conn), \
+         patch.object(mcp_router.jira_service, "test_connection", new_callable=AsyncMock, return_value={"connected": True}):
         t = asyncio.create_task(ticker())
-        res = await mcp_router.mcp_health_check(user={"role": "operator"})
+        res = await mcp_router.verify_all_mcp_connections(current_user={"role": "operator"})
         await t
-        assert res["connected"] is True
+        assert res["salesforce"]["connected"] is True
         assert ticks >= 4, f"Event loop blocked during salesforce_service.test_connection() (ticks={ticks})"
 
     # 2. Sandbox async command helper offloads subprocess off the loop

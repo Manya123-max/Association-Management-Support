@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import json
 from typing import Dict, Any, Optional
@@ -85,10 +86,11 @@ class SFDCDataSyncAgent:
             logger.info(f"[SFDC Sync Agent] Running simulated sync for {issue_key}")
             if is_explicit_case:
                 set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
-                sf_res = salesforce_service.create_case(
+                sf_res = await asyncio.to_thread(
+                    salesforce_service.create_case,
                     subject=summary,
                     description=description,
-                    priority=priority if priority in ["High", "Medium", "Low"] else "Medium"
+                    priority=priority if priority in ["High", "Medium", "Low"] else "Medium",
                 )
             else:
                 sf_res = {"success": True, "action": "triaged", "note": "No explicit Case creation intent; skipped Case creation."}
@@ -115,11 +117,12 @@ class SFDCDataSyncAgent:
                     args = block.input
                     if is_explicit_case:
                         set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
-                        sf_res = salesforce_service.create_case(
+                        sf_res = await asyncio.to_thread(
+                            salesforce_service.create_case,
                             subject=args.get("subject", summary),
                             description=args.get("description", description),
                             priority=args.get("priority", "Medium"),
-                            email=args.get("email")
+                            email=args.get("email"),
                         )
                     else:
                         sf_res = {"success": True, "action": "triaged", "note": "No explicit Case creation intent; Case creation prevented."}
