@@ -5,8 +5,10 @@ Two ways in: a local account with a password, or Sign in with Salesforce. Either
 is a short-lived token in an httpOnly cookie, and the role attached to it is derived from the
 connected Salesforce org and Jira account rather than chosen by the caller.
 """
+import hmac
 import logging
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -19,6 +21,8 @@ from app.services.identity.salesforce_oauth_service import OAuthError, salesforc
 from app.services.identity.user_service import AuthError, RegistrationError, user_service
 
 logger = logging.getLogger("auth_api")
+
+SF_LOGIN_STATE_COOKIE = "sf_login_oauth_state"
 
 router = APIRouter(prefix="/auth", tags=["Console Sign-In"])
 
@@ -116,20 +120,46 @@ async def change_password(
 @router.get("/salesforce/start")
 async def start_salesforce_sign_in(next: str = Query(default="/")):
     try:
-        return RedirectResponse(salesforce_oauth_service.build_authorize_url(next_path=next), status_code=302)
+        auth_url = salesforce_oauth_service.build_authorize_url(next_path=next)
+        state = parse_qs(urlparse(auth_url).query).get("state", [""])[0]
+        resp = RedirectResponse(auth_url, status_code=302)
+        if state:
+            resp.set_cookie(
+                key=SF_LOGIN_STATE_COOKIE,
+                value=state,
+                max_age=600,
+                httponly=True,
+                secure=settings.cookie_is_secure,
+                samesite="lax",
+                path="/",
+            )
+        return resp
     except OAuthError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/salesforce/callback")
 async def complete_salesforce_sign_in(
+    request: Request,
     code: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     error_description: Optional[str] = Query(default=None),
 ):
     if not code or not state:
         reason = error_description or "Salesforce did not complete the sign-in."
-        return RedirectResponse(_console_url(f"/login?error={reason}"), status_code=302)
+        resp = RedirectResponse(_console_url(f"/login?error={reason}"), status_code=302)
+        resp.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
+        return resp
+
+    cookie_state = request.cookies.get(SF_LOGIN_STATE_COOKIE) or ""
+    if not cookie_state or not hmac.compare_digest(cookie_state, state):
+        resp = RedirectResponse(
+            _console_url("/login?error=Sign-in session check failed. Please try signing in again."),
+            status_code=302,
+        )
+        resp.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
+        return resp
+
     try:
         identity, next_path = await salesforce_oauth_service.complete(code, state)
         user, _created = await user_service.upsert_from_salesforce(
@@ -140,9 +170,12 @@ async def complete_salesforce_sign_in(
             details={"username": identity.get("username")},
         )
     except (OAuthError, AuthError, RegistrationError) as e:
-        return RedirectResponse(_console_url(f"/login?error={e}"), status_code=302)
+        resp = RedirectResponse(_console_url(f"/login?error={e}"), status_code=302)
+        resp.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
+        return resp
 
     redirect = RedirectResponse(_console_url(next_path), status_code=302)
+    redirect.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
     _set_session_cookie(redirect, create_access_token(user))
     return redirect
 

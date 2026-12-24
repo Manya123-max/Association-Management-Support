@@ -5,6 +5,7 @@ and encrypted connector persistence for Salesforce, Jira Cloud, and GitHub.
 """
 
 import base64
+import hmac
 import json
 import logging
 import secrets
@@ -14,7 +15,7 @@ from typing import Dict, Any, Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -36,6 +37,24 @@ router = APIRouter(prefix="/connectors", tags=["Platform Connectors"])
 # In-memory fallback CSRF OAuth state store when Redis is unavailable
 _MEM_OAUTH_STATES: Dict[str, Dict[str, Any]] = {}
 OAUTH_STATE_TTL_SECONDS = 600
+CONNECTOR_STATE_COOKIE = "oauth_connector_state"
+
+
+def _set_connector_state_cookie(response: Response, state: str) -> None:
+    response.set_cookie(
+        key=CONNECTOR_STATE_COOKIE,
+        value=state,
+        max_age=OAUTH_STATE_TTL_SECONDS,
+        httponly=True,
+        secure=settings.cookie_is_secure,
+        samesite="lax",
+        path="/",
+    )
+
+
+def _matches_connector_state_cookie(request: Request, state: Optional[str]) -> bool:
+    cookie_val = (request.cookies.get(CONNECTOR_STATE_COOKIE) or "").strip() if request else ""
+    return bool(cookie_val and state and hmac.compare_digest(cookie_val, state))
 
 
 async def _store_oauth_state(state: str, payload: Dict[str, Any]) -> None:
@@ -95,7 +114,9 @@ def _profile_redirect(provider: str, status_str: str, message: Optional[str] = N
     if message:
         params["message"] = message[:240]
     target = f"{settings.ams_public_url.rstrip('/')}/profile?{urlencode(params)}"
-    return RedirectResponse(url=target, status_code=302)
+    resp = RedirectResponse(url=target, status_code=302)
+    resp.delete_cookie(CONNECTOR_STATE_COOKIE, path="/")
+    return resp
 
 
 async def restore_active_runtime_connectors(tenant_id: str = "tenant_default") -> None:
@@ -298,6 +319,7 @@ async def list_platform_connectors(
 
 @router.get("/salesforce/authorize", response_model=Dict[str, Any])
 async def get_salesforce_authorize_url(
+    response: Response,
     env: str = Query(default="sandbox", description="Target Salesforce org environment: sandbox or production"),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
@@ -334,6 +356,7 @@ async def get_salesforce_authorize_url(
         "prompt": "login consent",
     }
     authorize_url = f"https://{login_host}/services/oauth2/authorize?{urlencode(params)}"
+    _set_connector_state_cookie(response, state)
     return {
         "provider": "salesforce",
         "environment": clean_env,
@@ -410,6 +433,7 @@ async def approve_salesforce_org_change(
 
 @router.get("/salesforce/callback")
 async def salesforce_oauth_callback(
+    request: Request,
     code: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     error: Optional[str] = Query(default=None),
@@ -417,7 +441,14 @@ async def salesforce_oauth_callback(
 ):
     """Handles Salesforce OAuth 2.0 redirect callback, validates admin/org pin, and stores encrypted connection."""
     if error:
-        return _profile_redirect("salesforce", "error", error_description or error)
+        resp = _profile_redirect("salesforce", "error", error_description or error)
+        resp.delete_cookie(CONNECTOR_STATE_COOKIE, path="/")
+        return resp
+
+    if not _matches_connector_state_cookie(request, state):
+        resp = _profile_redirect("salesforce", "error", "OAuth browser session state mismatch. Please retry from the same browser.")
+        resp.delete_cookie(CONNECTOR_STATE_COOKIE, path="/")
+        return resp
 
     state_data = await _consume_oauth_state(state or "")
     if not state_data or state_data.get("provider") != "salesforce":
@@ -564,6 +595,7 @@ async def salesforce_oauth_callback(
 
 @router.get("/jira/authorize", response_model=Dict[str, Any])
 async def get_jira_authorize_url(
+    response: Response,
     current_user: Dict[str, Any] = Depends(require_role(["operator", "approver", "admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
@@ -596,6 +628,7 @@ async def get_jira_authorize_url(
         "prompt": "consent",
     }
     authorize_url = f"https://auth.atlassian.com/authorize?{urlencode(params)}"
+    _set_connector_state_cookie(response, state)
     return {
         "provider": "jira",
         "authorize_url": authorize_url,
@@ -605,6 +638,7 @@ async def get_jira_authorize_url(
 
 @router.get("/jira/callback")
 async def jira_oauth_callback(
+    request: Request,
     code: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     error: Optional[str] = Query(default=None),
@@ -612,7 +646,14 @@ async def jira_oauth_callback(
 ):
     """Handles Atlassian 3LO OAuth callback, resolves Jira cloud site, and saves encrypted tokens."""
     if error:
-        return _profile_redirect("jira", "error", error_description or error)
+        resp = _profile_redirect("jira", "error", error_description or error)
+        resp.delete_cookie(CONNECTOR_STATE_COOKIE, path="/")
+        return resp
+
+    if not _matches_connector_state_cookie(request, state):
+        resp = _profile_redirect("jira", "error", "OAuth browser session state mismatch. Please retry from the same browser.")
+        resp.delete_cookie(CONNECTOR_STATE_COOKIE, path="/")
+        return resp
 
     state_data = await _consume_oauth_state(state or "")
     if not state_data or state_data.get("provider") != "jira":
