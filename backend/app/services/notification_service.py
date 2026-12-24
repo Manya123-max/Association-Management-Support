@@ -127,34 +127,48 @@ class NotificationService:
         _save_to_disk()
         return notif
 
+    @staticmethod
+    def _visible_to_recipient(notif: Dict[str, Any], recipient_email: Optional[str]) -> bool:
+        target = (notif.get("recipientEmail") or "").strip().lower()
+        if not target:
+            return True
+        if not recipient_email:
+            return False
+        return target == recipient_email.strip().lower()
+
     def get_for_recipient(self, email: str, limit: int = 50) -> List[Dict[str, Any]]:
         """Notices addressed to one person, plus the unaddressed console-wide ones."""
         _load_from_disk()
-        low = (email or "").lower()
-        items = [n for n in _notifications if not n.get("recipientEmail") or n.get("recipientEmail") == low]
+        items = [n for n in _notifications if self._visible_to_recipient(n, email)]
         return items[:limit]
 
-    def get_notifications(self, limit: int = 50, unread_only: bool = False) -> List[Dict[str, Any]]:
-        """Returns notifications ordered newest first."""
+    def get_notifications(self, limit: int = 50, unread_only: bool = False, recipient_email: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Returns notifications ordered newest first, optionally filtered by recipient."""
         _load_from_disk()
         items = _notifications
+        if recipient_email is not None:
+            items = [n for n in items if self._visible_to_recipient(n, recipient_email)]
         if unread_only:
             items = [n for n in items if n.get("unread")]
         return items[:limit]
 
-    def mark_as_read(self, notif_id: str) -> bool:
-        """Marks a notification as read."""
+    def mark_as_read(self, notif_id: str, recipient_email: Optional[str] = None) -> bool:
+        """Marks a notification as read if visible to the caller."""
         for n in _notifications:
             if n.get("id") == notif_id:
+                if recipient_email is not None and not self._visible_to_recipient(n, recipient_email):
+                    return False
                 n["unread"] = False
                 _save_to_disk()
                 return True
         return False
 
-    def mark_all_read(self) -> int:
-        """Marks all notifications as read."""
+    def mark_all_read(self, recipient_email: Optional[str] = None) -> int:
+        """Marks notifications visible to the caller as read."""
         count = 0
         for n in _notifications:
+            if recipient_email is not None and not self._visible_to_recipient(n, recipient_email):
+                continue
             if n.get("unread"):
                 n["unread"] = False
                 count += 1
@@ -162,10 +176,15 @@ class NotificationService:
             _save_to_disk()
         return count
 
-    def get_unread_count(self) -> int:
-        """Returns the number of unread notifications."""
+    def get_unread_count(self, recipient_email: Optional[str] = None) -> int:
+        """Returns the number of unread notifications visible to the caller."""
         _load_from_disk()
-        return sum(1 for n in _notifications if n.get("unread"))
+        return sum(
+            1
+            for n in _notifications
+            if n.get("unread")
+            and (recipient_email is None or self._visible_to_recipient(n, recipient_email))
+        )
 
     def resolve_ticket_notifications(self, ticket_id: str) -> None:
         """Removes or updates approval-required notifications for a ticket once resolved."""
