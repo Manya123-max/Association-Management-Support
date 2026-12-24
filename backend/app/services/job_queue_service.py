@@ -29,6 +29,7 @@ class JobQueueService:
 
     def __init__(self):
         self._redis_client = None
+        self._redis_loop_id: Optional[int] = None
         self._redis_available: Optional[bool] = None
         self._last_redis_check: float = 0.0
         self._in_memory_queue: asyncio.Queue = asyncio.Queue()
@@ -38,9 +39,15 @@ class JobQueueService:
         self._is_running = False
 
     async def _get_redis(self):
-        """Lazy-connects to Redis asynchronously; marks offline on connection failure."""
-        if self._redis_client is not None:
+        """Lazy-connects to Redis asynchronously; recreates client if running event loop changed."""
+        try:
+            current_loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            current_loop_id = None
+
+        if self._redis_client is not None and self._redis_loop_id == current_loop_id:
             return self._redis_client
+        self._redis_client = None
 
         # Throttle reconnect attempts to once every 30 seconds to prevent log spam
         now = time.time()
@@ -64,6 +71,7 @@ class JobQueueService:
             # Ping test
             await client.ping()
             self._redis_client = client
+            self._redis_loop_id = current_loop_id
             self._redis_available = True
             logger.info(f"[JobQueue] Connected to Redis queue at {redis_host}:{redis_port}")
             return self._redis_client
