@@ -228,7 +228,8 @@ async def test_classifier_loader_and_manual_guide_preserve_behavior():
 # ---------------------------------------------------------------------------
 
 def test_no_bare_silent_except_exception_pass_in_backend_app():
-    import ast, pathlib
+    import ast
+    import pathlib
     offenders = []
     for p in pathlib.Path(BACKEND_DIR, "app").rglob("*.py"):
         if "migrations" in p.as_posix():
