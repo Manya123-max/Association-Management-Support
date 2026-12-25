@@ -2,7 +2,7 @@ import os
 import json
 import logging
 import sys
-from typing import Dict, Any, List, Optional
+from typing import Any
 from pathlib import Path
 from datetime import datetime, timezone
 from sqlalchemy import select
@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from app.db.session import SyncSessionLocal
-from app.models.db_models import Project, Ticket, AgentRun, RunStep, utc_now
+from app.models.db_models import Project, Ticket, AgentRun, RunStep
 
 
 
@@ -113,7 +113,7 @@ def run_migration():
                 finished_at=finished_at,
                 duration_ms=duration_ms
             ).on_conflict_do_nothing(index_elements=["run_id"])
-            
+
             res_exec = session.execute(run_insert)
             if res_exec.rowcount > 0:
                 migrated_count += 1

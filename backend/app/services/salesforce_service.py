@@ -979,8 +979,8 @@ class SalesforceService:
                         try:
                             os.remove(zip_path)
                             os.rmdir(temp_dir)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 982, _exc)
                         return {
                             "success": True,
                             "salesforce_id": proc_id,
@@ -1348,8 +1348,8 @@ class SalesforceService:
                             reference_fields.add(f.get("name"))
                         elif f.get("type") in ["percent", "double", "currency", "int"]:
                             percent_fields.add(f.get("name"))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1351, _exc)
 
                 import re
 
@@ -1369,8 +1369,8 @@ class SalesforceService:
                                         p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{escaped_parent_val}' OR Name = '{escaped_parent_val}' LIMIT 1")
                                         if p_res.get("records"):
                                             resolved_parent_id = p_res["records"][0]["Id"]
-                                    except Exception:
-                                        pass
+                                    except Exception as _exc:
+                                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1372, _exc)
                                 elif settings.is_mock_allowed:
                                     resolved_parent_id = f"001XX000000{abs(hash(val_str)) % 100000:05d}PAR"
 
@@ -1382,8 +1382,8 @@ class SalesforceService:
                             try:
                                 clean_val = str(clean_rec[ref_f]).replace("%", "").strip()
                                 clean_rec[ref_f] = float(clean_val)
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1385, _exc)
 
                     def _do_write():
                         sf_obj = getattr(self.sf, obj_api, None)
@@ -1401,8 +1401,8 @@ class SalesforceService:
                                     q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE Name = '{escaped_name}' LIMIT 1")
                                     if q.get("records"):
                                         existing_id = q["records"][0]["Id"]
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1404, _exc)
 
                             if not existing_id and ext_val:
                                 try:
@@ -1410,8 +1410,8 @@ class SalesforceService:
                                     q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE External_Id__c = '{escaped_ext}' LIMIT 1")
                                     if q.get("records"):
                                         existing_id = q["records"][0]["Id"]
-                                except Exception:
-                                    pass
+                                except Exception as _exc:
+                                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1413, _exc)
 
                         # If record already exists in Salesforce, update it idempotently instead of creating a duplicate
                         if existing_id:

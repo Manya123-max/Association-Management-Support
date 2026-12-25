@@ -187,8 +187,8 @@ def _resolve_rate_limit_key(request: Request) -> str:
             sub = payload.get("sub")
             if sub:
                 return f"user:{sub}"
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/main.py', 190, _exc)
 
     client_obj = getattr(request, "client", None)
     socket_host = getattr(client_obj, "host", None) if client_obj else None

@@ -140,8 +140,8 @@ class ApprovalStore:
                 if tmp_path and os.path.exists(tmp_path):
                     try:
                         os.remove(tmp_path)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/approval_store.py', 143, _exc)
 
     def _load_from_disk(self):
         with self._lock:

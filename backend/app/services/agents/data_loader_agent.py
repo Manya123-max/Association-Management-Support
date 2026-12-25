@@ -533,8 +533,8 @@ class DataLoaderAgent:
                         f"Data loader execution aborted: No `.csv` or `.xlsx` spreadsheet attachment found on ticket `{clean_key}`.\n"
                         f"Please attach a valid spreadsheet and re-trigger."
                     )
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/data_loader_agent.py', 536, _exc)
                 return {
                     "status": "needs_info",
                     "inserted_count": 0,
@@ -693,8 +693,8 @@ class DataLoaderAgent:
             else:
                 try:
                     await jira_service.transition_issue(clean_key, "Needs Human")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/data_loader_agent.py', 696, _exc)
                 run_store.fail_run(run_id, f"Partial ingestion: {inserted_count}/{total_rows} inserted, {failed_count} failed. Transitioned to Needs Human.")
                 return {
                     "status": "error",
@@ -728,8 +728,8 @@ class DataLoaderAgent:
                     f"Error encountered processing spreadsheet: `{err_msg}`\n"
                     f"Please verify attachment format and field requirements."
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/data_loader_agent.py', 731, _exc)
 
             return {
                 "status": "error",
@@ -760,8 +760,8 @@ class DataLoaderAgent:
                     f"Error encountered processing spreadsheet: `{err_msg}`\n"
                     f"Please verify attachment format and field requirements."
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/data_loader_agent.py', 763, _exc)
 
             return {
                 "status": "error",

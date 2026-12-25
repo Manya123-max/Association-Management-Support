@@ -220,8 +220,8 @@ class AccessExtractorService:
                         if isinstance(data, dict):
                             req = AccessRequest(**data)
                             return self.validate_missing_fields(req)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/access_extractor_service.py', 223, _exc)
 
             return AccessRequest(family="other", missing_fields=["extraction_failed"])
 

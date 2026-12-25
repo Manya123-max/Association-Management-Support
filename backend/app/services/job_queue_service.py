@@ -445,8 +445,8 @@ class JobQueueService:
                     t_key = str(parsed.get("ticket_key") or "").upper().strip()
                     if t_key and await client.exists(f"{REDIS_LOCK_PREFIX}{t_key}"):
                         continue
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/job_queue_service.py', 448, _exc)
                 await client.lpush(REDIS_QUEUE_KEY, raw_item)
                 await client.lrem(REDIS_PROCESSING_KEY, 1, raw_item)
                 recovered += 1

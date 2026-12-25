@@ -229,8 +229,8 @@ class SandboxExecutionService:
             try:
                 os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
                 func(p)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/sandbox_execution_service.py', 232, _exc)
 
         if path.exists():
             shutil.rmtree(path, onerror=_onerror)

@@ -170,8 +170,8 @@ class RunbookService:
             try:
                 with open(self.registry_file, "r") as f:
                     return json.load(f)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/runbook_service.py', 173, _exc)
         return self.discover_tools()
 
     def match_runbook_for_ticket(self, summary: str, description: str = "") -> Dict[str, Any]:

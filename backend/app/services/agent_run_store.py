@@ -177,8 +177,8 @@ def _save_to_disk():
             if tmp_file and os.path.exists(tmp_file):
                 try:
                     os.remove(tmp_file)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agent_run_store.py', 180, _exc)
 
 
 # Initialize from disk on import

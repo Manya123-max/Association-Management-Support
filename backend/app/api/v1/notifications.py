@@ -1,8 +1,11 @@
+import logging
 from fastapi import APIRouter, Query, Depends
 from typing import Dict, Any, List
 from app.core.auth import get_current_user, require_role
 from app.services.notification_service import notification_service
 from app.services.jira_service import jira_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/notifications", tags=["Live Notification Center"], dependencies=[Depends(get_current_user)])
 
@@ -18,8 +21,8 @@ async def list_notifications(
             valid_keys = {iss.get("key") for iss in live_issues if iss.get("key")}
             if valid_keys:
                 notification_service.sync_live_jira_notifications(valid_keys)
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/api/v1/notifications.py', 24, _exc)
     return notification_service.get_for_recipient(current_user.get("email") or "", limit=limit)
 
 @router.get("/unread-count", response_model=Dict[str, int])

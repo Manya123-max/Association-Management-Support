@@ -1,5 +1,5 @@
 import uuid
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 from datetime import datetime, timezone
 from sqlalchemy import (
     Column, String, Text, Boolean, Integer, BigInteger, Float, DateTime, ForeignKey, Index, JSON, UniqueConstraint

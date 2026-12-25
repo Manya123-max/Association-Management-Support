@@ -92,8 +92,8 @@ class DocumentReaderService:
                                     content = f.read(5000)
                                     if clean_key in content.upper():
                                         is_match = True
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/document_reader_service.py', 95, _exc)
 
                         if is_match:
                             seen_paths.add(filepath)

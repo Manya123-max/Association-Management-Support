@@ -170,8 +170,8 @@ def _save_to_disk():
         if os.path.exists(tmp_file):
             try:
                 os.remove(tmp_file)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/notification_service.py', 173, _exc)
 
 
 # Initialize on import

@@ -926,8 +926,8 @@ class PlainGuidanceService:
                 from datetime import datetime
                 dt = datetime.fromisoformat(similar_tickets[0]["resolved_at"].replace("Z", "+00:00"))
                 verified_on = dt.strftime("%-d %b") if os.name != "nt" else dt.strftime("%d %b").lstrip("0")
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/plain_guidance_service.py', 929, _exc)
 
         # 1. ACCESS / PERMISSION SET CASE (e.g. NRUC-7, KAN-503)
         if facts.get("is_access_action"):

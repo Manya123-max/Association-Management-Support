@@ -87,8 +87,8 @@ async def sse_event_stream(request: Request):
                         except asyncio.QueueFull:
                             queue.get_nowait()
                             queue.put_nowait(clean_str)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/api/v1/events.py', 90, _exc)
                 await asyncio.sleep(0.05)
         except asyncio.CancelledError:
             raise
@@ -99,13 +99,13 @@ async def sse_event_stream(request: Request):
                 try:
                     await pubsub.unsubscribe(REDIS_EVENTS_CHANNEL)
                     await pubsub.close()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/api/v1/events.py', 102, _exc)
             if client is not None:
                 try:
                     await client.close()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/api/v1/events.py', 107, _exc)
 
     listener_task = asyncio.create_task(_redis_listener())
 

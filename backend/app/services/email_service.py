@@ -149,8 +149,8 @@ class EmailService:
         finally:
             try:
                 server.quit()
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/email_service.py', 152, _exc)
 
     async def send_pending(self, limit: Optional[int] = None) -> Dict[str, Any]:
         """Attempts delivery of everything that is due. Returns a small summary."""

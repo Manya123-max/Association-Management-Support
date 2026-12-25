@@ -224,8 +224,8 @@ class ApproverDirectoryService:
                     )
                     if res.status_code == 200:
                         approver.email = res.json().get("emailAddress")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/approver_directory_service.py', 227, _exc)
 
         await asyncio.gather(*(_one(a) for a in targets))
 

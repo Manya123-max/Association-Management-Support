@@ -874,8 +874,8 @@ async def execute_ticket_password_reset(
     except Exception as e:
         try:
             await jira_service.transition_issue(clean_key, "Done")
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/api/v1/tickets.py', 877, _exc)
 
     # 4. Update Database
     async with AsyncSessionLocal() as session:

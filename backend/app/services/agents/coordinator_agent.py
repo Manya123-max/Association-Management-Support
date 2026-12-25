@@ -123,8 +123,8 @@ class CoordinatorAgent:
             if fallback_comment:
                 try:
                     await jira_service.add_comment(issue_key, fallback_comment)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 126, _exc)
             return {"routed": False, "error": str(e)}
 
     async def _licence_already_refused(self, res: Any, req: Any, issue_key: str) -> Optional[str]:
@@ -516,8 +516,8 @@ class CoordinatorAgent:
                             await jira_service.add_comment(issue_key, err_msg)
                             try:
                                 await jira_service.transition_issue(issue_key, "Needs Info")
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 519, _exc)
                             return {
                                 "status": "needs_info",
                                 "issue_key": issue_key,
@@ -1135,8 +1135,8 @@ class CoordinatorAgent:
                     succeeded_subtasks += 1
                     try:
                         await jira_service.transition_issue(sub_key, "Resolved")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1138, _exc)
                     subtask_results.append({
                         "key": sub_key,
                         "summary": sub_summary,
@@ -1149,8 +1149,8 @@ class CoordinatorAgent:
                     failed_subtasks += 1
                     try:
                         await jira_service.transition_issue(sub_key, "Needs Human")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1152, _exc)
                     subtask_results.append({
                         "key": sub_key,
                         "summary": sub_summary,
@@ -1172,8 +1172,8 @@ class CoordinatorAgent:
                     failed_subtasks += 1
                     try:
                         await jira_service.transition_issue(sub_key, "Needs Human")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1175, _exc)
                     subtask_results.append({
                         "key": sub_key,
                         "summary": sub_summary,
@@ -1287,8 +1287,8 @@ class CoordinatorAgent:
             agent_run_store.fail_run(run_id, f"Partial subtask resolution: {succeeded_subtasks}/{total_subtasks} resolved, {failed_subtasks} failed")
             try:
                 await jira_service.transition_issue(clean_parent, "Needs Human")
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1290, _exc)
 
             # Emit a consolidated Notification to Notification Center for parent approval requirement
             try:

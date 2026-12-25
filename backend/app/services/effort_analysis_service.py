@@ -185,8 +185,8 @@ class EffortAnalysisService:
             if os.path.exists(tmp):
                 try:
                     os.remove(tmp)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/effort_analysis_service.py', 188, _exc)
 
     def ingest_and_analyze_upload(
         self,

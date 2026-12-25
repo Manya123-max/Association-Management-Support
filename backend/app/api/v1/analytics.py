@@ -434,8 +434,8 @@ async def get_system_health():
             writer.close()
             try:
                 await writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/api/v1/analytics.py', 437, _exc)
 
     # 3. Qdrant Check (optional vector store; absent/disabled in lean production deploy is not an error)
     qdrant_host = (os.environ.get("QDRANT_HOST") or "").strip()

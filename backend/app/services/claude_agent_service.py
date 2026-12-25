@@ -1057,8 +1057,8 @@ class ClaudeAgentService:
                     clean_key,
                     f"⚠️ **[NexusOps] Ticket Blocked - Escalated to Needs Human**\n\n{err_msg}"
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/claude_agent_service.py', 1060, _exc)
             return {
                 "status": "blocked",
                 "run_id": run_id,
@@ -1194,8 +1194,8 @@ class ClaudeAgentService:
                 clean_key,
                 f"⚠️ **[Approval Execution Failed - Needs Human]**\n\n{err_msg}"
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/claude_agent_service.py', 1197, _exc)
         return {
             "status": "error",
             "jira_issue_key": clean_key,

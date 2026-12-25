@@ -104,8 +104,8 @@ class ProjectContextService:
                             sf_url = salesforce_service.base_lightning_url
                         elif salesforce_service.base_url:
                             sf_url = salesforce_service.base_url
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/project_context_service.py', 107, _exc)
 
                     config = {
                         "project_id": project_id,
@@ -134,8 +134,8 @@ class ProjectContextService:
                 sf_url = salesforce_service.base_lightning_url
             elif salesforce_service.base_url:
                 sf_url = salesforce_service.base_url
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/project_context_service.py', 137, _exc)
 
         config = dict(self._projects_cache.get(project_id, {}))
         if not config:
