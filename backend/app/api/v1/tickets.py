@@ -124,42 +124,26 @@ async def list_tickets(
                 }
                 c_info = await _resolve_ticket_classification(t_dict, t.jira_project_key)
 
-            c_id = c_info.get("cluster_id", 1)
-            c_name = c_info.get("cluster_name", "Cluster 1: Identity, Access & User Lifecycle")
-            agent_name = c_info.get("specialist_agent", "IdentityAccessAgent")
-            tier_code = c_info.get("tier", "L1")
-            subtype = c_info.get("subtype", "general_operational")
-            sub_name = c_info.get("sub_cluster_name")
+            from app.services.ticket_sync_helpers import build_ticket_response
 
-            tickets_list.append({
-                "id": t.id,
-                "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{t.id}",
-                "title": t.summary,
-                "projectKey": t.jira_project_key,
-                "projectName": t.jira_project_key,
-                "severity": t.priority if t.priority in ["Highest", "High", "Medium", "Low"] else "Medium",
-                "operationalPriority": "P1" if t.priority in ["Highest", "High"] else "P2",
-                "requiresApproval": t.status in ["Awaiting Approval", "Pending Approval"],
-                "status": t.status,
-                "assignee": t.assignee_display_name or "Unassigned",
-                "reporter": t.reporter_display_name or "Jira User",
-                "agentAssigned": agent_name,
-                "specialistAgent": agent_name,
-                "clusterId": c_id,
-                "clusterName": c_name,
-                "subtype": subtype,
-                "subClusterName": sub_name,
-                "tier": tier_code,
-                "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
-                "source": "Jira Support Sync",
-                "sfdcCaseId": t.salesforce_case_id or "",
-                "sfdcUrl": t.salesforce_url or "",
-                "createdAt": t.jira_created_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_created_at else "",
-                "updatedAt": t.jira_updated_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_updated_at else "",
-                "tags": ["Support-Ticket", t.issue_type],
-                "summary": t.description or t.summary,
-                "isResolvedByClaude": t.status in ["Resolved", "Done", "Closed"]
-            })
+            tickets_list.append(build_ticket_response(
+                ticket_id=t.id,
+                title=t.summary,
+                project_key=t.jira_project_key,
+                project_name=t.jira_project_key,
+                priority=t.priority,
+                ticket_status=t.status,
+                assignee=t.assignee_display_name,
+                reporter=t.reporter_display_name,
+                description=t.description,
+                classification=c_info,
+                sfdc_case_id=t.salesforce_case_id or "",
+                sfdc_url=t.salesforce_url or "",
+                created_at=t.jira_created_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_created_at else "",
+                updated_at=t.jira_updated_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_updated_at else "",
+                tags=["Support-Ticket", t.issue_type],
+                include_decision_details=False,
+            ))
 
         return {
             "count": len(tickets_list),
@@ -238,16 +222,10 @@ async def get_ticket(
             summary = fields.get("summary", f"Jira Ticket {clean_key}")
             raw_status = fields.get("status", {}).get("name", "In Progress")
             priority = fields.get("priority", {}).get("name", "Medium")
-            desc = fields.get("description", "")
-            if isinstance(desc, dict):
-                content_list = desc.get("content", [])
-                texts = []
-                for p in content_list:
-                    if isinstance(p, dict) and "content" in p:
-                        for text_node in p.get("content", []):
-                            if isinstance(text_node, dict) and "text" in text_node:
-                                texts.append(text_node["text"])
-                desc = "\n".join(texts) or summary
+            desc_raw = fields.get("description", "")
+            desc = jira_service.parse_adf_text(desc_raw) if isinstance(desc_raw, (dict, list)) else (desc_raw or "")
+            if not desc:
+                desc = summary
 
             t_fallback_data = {
                 "id": clean_key,
@@ -258,44 +236,24 @@ async def get_ticket(
                 "fields": fields
             }
             c_info = await _resolve_ticket_classification(t_fallback_data, clean_key.split("-")[0])
-            c_id = c_info.get("cluster_id", 1)
-            c_name = c_info.get("cluster_name", "Cluster 1: Identity, Access & User Lifecycle")
-            agent_name = c_info.get("specialist_agent", "IdentityAccessAgent")
-            tier_code = c_info.get("tier", "L1")
-            subtype = c_info.get("subtype", "general_operational")
-            sub_name = c_info.get("sub_cluster_name")
+            from app.services.ticket_sync_helpers import build_ticket_response
 
-            return {
-                "id": clean_key,
-                "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{clean_key}",
-                "title": summary,
-                "projectKey": clean_key.split("-")[0] if "-" in clean_key else "KAN",
-                "projectName": fields.get("project", {}).get("name", clean_key.split("-")[0]),
-                "severity": priority if priority in ["Highest", "High", "Medium", "Low"] else "Medium",
-                "operationalPriority": "P1" if priority in ["Highest", "High"] else "P2",
-                "requiresApproval": raw_status in ["Awaiting Approval", "Pending Approval"],
-                "status": raw_status,
-                "assignee": fields.get("assignee", {}).get("displayName", "Unassigned") if fields.get("assignee") else "Unassigned",
-                "reporter": fields.get("reporter", {}).get("displayName", "Jira User") if fields.get("reporter") else "Jira User",
-                "agentAssigned": agent_name,
-                "specialistAgent": agent_name,
-                "clusterId": c_id,
-                "clusterName": c_name,
-                "subtype": subtype,
-                "subClusterName": sub_name,
-                "tier": tier_code,
-                "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
-                "source": "Jira Support Sync",
-                "sfdcCaseId": "",
-                "sfdcUrl": "",
-                "createdAt": fields.get("created", ""),
-                "updatedAt": fields.get("updated", ""),
-                "tags": ["Support-Ticket"],
-                "summary": desc or summary,
-                "isResolvedByClaude": raw_status in ["Resolved", "Done", "Closed"],
-                "decisionExplanation": c_info.get("decision_explanation", ""),
-                "basisBreakdown": c_info.get("basis_breakdown", {})
-            }
+            return build_ticket_response(
+                ticket_id=clean_key,
+                title=summary,
+                project_key=clean_key.split("-")[0] if "-" in clean_key else "KAN",
+                project_name=fields.get("project", {}).get("name", clean_key.split("-")[0]),
+                priority=priority,
+                ticket_status=raw_status,
+                assignee=fields.get("assignee", {}).get("displayName", "Unassigned") if fields.get("assignee") else "Unassigned",
+                reporter=fields.get("reporter", {}).get("displayName", "Jira User") if fields.get("reporter") else "Jira User",
+                description=desc,
+                classification=c_info,
+                created_at=fields.get("created", ""),
+                updated_at=fields.get("updated", ""),
+                tags=["Support-Ticket"],
+                include_decision_details=True,
+            )
 
         raw_meta = t.raw_jira_fields if isinstance(t.raw_jira_fields, dict) else {}
         c_info = raw_meta.get("classification")
@@ -314,44 +272,26 @@ async def get_ticket(
             }
             c_info = await _resolve_ticket_classification(t_data, t.jira_project_key)
 
-        c_id = c_info.get("cluster_id", 1)
-        c_name = c_info.get("cluster_name", "Cluster 1: Identity, Access & User Lifecycle")
-        agent_name = c_info.get("specialist_agent", "IdentityAccessAgent")
-        tier_code = c_info.get("tier", "L1")
-        subtype = c_info.get("subtype", "general_operational")
-        sub_name = c_info.get("sub_cluster_name")
+        from app.services.ticket_sync_helpers import build_ticket_response
 
-        return {
-            "id": t.id,
-            "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{t.id}",
-            "title": t.summary,
-            "projectKey": t.jira_project_key,
-            "projectName": t.jira_project_key,
-            "severity": t.priority if t.priority in ["Highest", "High", "Medium", "Low"] else "Medium",
-            "operationalPriority": "P1" if t.priority in ["Highest", "High"] else "P2",
-            "requiresApproval": t.status in ["Awaiting Approval", "Pending Approval"],
-            "status": t.status,
-            "assignee": t.assignee_display_name or "Unassigned",
-            "reporter": t.reporter_display_name or "Jira User",
-            "agentAssigned": agent_name,
-            "specialistAgent": agent_name,
-            "clusterId": c_id,
-            "clusterName": c_name,
-            "subtype": subtype,
-            "subClusterName": sub_name,
-            "tier": tier_code,
-            "governanceTier": f"{tier_code} Autonomous" if tier_code == "L1" else f"{tier_code} Gated" if tier_code == "L2" else f"{tier_code} Escalated",
-            "source": "Jira Support Sync",
-            "sfdcCaseId": t.salesforce_case_id or "",
-            "sfdcUrl": t.salesforce_url or "",
-            "createdAt": t.jira_created_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_created_at else "",
-            "updatedAt": t.jira_updated_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_updated_at else "",
-            "tags": ["Support-Ticket", t.issue_type],
-            "summary": t.description or t.summary,
-            "isResolvedByClaude": t.status in ["Resolved", "Done", "Closed"],
-            "decisionExplanation": c_info.get("decision_explanation", ""),
-            "basisBreakdown": c_info.get("basis_breakdown", {})
-        }
+        return build_ticket_response(
+            ticket_id=t.id,
+            title=t.summary,
+            project_key=t.jira_project_key,
+            project_name=t.jira_project_key,
+            priority=t.priority,
+            ticket_status=t.status,
+            assignee=t.assignee_display_name,
+            reporter=t.reporter_display_name,
+            description=t.description,
+            classification=c_info,
+            sfdc_case_id=t.salesforce_case_id or "",
+            sfdc_url=t.salesforce_url or "",
+            created_at=t.jira_created_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_created_at else "",
+            updated_at=t.jira_updated_at.strftime("%m/%d/%Y, %I:%M:%S %p") if t.jira_updated_at else "",
+            tags=["Support-Ticket", t.issue_type],
+            include_decision_details=True,
+        )
 
 @router.post("/{issue_key}/process", response_model=Dict[str, Any])
 async def process_ticket_remediation(
@@ -592,24 +532,6 @@ async def get_ticket_resolution_guidance(
     return guidance.model_dump()
 
 
-def _extract_jira_text(node: Any) -> str:
-    """Recursively extracts plain text from Jira ADF or string content."""
-    if isinstance(node, str):
-        return node
-    if isinstance(node, dict):
-        parts: List[str] = []
-        if node.get("type") == "text" and isinstance(node.get("text"), str):
-            parts.append(node["text"])
-        for child in node.get("content", []) or []:
-            child_text = _extract_jira_text(child)
-            if child_text:
-                parts.append(child_text)
-        return " ".join(parts).strip()
-    if isinstance(node, list):
-        return " ".join(_extract_jira_text(item) for item in node if item).strip()
-    return ""
-
-
 @router.get("/{issue_key}/manual-guide", response_model=Dict[str, Any])
 async def get_ticket_manual_guide(
     issue_key: str,
@@ -656,7 +578,7 @@ async def get_ticket_manual_guide(
                     desc_raw = fields.get("description")
                     ticket_data = {
                         "summary": fields.get("summary") or f"Ticket {clean_key}",
-                        "description": _extract_jira_text(desc_raw) if isinstance(desc_raw, (dict, list)) else (desc_raw or ""),
+                        "description": jira_service.parse_adf_text(desc_raw) if isinstance(desc_raw, (dict, list)) else (desc_raw or ""),
                         "task_category": (fields.get("issuetype") or {}).get("name", "General Support") if isinstance(fields.get("issuetype"), dict) else "General Support",
                         "priority": (fields.get("priority") or {}).get("name", "Medium") if isinstance(fields.get("priority"), dict) else "Medium",
                         "status": (fields.get("status") or {}).get("name", "") if isinstance(fields.get("status"), dict) else "",
@@ -672,7 +594,7 @@ async def get_ticket_manual_guide(
         if isinstance(c, dict):
             author_obj = c.get("author")
             author = author_obj.get("displayName", "User") if isinstance(author_obj, dict) else (c.get("author") or "User")
-            body = _extract_jira_text(c.get("body", ""))
+            body = jira_service.parse_adf_text(c.get("body", ""))
             if body:
                 normalized_comments.append({
                     "author": str(author),

@@ -157,6 +157,8 @@ class JiraSyncService:
         latest_cursor: Optional[datetime] = None,
     ) -> tuple[int, Optional[datetime]]:
         """Upsert Jira issues into Ticket rows, restoring any previously soft-deleted tickets."""
+        from app.services.ticket_sync_helpers import upsert_ticket_from_parsed
+
         synced = 0
         for raw_issue in issues:
             parsed = self.parse_issue_payload(raw_issue)
@@ -169,45 +171,7 @@ class JiraSyncService:
                 raw_fields["classification"] = classification
             parsed["raw_jira_fields"] = raw_fields
 
-            ticket_stmt = pg_insert(Ticket).values(
-                id=parsed["id"],
-                jira_issue_id=parsed["jira_issue_id"],
-                jira_project_key=parsed["jira_project_key"],
-                summary=parsed["summary"],
-                description=parsed["description"],
-                status=parsed["status"],
-                status_category=parsed["status_category"],
-                priority=parsed["priority"],
-                issue_type=parsed["issue_type"],
-                reporter_display_name=parsed["reporter_display_name"],
-                assignee_display_name=parsed["assignee_display_name"],
-                salesforce_case_id=parsed["salesforce_case_id"],
-                salesforce_url=parsed["salesforce_url"],
-                jira_created_at=parsed["jira_created_at"],
-                jira_updated_at=parsed["jira_updated_at"],
-                synced_at=utc_now(),
-                is_deleted=False,
-                deleted_at=None,
-                raw_jira_fields=parsed["raw_jira_fields"],
-            ).on_conflict_do_update(
-                index_elements=["id"],
-                set_={
-                    "summary": parsed["summary"],
-                    "description": parsed["description"],
-                    "status": parsed["status"],
-                    "status_category": parsed["status_category"],
-                    "priority": parsed["priority"],
-                    "assignee_display_name": parsed["assignee_display_name"],
-                    "salesforce_case_id": parsed["salesforce_case_id"],
-                    "salesforce_url": parsed["salesforce_url"],
-                    "jira_updated_at": parsed["jira_updated_at"],
-                    "synced_at": utc_now(),
-                    "is_deleted": False,
-                    "deleted_at": None,
-                    "raw_jira_fields": parsed["raw_jira_fields"],
-                },
-            )
-            await session.execute(ticket_stmt)
+            await upsert_ticket_from_parsed(session, parsed)
 
             if include_attachments:
                 raw_attachments = raw_issue.get("fields", {}).get("attachment", [])
