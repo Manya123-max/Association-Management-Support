@@ -472,6 +472,432 @@ class PlainGuidanceService:
             "is_bulk_action": is_bulk_action
         }
 
+    def _build_manual_response(
+        self,
+        *,
+        summary: str,
+        needs_approval: bool,
+        access_needed: str,
+        ask_if_missing: str,
+        have_ready: List[HaveReadyItem],
+        steps: List[ManualStep],
+        troubleshooting: List[TroubleshootingItem],
+        similar_tickets: List[Dict[str, Any]],
+        verified_by: Optional[str],
+        verified_on: Optional[str],
+        no_manual: bool = False,
+    ) -> ManualGuideResponse:
+        """Assemble a normalized ManualGuideResponse with shared evidence formatting."""
+        return ManualGuideResponse(
+            summary=summary,
+            needs_approval=needs_approval,
+            before_you_start=BeforeYouStart(
+                access_needed=access_needed,
+                ask_if_missing=ask_if_missing,
+                have_ready=have_ready,
+            ),
+            steps=steps,
+            if_something_goes_wrong=troubleshooting,
+            evidence=ManualEvidence(
+                similar_count=len(similar_tickets),
+                verified_by=verified_by,
+                verified_on=verified_on,
+            ),
+            no_manual=no_manual,
+            similar_tickets=similar_tickets[:5],
+        )
+
+    def _manual_user_creation_spec(
+        self, person: str, setup_links: Dict[str, str], source_tickets: List[str]
+    ) -> Dict[str, Any]:
+        """Build manual guide spec for Salesforce user creation."""
+        return {
+            "summary": f"Create new Salesforce user account for {person}",
+            "needs_approval": True,
+            "access_needed": "Salesforce administrator access",
+            "ask_if_missing": "a Salesforce administrator on this project",
+            "have_ready": [
+                HaveReadyItem(label="New user name", value=person),
+                HaveReadyItem(label="Target profile", value="Standard User or requested profile"),
+                HaveReadyItem(label="Environment", value="Developer Edition / Sandbox"),
+            ],
+            "steps": [
+                ManualStep(
+                    title="Open Users in Salesforce Setup",
+                    instructions="Go to Setup -> Users -> Users, and click the New User button.",
+                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Enter user account information",
+                    instructions=f"Enter First Name and Last Name for {person}. Fill in Email, Username, and Nickname.",
+                    expected_result="Salesforce generates a valid Username format matching tenant standards.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Select License, Profile, and Save",
+                    instructions="Select User License (Salesforce or Salesforce Platform) and Profile (Standard User). Ensure Generate new password and notify user immediately is checked, then click Save.",
+                    expected_result="The user record is created successfully and appears in the Active Users view.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Assign requested permission sets if specified",
+                    instructions="Scroll to Permission Set Assignments on the new user page, click Edit Assignments, and move the required sets across to Enabled.",
+                    expected_result="Permission sets appear under the user's active assignments.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Update Jira ticket and resolve",
+                    instructions="Add a comment to the Jira ticket confirming the username was provisioned, and transition the ticket to Done.",
+                    source_tickets=source_tickets,
+                ),
+            ],
+            "troubleshooting": [
+                TroubleshootingItem(
+                    problem="Username already exists across Salesforce orgs.",
+                    what_to_do="Salesforce usernames must be globally unique across all organizations. Append the project or environment suffix (e.g. .deved) to the username.",
+                ),
+                TroubleshootingItem(
+                    problem="No active user licenses remaining.",
+                    what_to_do="Check Company Information in Setup to see available user licenses. Request an additional license or deactivate inactive accounts.",
+                ),
+            ],
+        }
+
+    def _manual_user_reactivation_spec(
+        self, person: str, setup_links: Dict[str, str], source_tickets: List[str]
+    ) -> Dict[str, Any]:
+        """Build manual guide spec for Salesforce user reactivation."""
+        return {
+            "summary": f"Reactivate Salesforce user account for {person}",
+            "needs_approval": True,
+            "access_needed": "Salesforce administrator access",
+            "ask_if_missing": "a Salesforce administrator on this project",
+            "have_ready": [
+                HaveReadyItem(label="User to reactivate", value=person),
+                HaveReadyItem(label="Required license", value="Salesforce Platform / Standard"),
+            ],
+            "steps": [
+                ManualStep(
+                    title="Open the person's record in Salesforce",
+                    instructions=f"Go to Setup -> Users -> Users, search for {person}, and click their name.",
+                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Edit user details and check Active",
+                    instructions="Click Edit at the top of the user detail page. Check the Active checkbox.",
+                    expected_result="The Active checkbox is checked.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Save and send password reset if requested",
+                    instructions="Click Save. If the user requires login access, click Reset Password to send a verification link to their email.",
+                    expected_result="User status changes to Active.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Confirm reactivation in Jira",
+                    instructions="Add a comment to the Jira ticket confirming the account is active, then move the ticket to Done.",
+                    source_tickets=source_tickets,
+                ),
+            ],
+            "troubleshooting": [
+                TroubleshootingItem(
+                    problem="No license available to activate user.",
+                    what_to_do="All licenses of this type are currently allocated. Deactivate an inactive user or request an additional seat from procurement.",
+                ),
+            ],
+        }
+
+    def _manual_user_deactivation_spec(
+        self, person: str, setup_links: Dict[str, str], source_tickets: List[str]
+    ) -> Dict[str, Any]:
+        """Build manual guide spec for Salesforce user deactivation."""
+        return {
+            "summary": f"Deactivate Salesforce user account for {person}",
+            "needs_approval": True,
+            "access_needed": "Salesforce administrator access",
+            "ask_if_missing": "a Salesforce administrator on this project",
+            "have_ready": [
+                HaveReadyItem(label="User to deactivate", value=person),
+                HaveReadyItem(label="Target system", value="Salesforce CRM"),
+            ],
+            "steps": [
+                ManualStep(
+                    title="Open the person's record in Salesforce",
+                    instructions=f"Go to Setup -> Users -> Users, search for {person}, and click their name.",
+                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Check whether the user is currently active",
+                    instructions="On the user detail page, check the Active checkbox. If it is already unchecked, the account is already deactivated and you can skip to step 4.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Deactivate the user account",
+                    instructions="Click Edit at the top of the user detail page, uncheck the Active checkbox, confirm any deactivation prompt if shown, and click Save.",
+                    expected_result="The Active checkbox is unchecked and the user can no longer sign in to Salesforce.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Confirm deactivation in Jira",
+                    instructions="Add a comment to the Jira ticket confirming the Salesforce account has been deactivated, then move the ticket to Done.",
+                    source_tickets=source_tickets,
+                ),
+            ],
+            "troubleshooting": [
+                TroubleshootingItem(
+                    problem="Salesforce blocks deactivation due to owned automation or scheduled jobs.",
+                    what_to_do="Click Freeze on the user detail page to block login immediately, then ask a Salesforce administrator to reassign their owned workflows or scheduled jobs before unchecking Active.",
+                ),
+                TroubleshootingItem(
+                    problem="You cannot see the Edit button or Active checkbox.",
+                    what_to_do="Your account may not have user management permissions. Ask a Salesforce administrator on this project to complete step 3.",
+                ),
+            ],
+        }
+
+    def _manual_schema_action_spec(
+        self, summary: str, facts: Dict[str, Any], setup_links: Dict[str, str], source_tickets: List[str]
+    ) -> Dict[str, Any]:
+        """Build manual guide spec for Salesforce schema/field/object configuration."""
+        entity_label = facts.get("custom_entity") or "the target object"
+        return {
+            "summary": f"Configure custom field or object {entity_label}",
+            "needs_approval": True,
+            "access_needed": "Salesforce administrator or developer access",
+            "ask_if_missing": "a lead administrator on this project",
+            "have_ready": [
+                HaveReadyItem(label="Target entity", value=entity_label),
+                HaveReadyItem(label="Requested change", value=summary),
+            ],
+            "steps": [
+                ManualStep(
+                    title="Open Object Manager in Salesforce Setup",
+                    instructions="Go to Setup -> Object Manager, search for the target object, and click it.",
+                    link=StepLink(label="Open Object Manager in Salesforce", url=setup_links["object_manager"]),
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Check if the field or setting already exists",
+                    instructions="Click Fields & Relationships in the left menu. Verify whether the requested field or configuration is already active. If it is, skip to step 4.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Apply the configuration change",
+                    instructions=f"Click New, select the field or object type, configure the label '{entity_label}', set permissions for standard profiles, and click Save.",
+                    expected_result="You should see the new configuration listed in Object Manager.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Document the change in Jira",
+                    instructions="Add a comment with the exact API name created, then transition the ticket to Done.",
+                    source_tickets=source_tickets,
+                ),
+            ],
+            "troubleshooting": [
+                TroubleshootingItem(
+                    problem="A duplicate field or entity name is reported.",
+                    what_to_do="Check existing fields on the object to see if an equivalent field already exists or needs renaming.",
+                ),
+                TroubleshootingItem(
+                    problem="Field-level security restricts visibility.",
+                    what_to_do="Verify that the required user profiles have Read and Edit access selected in the field security matrix.",
+                ),
+            ],
+        }
+
+    def _manual_bulk_migration_spec(
+        self, setup_links: Dict[str, str], source_tickets: List[str]
+    ) -> Dict[str, Any]:
+        """Build manual guide spec for bulk data import/migration."""
+        return {
+            "summary": "Execute bulk data update or migration",
+            "needs_approval": True,
+            "access_needed": "Salesforce administrator access with Data Import permissions",
+            "ask_if_missing": "a Salesforce administrator on this project",
+            "have_ready": [
+                HaveReadyItem(label="Data source", value="Attached spreadsheet or CSV"),
+                HaveReadyItem(label="Target system", value="Salesforce CRM"),
+            ],
+            "steps": [
+                ManualStep(
+                    title="Prepare and sanitize the data file",
+                    instructions="Review the file for missing headers, duplicate keys, or invalid date formats before uploading.",
+                    expected_result="Every row has required identifier columns populated.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Open Data Import in Salesforce",
+                    instructions="Go to Setup -> Data Import Wizard, launch the wizard, and select your target record type.",
+                    link=StepLink(label="Open Data Import in Salesforce", url=setup_links["data_import"]),
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Map columns and run the import",
+                    instructions="Upload the CSV, align columns with Salesforce fields, and start the batch import job.",
+                    expected_result="You should see the batch job finish with zero unmapped critical fields.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Verify imported records and resolve ticket",
+                    instructions="Check the record count in Salesforce, add the import summary to the Jira ticket, and mark it Done.",
+                    source_tickets=source_tickets,
+                ),
+            ],
+            "troubleshooting": [
+                TroubleshootingItem(
+                    problem="Some rows fail with validation errors.",
+                    what_to_do="Download the error log from the import job, correct the rejected rows, and re-import only the failed rows.",
+                ),
+                TroubleshootingItem(
+                    problem="Import exceeds record size limit.",
+                    what_to_do="Split the CSV into batches of under 5,000 records or ask an administrator for bulk API assistance.",
+                ),
+            ],
+        }
+
+    def _manual_code_engineering_spec(
+        self,
+        issue_key: str,
+        summary: str,
+        setup_links: Dict[str, str],
+        source_tickets: List[str],
+        repo_context: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Build manual guide spec for Apex/LWC/GitHub code engineering tickets."""
+        repo_label = (
+            f"{repo_context['repo_name']} (branch: {repo_context.get('default_branch', 'main')})"
+            if repo_context and repo_context.get("repo_name")
+            else "Mapped GitHub repository (via GitHub Integrations)"
+        )
+        inspected_paths = [
+            f["path"] for f in (repo_context or {}).get("inspected_files", []) if f.get("path")
+        ]
+        discovered_paths = (repo_context or {}).get("discovered_files", [])
+        relevant_paths = inspected_paths or discovered_paths[:5]
+
+        have_ready = [
+            HaveReadyItem(label="Jira Ticket", value=issue_key),
+            HaveReadyItem(label="Target Repository", value=repo_label),
+            HaveReadyItem(label="Verification Scope", value="Apex class/trigger logic and unit test suite"),
+        ]
+        if relevant_paths:
+            have_ready.append(HaveReadyItem(label="Discovered Files", value=", ".join(relevant_paths[:4])))
+
+        inspect_instructions = (
+            f"Open {repo_context['repo_name']} (branch {repo_context.get('default_branch', 'main')}) "
+            f"and review {', '.join(relevant_paths[:4])}."
+            if repo_context and repo_context.get("repo_name") and relevant_paths
+            else (
+                f"Open the mapped GitHub repository for {issue_key} "
+                "to review the relevant Apex class, trigger, and existing unit tests."
+            )
+        )
+        return {
+            "summary": summary or f"Resolve code engineering request {issue_key}",
+            "needs_approval": True,
+            "access_needed": "GitHub repository write/PR review access and Salesforce developer/admin access",
+            "ask_if_missing": "a lead engineer or Salesforce administrator on this project",
+            "have_ready": have_ready,
+            "steps": [
+                ManualStep(
+                    title="Inspect the Apex class or trigger in GitHub",
+                    instructions=inspect_instructions,
+                    expected_result="You can see the exact Apex file and line(s) responsible for the behavior.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Review the proposed code change and unit tests",
+                    instructions=(
+                        "Verify that the fix enforces the required business rule (such as boundary/validation checks) "
+                        "and includes covering Apex test methods for both valid and invalid inputs."
+                    ),
+                    expected_result="All new and existing Apex unit tests pass in the sandbox/CI check.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Approve and merge the Pull Request",
+                    instructions=(
+                        "Review the diff in the opened GitHub Pull Request, confirm there are no unintended side effects "
+                        "on related Salesforce objects, and merge the PR to the target branch."
+                    ),
+                    expected_result="The Pull Request is merged cleanly with passing checks.",
+                    source_tickets=source_tickets,
+                ),
+                ManualStep(
+                    title="Deploy to Salesforce and verify in Object Manager",
+                    instructions=(
+                        "Deploy the merged metadata/Apex changes to the target Salesforce org, test the scenario on a sample record, "
+                        "and update the Jira ticket status to Done."
+                    ),
+                    link=StepLink(label="Open Object Manager in Salesforce", url=setup_links["object_manager"]),
+                    expected_result="The rule behaves as expected in Salesforce and the Jira ticket is closed.",
+                    source_tickets=source_tickets,
+                ),
+            ],
+            "troubleshooting": [
+                TroubleshootingItem(
+                    problem="GitHub repository is not detected for this Jira project.",
+                    what_to_do="Open GitHub Integrations, confirm the GitHub App installation is connected, and map the Jira project key to the target repository.",
+                ),
+                TroubleshootingItem(
+                    problem="Apex deployment or test run fails in Salesforce.",
+                    what_to_do="Check the test failure log in the Pull Request or sandbox output for missing test data, validation rules, or governor limit issues.",
+                ),
+            ],
+            "verified_by": "a lead engineer",
+        }
+
+    def _manual_fallback_spec(
+        self,
+        issue_key: str,
+        summary: str,
+        source_tickets: List[str],
+        repo_context: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Build safe fallback manual guide spec when no specific pattern matched."""
+        fallback_have_ready = [HaveReadyItem(label="Ticket Key", value=issue_key)]
+        fallback_steps: List[ManualStep] = []
+        fallback_no_manual = True
+        if repo_context and repo_context.get("repo_name"):
+            repo_name = repo_context["repo_name"]
+            default_branch = repo_context.get("default_branch", "main")
+            inspected_paths = [f["path"] for f in repo_context.get("inspected_files", []) if f.get("path")]
+            relevant_paths = inspected_paths or repo_context.get("discovered_files", [])[:5]
+            fallback_have_ready.append(HaveReadyItem(label="Repository", value=f"{repo_name} ({default_branch})"))
+            if relevant_paths:
+                fallback_have_ready.append(HaveReadyItem(label="Discovered Files", value=", ".join(relevant_paths[:4])))
+                fallback_steps.append(
+                    ManualStep(
+                        title=f"Review relevant files in {repo_name}",
+                        instructions=(
+                            f"Open {repo_name} on branch {default_branch} and inspect "
+                            f"{', '.join(relevant_paths[:4])} to confirm the exact configuration or code change needed."
+                        ),
+                        expected_result="You have identified the exact file(s) to update for this ticket.",
+                        source_tickets=source_tickets,
+                    )
+                )
+                fallback_no_manual = False
+        return {
+            "summary": summary,
+            "needs_approval": False,
+            "access_needed": "Standard project access",
+            "ask_if_missing": "your team lead",
+            "have_ready": fallback_have_ready,
+            "steps": fallback_steps,
+            "troubleshooting": [
+                TroubleshootingItem(
+                    problem="Unverified manual pattern.",
+                    what_to_do="Review the similar past tickets below or let the agent handle it.",
+                )
+            ],
+            "no_manual": fallback_no_manual,
+        }
+
     def _build_deterministic_manual(
         self,
         issue_key: str,
@@ -570,309 +996,8 @@ class PlainGuidanceService:
                 similar_tickets=similar_tickets[:5]
             )
 
-        # 2. USER CREATION CASE (e.g. CRAFT-5, CRMF-15147)
-        if facts.get("is_user_creation"):
-            have_ready = [
-                HaveReadyItem(label="New user name", value=person),
-                HaveReadyItem(label="Target profile", value="Standard User or requested profile"),
-                HaveReadyItem(label="Environment", value="Developer Edition / Sandbox")
-            ]
-            steps = [
-                ManualStep(
-                    title="Open Users in Salesforce Setup",
-                    instructions="Go to Setup -> Users -> Users, and click the New User button.",
-                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Enter user account information",
-                    instructions=f"Enter First Name and Last Name for {person}. Fill in Email, Username, and Nickname.",
-                    expected_result="Salesforce generates a valid Username format matching tenant standards.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Select License, Profile, and Save",
-                    instructions="Select User License (Salesforce or Salesforce Platform) and Profile (Standard User). Ensure Generate new password and notify user immediately is checked, then click Save.",
-                    expected_result="The user record is created successfully and appears in the Active Users view.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Assign requested permission sets if specified",
-                    instructions="Scroll to Permission Set Assignments on the new user page, click Edit Assignments, and move the required sets across to Enabled.",
-                    expected_result="Permission sets appear under the user's active assignments.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Update Jira ticket and resolve",
-                    instructions="Add a comment to the Jira ticket confirming the username was provisioned, and transition the ticket to Done.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                )
-            ]
-            troubleshooting = [
-                TroubleshootingItem(
-                    problem="Username already exists across Salesforce orgs.",
-                    what_to_do="Salesforce usernames must be globally unique across all organizations. Append the project or environment suffix (e.g. .deved) to the username."
-                ),
-                TroubleshootingItem(
-                    problem="No active user licenses remaining.",
-                    what_to_do="Check Company Information in Setup to see available user licenses. Request an additional license or deactivate inactive accounts."
-                )
-            ]
-            return ManualGuideResponse(
-                summary=f"Create new Salesforce user account for {person}",
-                needs_approval=True,
-                before_you_start=BeforeYouStart(
-                    access_needed="Salesforce administrator access",
-                    ask_if_missing="a Salesforce administrator on this project",
-                    have_ready=have_ready
-                ),
-                steps=steps,
-                if_something_goes_wrong=troubleshooting,
-                evidence=ManualEvidence(
-                    similar_count=similar_count,
-                    verified_by=verified_by,
-                    verified_on=verified_on
-                ),
-                no_manual=False,
-                similar_tickets=similar_tickets[:5]
-            )
-
-        # 3. USER REACTIVATION CASE (e.g. CRAFT-8)
-        if facts.get("is_user_reactivate"):
-            have_ready = [
-                HaveReadyItem(label="User to reactivate", value=person),
-                HaveReadyItem(label="Required license", value="Salesforce Platform / Standard")
-            ]
-            steps = [
-                ManualStep(
-                    title="Open the person's record in Salesforce",
-                    instructions=f"Go to Setup -> Users -> Users, search for {person}, and click their name.",
-                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Edit user details and check Active",
-                    instructions="Click Edit at the top of the user detail page. Check the Active checkbox.",
-                    expected_result="The Active checkbox is checked.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Save and send password reset if requested",
-                    instructions="Click Save. If the user requires login access, click Reset Password to send a verification link to their email.",
-                    expected_result="User status changes to Active.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Confirm reactivation in Jira",
-                    instructions="Add a comment to the Jira ticket confirming the account is active, then move the ticket to Done.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                )
-            ]
-            troubleshooting = [
-                TroubleshootingItem(
-                    problem="No license available to activate user.",
-                    what_to_do="All licenses of this type are currently allocated. Deactivate an inactive user or request an additional seat from procurement."
-                )
-            ]
-            return ManualGuideResponse(
-                summary=f"Reactivate Salesforce user account for {person}",
-                needs_approval=True,
-                before_you_start=BeforeYouStart(
-                    access_needed="Salesforce administrator access",
-                    ask_if_missing="a Salesforce administrator on this project",
-                    have_ready=have_ready
-                ),
-                steps=steps,
-                if_something_goes_wrong=troubleshooting,
-                evidence=ManualEvidence(
-                    similar_count=similar_count,
-                    verified_by=verified_by,
-                    verified_on=verified_on
-                ),
-                no_manual=False,
-                similar_tickets=similar_tickets[:5]
-            )
-
-        # 3b. USER DEACTIVATION CASE (e.g. CRAFT-9)
-        if facts.get("is_user_deactivate"):
-            have_ready = [
-                HaveReadyItem(label="User to deactivate", value=person),
-                HaveReadyItem(label="Target system", value="Salesforce CRM")
-            ]
-            steps = [
-                ManualStep(
-                    title="Open the person's record in Salesforce",
-                    instructions=f"Go to Setup -> Users -> Users, search for {person}, and click their name.",
-                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Check whether the user is currently active",
-                    instructions="On the user detail page, check the Active checkbox. If it is already unchecked, the account is already deactivated and you can skip to step 4.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Deactivate the user account",
-                    instructions="Click Edit at the top of the user detail page, uncheck the Active checkbox, confirm any deactivation prompt if shown, and click Save.",
-                    expected_result="The Active checkbox is unchecked and the user can no longer sign in to Salesforce.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Confirm deactivation in Jira",
-                    instructions="Add a comment to the Jira ticket confirming the Salesforce account has been deactivated, then move the ticket to Done.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                )
-            ]
-            troubleshooting = [
-                TroubleshootingItem(
-                    problem="Salesforce blocks deactivation due to owned automation or scheduled jobs.",
-                    what_to_do="Click Freeze on the user detail page to block login immediately, then ask a Salesforce administrator to reassign their owned workflows or scheduled jobs before unchecking Active."
-                ),
-                TroubleshootingItem(
-                    problem="You cannot see the Edit button or Active checkbox.",
-                    what_to_do="Your account may not have user management permissions. Ask a Salesforce administrator on this project to complete step 3."
-                )
-            ]
-            return ManualGuideResponse(
-                summary=f"Deactivate Salesforce user account for {person}",
-                needs_approval=True,
-                before_you_start=BeforeYouStart(
-                    access_needed="Salesforce administrator access",
-                    ask_if_missing="a Salesforce administrator on this project",
-                    have_ready=have_ready
-                ),
-                steps=steps,
-                if_something_goes_wrong=troubleshooting,
-                evidence=ManualEvidence(
-                    similar_count=similar_count,
-                    verified_by=verified_by,
-                    verified_on=verified_on
-                ),
-                no_manual=False,
-                similar_tickets=similar_tickets[:5]
-            )
-
-        # 2. SCHEMA / CUSTOM FIELD / OBJECT CASE (e.g. KAN-501, KAN-514)
-        if facts.get("is_schema_action"):
-            entity_label = facts.get("custom_entity") or "the target object"
-            have_ready = [
-                HaveReadyItem(label="Target entity", value=entity_label),
-                HaveReadyItem(label="Requested change", value=summary)
-            ]
-            steps = [
-                ManualStep(
-                    title="Open Object Manager in Salesforce Setup",
-                    instructions="Go to Setup -> Object Manager, search for the target object, and click it.",
-                    link=StepLink(label="Open Object Manager in Salesforce", url=setup_links["object_manager"]),
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Check if the field or setting already exists",
-                    instructions="Click Fields & Relationships in the left menu. Verify whether the requested field or configuration is already active. If it is, skip to step 4.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Apply the configuration change",
-                    instructions=f"Click New, select the field or object type, configure the label '{entity_label}', set permissions for standard profiles, and click Save.",
-                    expected_result="You should see the new configuration listed in Object Manager.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Document the change in Jira",
-                    instructions="Add a comment with the exact API name created, then transition the ticket to Done.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                )
-            ]
-            troubleshooting = [
-                TroubleshootingItem(
-                    problem="A duplicate field or entity name is reported.",
-                    what_to_do="Check existing fields on the object to see if an equivalent field already exists or needs renaming."
-                ),
-                TroubleshootingItem(
-                    problem="Field-level security restricts visibility.",
-                    what_to_do="Verify that the required user profiles have Read and Edit access selected in the field security matrix."
-                )
-            ]
-            return ManualGuideResponse(
-                summary=f"Configure custom field or object {entity_label}",
-                needs_approval=True,
-                before_you_start=BeforeYouStart(
-                    access_needed="Salesforce administrator or developer access",
-                    ask_if_missing="a lead administrator on this project",
-                    have_ready=have_ready
-                ),
-                steps=steps,
-                if_something_goes_wrong=troubleshooting,
-                evidence=ManualEvidence(
-                    similar_count=similar_count,
-                    verified_by=verified_by,
-                    verified_on=verified_on
-                ),
-                no_manual=False,
-                similar_tickets=similar_tickets[:5]
-            )
-
-        # 3. BULK / DATA MIGRATION CASE (e.g. DEEP-3, KAN-512)
-        if facts.get("is_bulk_action"):
-            have_ready = [
-                HaveReadyItem(label="Data source", value="Attached spreadsheet or CSV"),
-                HaveReadyItem(label="Target system", value="Salesforce CRM")
-            ]
-            steps = [
-                ManualStep(
-                    title="Prepare and sanitize the data file",
-                    instructions="Review the file for missing headers, duplicate keys, or invalid date formats before uploading.",
-                    expected_result="Every row has required identifier columns populated.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Open Data Import in Salesforce",
-                    instructions="Go to Setup -> Data Import Wizard, launch the wizard, and select your target record type.",
-                    link=StepLink(label="Open Data Import in Salesforce", url=setup_links["data_import"]),
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Map columns and run the import",
-                    instructions="Upload the CSV, align columns with Salesforce fields, and start the batch import job.",
-                    expected_result="You should see the batch job finish with zero unmapped critical fields.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                ),
-                ManualStep(
-                    title="Verify imported records and resolve ticket",
-                    instructions="Check the record count in Salesforce, add the import summary to the Jira ticket, and mark it Done.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
-                )
-            ]
-            troubleshooting = [
-                TroubleshootingItem(
-                    problem="Some rows fail with validation errors.",
-                    what_to_do="Download the error log from the import job, correct the rejected rows, and re-import only the failed rows."
-                ),
-                TroubleshootingItem(
-                    problem="Import exceeds record size limit.",
-                    what_to_do="Split the CSV into batches of under 5,000 records or ask an administrator for bulk API assistance."
-                )
-            ]
-            return ManualGuideResponse(
-                summary="Execute bulk data update or migration",
-                needs_approval=True,
-                before_you_start=BeforeYouStart(
-                    access_needed="Salesforce administrator access with Data Import permissions",
-                    ask_if_missing="a Salesforce administrator on this project",
-                    have_ready=have_ready
-                ),
-                steps=steps,
-                if_something_goes_wrong=troubleshooting,
-                evidence=ManualEvidence(
-                    similar_count=similar_count,
-                    verified_by=verified_by,
-                    verified_on=verified_on
-                ),
-                no_manual=False,
-                similar_tickets=similar_tickets[:5]
-            )
-
-        # 3b. CODE ENGINEERING / APEX CASE (e.g. CRAFT-14)
+        # 2-6. Category-specific manual specs
+        source_tickets = [t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
         combined_lower = f"{summary}\n{description}".lower()
         is_code_engineering = any(
             kw in combined_lower
@@ -892,147 +1017,35 @@ class PlainGuidanceService:
                 "test class",
             )
         )
-        if is_code_engineering:
-            repo_label = (
-                f"{repo_context['repo_name']} (branch: {repo_context.get('default_branch', 'main')})"
-                if repo_context and repo_context.get("repo_name")
-                else "Mapped GitHub repository (via GitHub Integrations)"
-            )
-            inspected_paths = [
-                f["path"] for f in (repo_context or {}).get("inspected_files", []) if f.get("path")
-            ]
-            discovered_paths = (repo_context or {}).get("discovered_files", [])
-            relevant_paths = inspected_paths or discovered_paths[:5]
 
-            have_ready = [
-                HaveReadyItem(label="Jira Ticket", value=issue_key),
-                HaveReadyItem(label="Target Repository", value=repo_label),
-                HaveReadyItem(label="Verification Scope", value="Apex class/trigger logic and unit test suite"),
-            ]
-            if relevant_paths:
-                have_ready.append(HaveReadyItem(label="Discovered Files", value=", ".join(relevant_paths[:4])))
+        spec: Dict[str, Any]
+        if facts.get("is_user_creation"):
+            spec = self._manual_user_creation_spec(person, setup_links, source_tickets)
+        elif facts.get("is_user_reactivate"):
+            spec = self._manual_user_reactivation_spec(person, setup_links, source_tickets)
+        elif facts.get("is_user_deactivate"):
+            spec = self._manual_user_deactivation_spec(person, setup_links, source_tickets)
+        elif facts.get("is_schema_action"):
+            spec = self._manual_schema_action_spec(summary, facts, setup_links, source_tickets)
+        elif facts.get("is_bulk_action"):
+            spec = self._manual_bulk_migration_spec(setup_links, source_tickets)
+        elif is_code_engineering:
+            spec = self._manual_code_engineering_spec(issue_key, summary, setup_links, source_tickets, repo_context)
+        else:
+            spec = self._manual_fallback_spec(issue_key, summary, source_tickets, repo_context)
 
-            inspect_instructions = (
-                f"Open {repo_context['repo_name']} (branch {repo_context.get('default_branch', 'main')}) "
-                f"and review {', '.join(relevant_paths[:4])}."
-                if repo_context and repo_context.get("repo_name") and relevant_paths
-                else (
-                    f"Open the mapped GitHub repository for {issue_key} "
-                    "to review the relevant Apex class, trigger, and existing unit tests."
-                )
-            )
-            steps = [
-                ManualStep(
-                    title="Inspect the Apex class or trigger in GitHub",
-                    instructions=inspect_instructions,
-                    expected_result="You can see the exact Apex file and line(s) responsible for the behavior.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
-                ),
-                ManualStep(
-                    title="Review the proposed code change and unit tests",
-                    instructions=(
-                        "Verify that the fix enforces the required business rule (such as boundary/validation checks) "
-                        "and includes covering Apex test methods for both valid and invalid inputs."
-                    ),
-                    expected_result="All new and existing Apex unit tests pass in the sandbox/CI check.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
-                ),
-                ManualStep(
-                    title="Approve and merge the Pull Request",
-                    instructions=(
-                        "Review the diff in the opened GitHub Pull Request, confirm there are no unintended side effects "
-                        "on related Salesforce objects, and merge the PR to the target branch."
-                    ),
-                    expected_result="The Pull Request is merged cleanly with passing checks.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
-                ),
-                ManualStep(
-                    title="Deploy to Salesforce and verify in Object Manager",
-                    instructions=(
-                        "Deploy the merged metadata/Apex changes to the target Salesforce org, test the scenario on a sample record, "
-                        "and update the Jira ticket status to Done."
-                    ),
-                    link=StepLink(label="Open Object Manager in Salesforce", url=setup_links["object_manager"]),
-                    expected_result="The rule behaves as expected in Salesforce and the Jira ticket is closed.",
-                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
-                ),
-            ]
-            troubleshooting = [
-                TroubleshootingItem(
-                    problem="GitHub repository is not detected for this Jira project.",
-                    what_to_do="Open GitHub Integrations, confirm the GitHub App installation is connected, and map the Jira project key to the target repository."
-                ),
-                TroubleshootingItem(
-                    problem="Apex deployment or test run fails in Salesforce.",
-                    what_to_do="Check the test failure log in the Pull Request or sandbox output for missing test data, validation rules, or governor limit issues."
-                ),
-            ]
-            return ManualGuideResponse(
-                summary=summary or f"Resolve code engineering request {issue_key}",
-                needs_approval=True,
-                before_you_start=BeforeYouStart(
-                    access_needed="GitHub repository write/PR review access and Salesforce developer/admin access",
-                    ask_if_missing="a lead engineer or Salesforce administrator on this project",
-                    have_ready=have_ready,
-                ),
-                steps=steps,
-                if_something_goes_wrong=troubleshooting,
-                evidence=ManualEvidence(
-                    similar_count=len(similar_tickets),
-                    verified_by="a lead engineer",
-                    verified_on=verified_on,
-                ),
-                no_manual=False,
-                similar_tickets=similar_tickets[:5],
-            )
-
-        # 4. FALLBACK / UNMAPPED CASE (Safe Staging)
-        fallback_have_ready = [HaveReadyItem(label="Ticket Key", value=issue_key)]
-        fallback_steps: List[ManualStep] = []
-        fallback_no_manual = True
-        if repo_context and repo_context.get("repo_name"):
-            repo_name = repo_context["repo_name"]
-            default_branch = repo_context.get("default_branch", "main")
-            inspected_paths = [f["path"] for f in repo_context.get("inspected_files", []) if f.get("path")]
-            relevant_paths = inspected_paths or repo_context.get("discovered_files", [])[:5]
-            fallback_have_ready.append(HaveReadyItem(label="Repository", value=f"{repo_name} ({default_branch})"))
-            if relevant_paths:
-                fallback_have_ready.append(HaveReadyItem(label="Discovered Files", value=", ".join(relevant_paths[:4])))
-                fallback_steps.append(
-                    ManualStep(
-                        title=f"Review relevant files in {repo_name}",
-                        instructions=(
-                            f"Open {repo_name} on branch {default_branch} and inspect "
-                            f"{', '.join(relevant_paths[:4])} to confirm the exact configuration or code change needed."
-                        ),
-                        expected_result="You have identified the exact file(s) to update for this ticket.",
-                        source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
-                    )
-                )
-                fallback_no_manual = False
-
-        return ManualGuideResponse(
-            summary=summary,
-            needs_approval=False,
-            before_you_start=BeforeYouStart(
-                access_needed="Standard project access",
-                ask_if_missing="your team lead",
-                have_ready=fallback_have_ready
-            ),
-            steps=fallback_steps,
-            if_something_goes_wrong=[
-                TroubleshootingItem(
-                    problem="Unverified manual pattern.",
-                    what_to_do="Review the similar past tickets below or let the agent handle it."
-                )
-            ],
-            evidence=ManualEvidence(
-                similar_count=len(similar_tickets),
-                verified_by=verified_by,
-                verified_on=verified_on
-            ),
-            no_manual=fallback_no_manual,
-            similar_tickets=similar_tickets[:5]
+        return self._build_manual_response(
+            summary=spec["summary"],
+            needs_approval=spec["needs_approval"],
+            access_needed=spec["access_needed"],
+            ask_if_missing=spec["ask_if_missing"],
+            have_ready=spec["have_ready"],
+            steps=spec["steps"],
+            troubleshooting=spec["troubleshooting"],
+            similar_tickets=similar_tickets,
+            verified_by=spec.get("verified_by", verified_by),
+            verified_on=verified_on,
+            no_manual=spec.get("no_manual", False),
         )
 
     def _sanitize_and_validate_links(self, guide: ManualGuideResponse) -> ManualGuideResponse:

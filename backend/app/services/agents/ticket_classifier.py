@@ -385,53 +385,18 @@ class TicketClassifier:
 
         return result
 
-    async def _classify_raw(self, ticket: Dict[str, Any], project_id_hint: Optional[str] = None) -> TicketClassificationResult:
-        fields = ticket.get("fields", {}) if "fields" in ticket else ticket
-        summary = fields.get("summary", "") or ticket.get("summary", "")
-        description_raw = fields.get("description", "") or ticket.get("description", "")
-
-        # Determine project context
-        issue_key = (ticket.get("key") or ticket.get("id") or "").upper()
-        project_id = project_context_service.resolve_project_id(project_id_hint or issue_key)
-        project_config = project_context_service.get_project_config(project_id)
-        sec_policies = project_config.get("security_policies", {})
-
-        # Normalize text
-        description = ""
-        if isinstance(description_raw, str):
-            description = description_raw
-        elif isinstance(description_raw, (dict, list)):
-            from app.services.jira_service import jira_service
-            description = jira_service.parse_adf_text(description_raw)
-        else:
-            description = str(description_raw or "")
-
-        combined_text = f"{summary}\n{description}".strip()
-        text_lower = combined_text.lower()
-
-        # Check for attachments (.csv, .xlsx)
-        attachments = fields.get("attachment", []) if isinstance(fields, dict) else []
-        has_sheet_attachment = any(
-            att.get("filename", "").lower().endswith((".csv", ".xlsx", ".xls"))
-            for att in attachments if isinstance(att, dict)
-        )
-
-        # Initialize default evaluation scores
-        security_score = 2
-        agent_effort_score = 2
-        is_priv_esc = False
-        is_ddl = False
-        prohibited = []
-        warning_notes = None
-
-        # -------------------------------------------------------------
-        # 1. EVALUATE HIGH SECURITY / HIGH EFFORT (L3 Escalation)
-        # -------------------------------------------------------------
+    def _classify_l3_escalation(
+        self,
+        *,
+        text_lower: str,
+        project_id: str,
+        sec_policies: Dict[str, Any],
+    ) -> Optional[TicketClassificationResult]:
+        """Evaluate high-risk L3 escalation conditions (T&C, prohibited perms, Apex/LWC errors, defects, repo tasks)."""
         apex_debug_keywords = ["apex code", "uncaught exception", "nullpointerexception", "trigger failure", "system.assert", "lwc error"]
         has_apex_error = any(k in text_lower for k in apex_debug_keywords)
         prohibited_terms = [p.lower() for p in sec_policies.get("prohibited_permissions_autonomous", ["modify all data", "system administrator"])]
 
-        # Explicit check for Terms & Conditions Changes (Requires Legal/L3 Review)
         has_tc_change = any(k in text_lower for k in ["terms and condition", "terms & condition", "t&c change", "legal disclosure"])
         if has_tc_change:
             return TicketClassificationResult(
@@ -460,11 +425,8 @@ class TicketClassifier:
 
         detected_prohibited = [p for p in prohibited_terms if p in text_lower]
         if detected_prohibited or "modify all data" in text_lower:
-            security_score = 9
-            is_priv_esc = True
             prohibited = detected_prohibited or ["Modify All Data"]
             warning_notes = f"Prohibited admin privilege request detected: {prohibited}. Escalating to Human Engineer."
-
             return TicketClassificationResult(
                 tier="L3",
                 execution_mode="HUMAN_ESCALATE_L3",
@@ -514,7 +476,6 @@ class TicketClassifier:
                 proposed_plan=[]
             )
 
-        # Explicit check for Application Defects / Production Errors / Repo Tasks (Cluster 6 Break-Fix & Code Engineering)
         has_defect_error = any(k in text_lower for k in ["defect", "bug", "incident", "rca", "payment failed", "already exists error", "entity already exists", "trigger failure", "system.assert", "broken"]) or ("error" in text_lower and not any(k in text_lower for k in ["custom field", "add field", "password", "reset"]))
         has_repo_task = (
             any(k in text_lower for k in ["github", "github.com/", "repo", "repository", "git repo", "codebase", "pull request"])
@@ -553,11 +514,92 @@ class TicketClassifier:
                 ),
                 proposed_plan=[]
             )
+        return None
 
-        # -------------------------------------------------------------
-        # 2. EVALUATE MEDIUM SECURITY / MEDIUM EFFORT (L2 Warning Pop-Up Gate)
-        # -------------------------------------------------------------
-        # Check non-L1 categories: Financial Product Enablement, ISO Country Code, CLM/DocuSign, User Lifecycle
+    def _extract_l2_perm_set_steps(
+        self,
+        *,
+        combined_text: str,
+        summary: str,
+        project_id: str,
+        issue_key: str,
+    ) -> List[ResolutionStep]:
+        """Extract user email and permission set name for L2 IAM proposals."""
+        user_email = None
+        email_match = re.search(r'([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', combined_text)
+        if email_match:
+            user_email = email_match.group(1).strip()
+        else:
+            user_match = re.search(r'Username:\s*([^\s\n\r]+)', combined_text, re.IGNORECASE)
+            if user_match:
+                user_email = user_match.group(1).strip()
+
+        perm_set = None
+        ps_match1 = re.search(r'(?:requested permission set(?:\(s\))?|permission set(?:\(s\))?)\s*:\s*([A-Za-z0-9\-_ ]+?)\s*(?:–|—|-|\n|Notes|$)', combined_text, re.IGNORECASE)
+        if ps_match1:
+            cand = ps_match1.group(1).strip()
+            if cand.lower() not in ["the following", "following", "none", "to", "for"]:
+                perm_set = cand
+
+        if not perm_set:
+            ps_match2 = re.search(r'permission set:\s*([A-Za-z0-9\-_ ]+?)\s*(?:–|—|-|\n|$)', summary, re.IGNORECASE)
+            if ps_match2:
+                cand = ps_match2.group(1).strip()
+                if cand.lower() not in ["the following", "following", "none"]:
+                    perm_set = cand
+
+        if not perm_set or not user_email:
+            try:
+                from app.services.access_extractor_service import access_extractor_service
+                req = access_extractor_service.parse_structured_template(combined_text)
+                if req:
+                    if not perm_set and req.permission_sets_add:
+                        valid_perms = [p for p in req.permission_sets_add if p.lower() not in ["following", "the following", "to", "for"]]
+                        if valid_perms:
+                            perm_set = valid_perms[0]
+                    if not user_email and req.user_email:
+                        user_email = req.user_email
+            except Exception as ex_ext:
+                logger.warning(f"Fallback access extraction failed: {ex_ext}")
+
+        return [
+            ResolutionStep(
+                step_number=1,
+                target_system="Salesforce",
+                action="ASSIGN_PERM_SET",
+                object_name="PermissionSetAssignment",
+                payload={
+                    "permission_set": perm_set,
+                    "permission_set_name": perm_set,
+                    "username_or_email": user_email,
+                    "email": user_email,
+                    "project_id": project_id,
+                    "issue_key": issue_key
+                },
+                risk_level="MEDIUM"
+            ),
+            ResolutionStep(
+                step_number=2,
+                target_system="Jira",
+                action="POST_AUDIT_LOG",
+                object_name="JiraIssue",
+                payload={"issue_key": issue_key},
+                risk_level="LOW"
+            )
+        ]
+
+    def _classify_l2_gated(
+        self,
+        *,
+        ticket: Dict[str, Any],
+        issue_key: str,
+        summary: str,
+        combined_text: str,
+        text_lower: str,
+        project_id: str,
+        has_sheet_attachment: bool,
+    ) -> Optional[TicketClassificationResult]:
+        """Evaluate medium-risk L2 gated operations (IAM, DDL, bulk data, product/country ref)."""
         has_financial_product = any(k in text_lower for k in ["employee saver", "saver enablement", "product enablement", "remove product from service", "personal premium demand"])
         has_iso_country = any(k in text_lower for k in ["iso country code", "country code update", "swift country"])
         has_clm_docusign = any(k in text_lower for k in ["docusign", "clm access", "contract lifecycle management"])
@@ -569,203 +611,90 @@ class TicketClassifier:
         has_cycle_plan = any(k in text_lower for k in ["cycle plan", "cycle_plan", "excel sheet", "target record", "attached excel"])
         has_bulk = has_sheet_attachment or has_cycle_plan or any(k in text_lower for k in ["bulk insert", "bulk upload", "data loader", "batch import", "csv ingestion"])
 
-        if has_perm_set or has_ddl or has_bulk or has_financial_product or has_iso_country:
-            security_score = 7 if (has_financial_product or has_iso_country) else (6 if has_perm_set else 4)
-            agent_effort_score = 5
-            is_ddl = has_ddl
-            is_priv_esc = has_perm_set or has_clm_docusign
+        if not (has_perm_set or has_ddl or has_bulk or has_financial_product or has_iso_country):
+            return None
 
-            target_obj = "Product2" if has_financial_product else ("ReferenceData" if has_iso_country else ("CustomField" if has_ddl else ("Cycle_Plan__c, Cycle_Plan_Target__c" if has_cycle_plan else ("PermissionSet" if has_perm_set else "Account"))))
+        security_score = 7 if (has_financial_product or has_iso_country) else (6 if has_perm_set else 4)
+        agent_effort_score = 5
+        is_ddl = has_ddl
+        is_priv_esc = has_perm_set or has_clm_docusign
 
-            warning_msg = (
-                f"[COMPLIANCE WARNING] Product/Country Reference Data modification on project '{project_id}'."
-                if (has_financial_product or has_iso_country)
-                else (f"[SECURITY WARNING] Modifying schema/permission set on project '{project_id}'."
-                      if has_perm_set or has_ddl else f"[BULK DATA INGESTION] Ingesting Cycle Plan Excel records into project '{project_id}'.")
+        target_obj = "Product2" if has_financial_product else ("ReferenceData" if has_iso_country else ("CustomField" if has_ddl else ("Cycle_Plan__c, Cycle_Plan_Target__c" if has_cycle_plan else ("PermissionSet" if has_perm_set else "Account"))))
+
+        warning_msg = (
+            f"[COMPLIANCE WARNING] Product/Country Reference Data modification on project '{project_id}'."
+            if (has_financial_product or has_iso_country)
+            else (f"[SECURITY WARNING] Modifying schema/permission set on project '{project_id}'."
+                  if has_perm_set or has_ddl else f"[BULK DATA INGESTION] Ingesting Cycle Plan Excel records into project '{project_id}'.")
+        )
+
+        if has_financial_product:
+            proposed_steps = [ResolutionStep(step_number=1, target_system="Salesforce", action="PATCH_RECORD", object_name="Product2", payload={"action": "update_product_enablement", "project_id": project_id}, risk_level="HIGH")]
+        elif has_iso_country:
+            proposed_steps = [ResolutionStep(step_number=1, target_system="Salesforce", action="PATCH_RECORD", object_name="ISO_Country_Code__c", payload={"action": "update_iso_reference", "project_id": project_id}, risk_level="HIGH")]
+        elif has_perm_set:
+            proposed_steps = self._extract_l2_perm_set_steps(
+                combined_text=combined_text, summary=summary, project_id=project_id, issue_key=issue_key
             )
-
-            proposed_steps = []
-            if has_financial_product:
-                proposed_steps = [
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="PATCH_RECORD",
-                        object_name="Product2",
-                        payload={"action": "update_product_enablement", "project_id": project_id},
-                        risk_level="HIGH"
-                    )
-                ]
-            elif has_iso_country:
-                proposed_steps = [
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="PATCH_RECORD",
-                        object_name="ISO_Country_Code__c",
-                        payload={"action": "update_iso_reference", "project_id": project_id},
-                        risk_level="HIGH"
-                    )
-                ]
-            elif has_perm_set:
-                # Extract username or email
-                user_email = None
-                email_match = re.search(r'([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', combined_text)
-                if email_match:
-                    user_email = email_match.group(1).strip()
-                else:
-                    user_match = re.search(r'Username:\s*([^\s\n\r]+)', combined_text, re.IGNORECASE)
-                    if user_match:
-                        user_email = user_match.group(1).strip()
-
-                # Extract permission set name
-                perm_set = None
-                ps_match1 = re.search(r'(?:requested permission set(?:\(s\))?|permission set(?:\(s\))?)\s*:\s*([A-Za-z0-9\-_ ]+?)\s*(?:–|—|-|\n|Notes|$)', combined_text, re.IGNORECASE)
-                if ps_match1:
-                    cand = ps_match1.group(1).strip()
-                    if cand.lower() not in ["the following", "following", "none", "to", "for"]:
-                        perm_set = cand
-
-                if not perm_set:
-                    ps_match2 = re.search(r'permission set:\s*([A-Za-z0-9\-_ ]+?)\s*(?:–|—|-|\n|$)', summary, re.IGNORECASE)
-                    if ps_match2:
-                        cand = ps_match2.group(1).strip()
-                        if cand.lower() not in ["the following", "following", "none"]:
-                            perm_set = cand
-
-                if not perm_set or not user_email:
-                    try:
-                        from app.services.access_extractor_service import access_extractor_service
-                        req = access_extractor_service.parse_structured_template(combined_text)
-                        if req:
-                            if not perm_set and req.permission_sets_add:
-                                valid_perms = [p for p in req.permission_sets_add if p.lower() not in ["following", "the following", "to", "for"]]
-                                if valid_perms:
-                                    perm_set = valid_perms[0]
-                            if not user_email and req.user_email:
-                                user_email = req.user_email
-                    except Exception as ex_ext:
-                        logger.warning(f"Fallback access extraction failed: {ex_ext}")
-
-                proposed_steps = [
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="ASSIGN_PERM_SET",
-                        object_name="PermissionSetAssignment",
-                        payload={
-                            "permission_set": perm_set,
-                            "permission_set_name": perm_set,
-                            "username_or_email": user_email,
-                            "email": user_email,
-                            "project_id": project_id,
-                            "issue_key": issue_key
-                        },
-                        risk_level="MEDIUM"
-                    ),
-                    ResolutionStep(
-                        step_number=2,
-                        target_system="Jira",
-                        action="POST_AUDIT_LOG",
-                        object_name="JiraIssue",
-                        payload={"issue_key": issue_key},
-                        risk_level="LOW"
-                    )
-                ]
-
-            elif has_ddl:
-                field_match = re.search(r"([a-zA-Z0-9_]+__c)", combined_text)
-                field_name = field_match.group(1) if field_match else "Custom_Field__c"
-                proposed_steps = [
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="TOOLING_DDL_FIELD",
-                        object_name=target_obj,
-                        payload={"field_name": field_name, "project_id": project_id},
-                        risk_level="HIGH"
-                    ),
-                    ResolutionStep(
-                        step_number=2,
-                        target_system="Salesforce",
-                        action="VALIDATE_SCHEMA",
-                        object_name=target_obj,
-                        payload={"field_name": field_name},
-                        risk_level="MEDIUM"
-                    )
-                ]
-            elif has_cycle_plan or has_bulk:
-                dyn_steps = self._build_spreadsheet_plan(issue_key, ticket)
-                if dyn_steps:
-                    proposed_steps = dyn_steps
-                else:
-                    proposed_steps = [
-                        ResolutionStep(
-                            step_number=1,
-                            target_system="Salesforce",
-                            action="PARSE_EXCEL_SHEET",
-                            object_name="Cycle_Plan__c, Cycle_Plan_Target__c",
-                            payload={"source": "Attached Excel Data"},
-                            risk_level="MEDIUM"
-                        ),
-                        ResolutionStep(
-                            step_number=2,
-                            target_system="Salesforce",
-                            action="CREATE_RECORD",
-                            object_name="Cycle_Plan_Target__c",
-                            payload={"mode": "batch_create"},
-                            risk_level="LOW"
-                        )
-                    ]
-            else:
-                proposed_steps = [
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="BULK_INSERT",
-                        object_name="Account",
-                        payload={"source": "Jira Attachment", "mode": "batch_upsert"},
-                        risk_level="HIGH"
-                    )
-                ]
-
-            from app.services.policy import policy_engine
-            ops_list = [
-                s.model_dump() if hasattr(s, "model_dump") else s.dict()
-                for s in proposed_steps
+        elif has_ddl:
+            field_match = re.search(r"([a-zA-Z0-9_]+__c)", combined_text)
+            field_name = field_match.group(1) if field_match else "Custom_Field__c"
+            proposed_steps = [
+                ResolutionStep(step_number=1, target_system="Salesforce", action="TOOLING_DDL_FIELD", object_name=target_obj, payload={"field_name": field_name, "project_id": project_id}, risk_level="HIGH"),
+                ResolutionStep(step_number=2, target_system="Salesforce", action="VALIDATE_SCHEMA", object_name=target_obj, payload={"field_name": field_name}, risk_level="MEDIUM"),
             ]
-            policy_tier_info = policy_engine.determine_tier_from_operations(ops_list)
+        elif has_cycle_plan or has_bulk:
+            dyn_steps = self._build_spreadsheet_plan(issue_key, ticket)
+            proposed_steps = dyn_steps or [
+                ResolutionStep(step_number=1, target_system="Salesforce", action="PARSE_EXCEL_SHEET", object_name="Cycle_Plan__c, Cycle_Plan_Target__c", payload={"source": "Attached Excel Data"}, risk_level="MEDIUM"),
+                ResolutionStep(step_number=2, target_system="Salesforce", action="CREATE_RECORD", object_name="Cycle_Plan_Target__c", payload={"mode": "batch_create"}, risk_level="LOW"),
+            ]
+        else:
+            proposed_steps = [
+                ResolutionStep(step_number=1, target_system="Salesforce", action="BULK_INSERT", object_name="Account", payload={"source": "Jira Attachment", "mode": "batch_upsert"}, risk_level="HIGH")
+            ]
 
-            target_objs_list = [o.strip() for o in target_obj.split(",") if o.strip()] if isinstance(target_obj, str) else [target_obj]
+        from app.services.policy import policy_engine
+        ops_list = [s.model_dump() if hasattr(s, "model_dump") else s.dict() for s in proposed_steps]
+        policy_tier_info = policy_engine.determine_tier_from_operations(ops_list)
+        target_objs_list = [o.strip() for o in target_obj.split(",") if o.strip()] if isinstance(target_obj, str) else [target_obj]
 
-            return TicketClassificationResult(
-                tier=policy_tier_info["tier"],
-                execution_mode=policy_tier_info["execution_mode"],
-                is_complex=policy_tier_info["is_complex"],
-                complexity_reason=policy_tier_info["reason"],
-                confidence_score=0.96,
-                target_objects=target_objs_list,
-                project_id=project_id,
-                security_eval=SecurityEvaluation(
-                    security_risk_score=security_score,
-                    is_privilege_escalation=is_priv_esc,
-                    is_ddl_mutation=is_ddl,
-                    prohibited_actions_detected=[],
-                    security_warning_notes=warning_msg
-                ),
-                agent_effort_eval=AgentEffortEvaluation(
-                    agent_effort_score=agent_effort_score,
-                    step_count=len(proposed_steps),
-                    requires_sandbox_dry_run=True,
-                    requires_log_diagnostics=False
-                ),
-                proposed_plan=proposed_steps
-            )
+        return TicketClassificationResult(
+            tier=policy_tier_info["tier"],
+            execution_mode=policy_tier_info["execution_mode"],
+            is_complex=policy_tier_info["is_complex"],
+            complexity_reason=policy_tier_info["reason"],
+            confidence_score=0.96,
+            target_objects=target_objs_list,
+            project_id=project_id,
+            security_eval=SecurityEvaluation(
+                security_risk_score=security_score,
+                is_privilege_escalation=is_priv_esc,
+                is_ddl_mutation=is_ddl,
+                prohibited_actions_detected=[],
+                security_warning_notes=warning_msg
+            ),
+            agent_effort_eval=AgentEffortEvaluation(
+                agent_effort_score=agent_effort_score,
+                step_count=len(proposed_steps),
+                requires_sandbox_dry_run=True,
+                requires_log_diagnostics=False
+            ),
+            proposed_plan=proposed_steps
+        )
 
-        # -------------------------------------------------------------
-        # 3. EVALUATE LOW SECURITY / LOW EFFORT (L1 Autonomous Execution)
-        # -------------------------------------------------------------
-        # Password reset, lead capture, routine support case
+    def _classify_l1_or_object_fallback(
+        self,
+        *,
+        issue_key: str,
+        summary: str,
+        description: str,
+        combined_text: str,
+        text_lower: str,
+        project_id: str,
+        project_config: Dict[str, Any],
+    ) -> TicketClassificationResult:
+        """Evaluate L1 autonomous intents, detected Salesforce object CRUD, or safe fallback."""
         if "password" in text_lower or "reset" in text_lower or "unlock" in text_lower:
             return TicketClassificationResult(
                 tier="L1",
@@ -775,32 +704,11 @@ class TicketClassifier:
                 confidence_score=0.98,
                 target_objects=["User"],
                 project_id=project_id,
-                security_eval=SecurityEvaluation(
-                    security_risk_score=2,
-                    is_privilege_escalation=False,
-                    is_ddl_mutation=False,
-                    prohibited_actions_detected=[],
-                    security_warning_notes=None
-                ),
-                agent_effort_eval=AgentEffortEvaluation(
-                    agent_effort_score=2,
-                    step_count=1,
-                    requires_sandbox_dry_run=False,
-                    requires_log_diagnostics=False
-                ),
-                proposed_plan=[
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="PATCH_RECORD",
-                        object_name="User",
-                        payload={"action": "reset_password", "project_id": project_id},
-                        risk_level="LOW"
-                    )
-                ]
+                security_eval=SecurityEvaluation(security_risk_score=2, is_privilege_escalation=False, is_ddl_mutation=False, prohibited_actions_detected=[], security_warning_notes=None),
+                agent_effort_eval=AgentEffortEvaluation(agent_effort_score=2, step_count=1, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+                proposed_plan=[ResolutionStep(step_number=1, target_system="Salesforce", action="PATCH_RECORD", object_name="User", payload={"action": "reset_password", "project_id": project_id}, risk_level="LOW")]
             )
 
-        # Check explicit Case intent (Hard Rule R1)
         explicit_case = any(kw in text_lower for kw in ["create a case", "create case", "open a case", "open case", "new case", "salesforce case", "support case"])
         if explicit_case:
             return TicketClassificationResult(
@@ -811,31 +719,12 @@ class TicketClassifier:
                 confidence_score=0.95,
                 target_objects=["Case"],
                 project_id=project_id,
-                security_eval=SecurityEvaluation(
-                    security_risk_score=2,
-                    is_privilege_escalation=False,
-                    is_ddl_mutation=False,
-                    prohibited_actions_detected=[],
-                    security_warning_notes=None
-                ),
-                agent_effort_eval=AgentEffortEvaluation(
-                    agent_effort_score=2,
-                    step_count=1,
-                    requires_sandbox_dry_run=False,
-                    requires_log_diagnostics=False
-                ),
-                proposed_plan=[
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="CREATE_RECORD",
-                        object_name="Case",
-                        payload={"Subject": summary, "Origin": "Jira Webhook", "project_id": project_id},
-                        risk_level="LOW"
-                    )
-                ]
+                security_eval=SecurityEvaluation(security_risk_score=2, is_privilege_escalation=False, is_ddl_mutation=False, prohibited_actions_detected=[], security_warning_notes=None),
+                agent_effort_eval=AgentEffortEvaluation(agent_effort_score=2, step_count=1, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+                proposed_plan=[ResolutionStep(step_number=1, target_system="Salesforce", action="CREATE_RECORD", object_name="Case", payload={"Subject": summary, "Origin": "Jira Webhook", "project_id": project_id}, risk_level="LOW")]
             )
-        elif "lead" in text_lower:
+
+        if "lead" in text_lower:
             return TicketClassificationResult(
                 tier="L1",
                 execution_mode="AUTONOMOUS_L1",
@@ -844,227 +733,194 @@ class TicketClassifier:
                 confidence_score=0.95,
                 target_objects=["Lead"],
                 project_id=project_id,
-                security_eval=SecurityEvaluation(
-                    security_risk_score=2,
-                    is_privilege_escalation=False,
-                    is_ddl_mutation=False,
-                    prohibited_actions_detected=[],
-                    security_warning_notes=None
-                ),
-                agent_effort_eval=AgentEffortEvaluation(
-                    agent_effort_score=2,
-                    step_count=1,
-                    requires_sandbox_dry_run=False,
-                    requires_log_diagnostics=False
-                ),
-                proposed_plan=[
-                    ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="CREATE_RECORD",
-                        object_name="Lead",
-                        payload={"LastName": summary, "Company": "Enterprise Inbound", "Origin": "Jira Webhook", "project_id": project_id},
-                        risk_level="LOW"
-                    )
-                ]
+                security_eval=SecurityEvaluation(security_risk_score=2, is_privilege_escalation=False, is_ddl_mutation=False, prohibited_actions_detected=[], security_warning_notes=None),
+                agent_effort_eval=AgentEffortEvaluation(agent_effort_score=2, step_count=1, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+                proposed_plan=[ResolutionStep(step_number=1, target_system="Salesforce", action="CREATE_RECORD", object_name="Lead", payload={"LastName": summary, "Company": "Enterprise Inbound", "Origin": "Jira Webhook", "project_id": project_id}, risk_level="LOW")]
             )
-        else:
-            # Check if target Salesforce objects are detected (e.g. Account, Contact, Opportunity, Custom Object)
-            detected_objs = self.extract_target_salesforce_objects(combined_text, project_config)
-            if detected_objs:
-                target_obj = detected_objs[0]
-                # "Grant ... Edit Access" is a permissions request, NOT an update to an existing record.
-                # Never let it fall through to PATCH/CREATE_RECORD; hand it to a human with a clear reason.
-                if _any_word(text_lower, ["grant", "permission", "permissions", "field access", "edit access", "read access", "required access", "field level security", "fls"]):
+
+        detected_objs = self.extract_target_salesforce_objects(combined_text, project_config)
+        if detected_objs:
+            target_obj = detected_objs[0]
+            if _any_word(text_lower, ["grant", "permission", "permissions", "field access", "edit access", "read access", "required access", "field level security", "fls"]):
+                return TicketClassificationResult(
+                    tier="L3",
+                    execution_mode="HUMAN_ESCALATE_L3",
+                    is_complex=True,
+                    complexity_reason=f"Access / field-permission request on {target_obj}; this is changed through Profile or Permission Set settings by an administrator, not by editing a record.",
+                    confidence_score=0.8,
+                    target_objects=[target_obj],
+                    project_id=project_id,
+                    security_eval=SecurityEvaluation(security_risk_score=5, is_privilege_escalation=False, is_ddl_mutation=False, prohibited_actions_detected=[], security_warning_notes="Access change requires administrator review."),
+                    agent_effort_eval=AgentEffortEvaluation(agent_effort_score=3, step_count=1, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+                    proposed_plan=[]
+                )
+
+            is_update = any(w in text_lower for w in ["update", "edit", "change", "modify", "patch"])
+            if is_update:
+                update_fields = {}
+                field_candidates = [
+                    "BillingStreet", "BillingCity", "BillingState", "BillingPostalCode",
+                    "BillingCountry", "Phone", "Website", "Description", "Type",
+                    "Industry", "AnnualRevenue", "Email", "FirstName", "LastName", "Title"
+                ]
+                for f_name in field_candidates:
+                    m_f = re.search(rf"\b{f_name}\s*[:=]\s*([^\n\r]+)", description, re.IGNORECASE)
+                    if m_f:
+                        val = re.sub(r"\s+(?:Agent|Please|Note|The\s+agent).*$", "", m_f.group(1).strip(), flags=re.IGNORECASE).strip()
+                        update_fields[f_name] = val
+
+                search_name = None
+                name_patterns = [
+                    r'named\s+["\']([^"\'\r\n]+)["\']',
+                    rf'{target_obj}\s+named\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                    r'\bnamed\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                    rf'\b{target_obj}\s*(?:Name)?\s*[:=]\s*["\']?([A-Za-z0-9 &._-]+?)["\']?(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
+                    rf'(?:update|edit|patch|modify)\s+(?:the\s+)?{target_obj}\s+["\']([^"\'\r\n]+)["\']',
+                    rf'(?:update|edit|patch|modify)\s+(?:the\s+)?{target_obj}\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)'
+                ]
+                bad_words = {"the", "an", "a", "record", "records", "object", "details", "fields", "information", "info", "data", "profile", "settings", "please", "update", "edit", "modify", "patch"}
+                for pat in name_patterns:
+                    m_cand = re.search(pat, combined_text, re.IGNORECASE)
+                    if m_cand:
+                        cand_val = m_cand.group(1).strip()
+                        words = [w.lower() for w in cand_val.split()]
+                        if cand_val and len(words) <= 6 and not any(w in bad_words for w in words):
+                            search_name = cand_val
+                            break
+
+                if not search_name:
                     return TicketClassificationResult(
                         tier="L3",
                         execution_mode="HUMAN_ESCALATE_L3",
                         is_complex=True,
-                        complexity_reason=f"Access / field-permission request on {target_obj}; this is changed through Profile or Permission Set settings by an administrator, not by editing a record.",
-                        confidence_score=0.8,
+                        complexity_reason=f"Target {target_obj} record name could not be identified from ticket text. Escalated for human clarification.",
+                        confidence_score=0.4,
                         target_objects=[target_obj],
                         project_id=project_id,
-                        security_eval=SecurityEvaluation(
-                            security_risk_score=5,
-                            is_privilege_escalation=False,
-                            is_ddl_mutation=False,
-                            prohibited_actions_detected=[],
-                            security_warning_notes="Access change requires administrator review."
-                        ),
-                        agent_effort_eval=AgentEffortEvaluation(
-                            agent_effort_score=3,
-                            step_count=1,
-                            requires_sandbox_dry_run=False,
-                            requires_log_diagnostics=False
-                        ),
+                        security_eval=SecurityEvaluation(security_risk_score=3, is_privilege_escalation=False, is_ddl_mutation=False, prohibited_actions_detected=[], security_warning_notes="Missing target record identifier."),
+                        agent_effort_eval=AgentEffortEvaluation(agent_effort_score=3, step_count=1, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
                         proposed_plan=[]
                     )
-                is_update = any(w in text_lower for w in ["update", "edit", "change", "modify", "patch"])
-                if is_update:
-                    update_fields = {}
-                    field_candidates = [
-                        "BillingStreet", "BillingCity", "BillingState", "BillingPostalCode",
-                        "BillingCountry", "Phone", "Website", "Description", "Type",
-                        "Industry", "AnnualRevenue", "Email", "FirstName", "LastName", "Title"
-                    ]
-                    for f_name in field_candidates:
-                        m_f = re.search(rf"\b{f_name}\s*[:=]\s*([^\n\r]+)", description, re.IGNORECASE)
-                        if m_f:
-                            val = m_f.group(1).strip()
-                            val = re.sub(r"\s+(?:Agent|Please|Note|The\s+agent).*$", "", val, flags=re.IGNORECASE).strip()
-                            update_fields[f_name] = val
 
-                    search_name = None
-                    name_patterns = [
-                        r'named\s+["\']([^"\'\r\n]+)["\']',
-                        rf'{target_obj}\s+named\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
-                        r'\bnamed\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
-                        rf'\b{target_obj}\s*(?:Name)?\s*[:=]\s*["\']?([A-Za-z0-9 &._-]+?)["\']?(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)',
-                        rf'(?:update|edit|patch|modify)\s+(?:the\s+)?{target_obj}\s+["\']([^"\'\r\n]+)["\']',
-                        rf'(?:update|edit|patch|modify)\s+(?:the\s+)?{target_obj}\s+([A-Za-z0-9 &._-]+?)(?:\s+(?:with|to|in|at|using|and|having|set|where)\b|[\r\n,.;]|$)'
-                    ]
-                    bad_words = {"the", "an", "a", "record", "records", "object", "details", "fields", "information", "info", "data", "profile", "settings", "please", "update", "edit", "modify", "patch"}
-                    for pat in name_patterns:
-                        m_cand = re.search(pat, combined_text, re.IGNORECASE)
-                        if m_cand:
-                            cand_val = m_cand.group(1).strip()
-                            words = [w.lower() for w in cand_val.split()]
-                            if cand_val and len(words) <= 6 and not any(w in bad_words for w in words):
-                                search_name = cand_val
-                                break
+                proposed_step = ResolutionStep(
+                    step_number=1,
+                    target_system="Salesforce",
+                    action="PATCH_RECORD",
+                    object_name=target_obj,
+                    payload={"action": "update", "object_name": target_obj, "search_field": "Name", "search_value": search_name, "update_fields": update_fields or {"Description": f"Updated via Jira {issue_key}"}, "project_id": project_id},
+                    risk_level="MEDIUM"
+                )
+                return TicketClassificationResult(
+                    tier="L2",
+                    execution_mode="WARNING_POPUP_L2",
+                    is_complex=True,
+                    complexity_reason=f"Update operation on existing {target_obj} record.",
+                    confidence_score=0.95,
+                    target_objects=[target_obj],
+                    project_id=project_id,
+                    security_eval=SecurityEvaluation(security_risk_score=5, is_privilege_escalation=False, is_ddl_mutation=False, prohibited_actions_detected=[], security_warning_notes=f"Updating existing {target_obj} record requires human review."),
+                    agent_effort_eval=AgentEffortEvaluation(agent_effort_score=4, step_count=1, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+                    proposed_plan=[proposed_step]
+                )
 
-                    if not search_name:
-                        return TicketClassificationResult(
-                            tier="L3",
-                            execution_mode="HUMAN_ESCALATE_L3",
-                            is_complex=True,
-                            complexity_reason=f"Target {target_obj} record name could not be identified from ticket text. Escalated for human clarification.",
-                            confidence_score=0.4,
-                            target_objects=[target_obj],
-                            project_id=project_id,
-                            security_eval=SecurityEvaluation(
-                                security_risk_score=3,
-                                is_privilege_escalation=False,
-                                is_ddl_mutation=False,
-                                prohibited_actions_detected=[],
-                                security_warning_notes="Missing target record identifier."
-                            ),
-                            agent_effort_eval=AgentEffortEvaluation(
-                                agent_effort_score=3,
-                                step_count=1,
-                                requires_sandbox_dry_run=False,
-                                requires_log_diagnostics=False
-                            ),
-                            proposed_plan=[]
-                        )
-
-                    proposed_step = ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="PATCH_RECORD",
-                        object_name=target_obj,
-                        payload={
-                            "action": "update",
-                            "object_name": target_obj,
-                            "search_field": "Name",
-                            "search_value": search_name,
-                            "update_fields": update_fields or {"Description": f"Updated via Jira {issue_key}"},
-                            "project_id": project_id
-                        },
-                        risk_level="MEDIUM"
-                    )
-                    return TicketClassificationResult(
-                        tier="L2",
-                        execution_mode="WARNING_POPUP_L2",
-                        is_complex=True,
-                        complexity_reason=f"Update operation on existing {target_obj} record.",
-                        confidence_score=0.95,
-                        target_objects=[target_obj],
-                        project_id=project_id,
-                        security_eval=SecurityEvaluation(
-                            security_risk_score=5,
-                            is_privilege_escalation=False,
-                            is_ddl_mutation=False,
-                            prohibited_actions_detected=[],
-                            security_warning_notes=f"Updating existing {target_obj} record requires human review."
-                        ),
-                        agent_effort_eval=AgentEffortEvaluation(
-                            agent_effort_score=4,
-                            step_count=1,
-                            requires_sandbox_dry_run=False,
-                            requires_log_diagnostics=False
-                        ),
-                        proposed_plan=[proposed_step]
-                    )
-                else:
-                    proposed_step = ResolutionStep(
-                        step_number=1,
-                        target_system="Salesforce",
-                        action="CREATE_RECORD",
-                        object_name=target_obj,
-                        payload={
-                            "Name": summary[:80],
-                            "Description": description[:32000],
-                            "project_id": project_id
-                        },
-                        risk_level="LOW"
-                    )
-                    return TicketClassificationResult(
-                        tier="L1" if target_obj in ["Account", "Contact"] else "L2",
-                        execution_mode="AUTONOMOUS_L1" if target_obj in ["Account", "Contact"] else "WARNING_POPUP_L2",
-                        is_complex=target_obj not in ["Account", "Contact"],
-                        complexity_reason=f"Standard {target_obj} Record Operation.",
-                        confidence_score=0.90,
-                        target_objects=[target_obj],
-                        project_id=project_id,
-                        security_eval=SecurityEvaluation(
-                            security_risk_score=3,
-                            is_privilege_escalation=False,
-                            is_ddl_mutation=False,
-                            prohibited_actions_detected=[],
-                            security_warning_notes=None
-                        ),
-                        agent_effort_eval=AgentEffortEvaluation(
-                            agent_effort_score=3,
-                            step_count=1,
-                            requires_sandbox_dry_run=False,
-                            requires_log_diagnostics=False
-                        ),
-                        proposed_plan=[proposed_step]
-                    )
-
-            # Unrecognized intent fallback: Provide executable inspection step rather than empty plan
-            fallback_step = ResolutionStep(
+            proposed_step = ResolutionStep(
                 step_number=1,
                 target_system="Salesforce",
-                action="VALIDATE_SCHEMA",
-                object_name="Account",
-                payload={"query": summary, "project_id": project_id},
+                action="CREATE_RECORD",
+                object_name=target_obj,
+                payload={"Name": summary[:80], "Description": description[:32000], "project_id": project_id},
                 risk_level="LOW"
             )
             return TicketClassificationResult(
-                tier="L2",
-                execution_mode="WARNING_POPUP_L2",
-                is_complex=True,
-                complexity_reason="Unclassified ticket intent: Requires human review & validation.",
-                confidence_score=0.5,
-                target_objects=["Account"],
+                tier="L1" if target_obj in ["Account", "Contact"] else "L2",
+                execution_mode="AUTONOMOUS_L1" if target_obj in ["Account", "Contact"] else "WARNING_POPUP_L2",
+                is_complex=target_obj not in ["Account", "Contact"],
+                complexity_reason=f"Standard {target_obj} Record Operation.",
+                confidence_score=0.90,
+                target_objects=[target_obj],
                 project_id=project_id,
-                security_eval=SecurityEvaluation(
-                    security_risk_score=5,
-                    is_privilege_escalation=False,
-                    is_ddl_mutation=False,
-                    prohibited_actions_detected=[],
-                    security_warning_notes="Unrecognized ticket intent requiring planner validation."
-                ),
-                agent_effort_eval=AgentEffortEvaluation(
-                    agent_effort_score=5,
-                    step_count=1,
-                    requires_sandbox_dry_run=False,
-                    requires_log_diagnostics=False
-                ),
-                proposed_plan=[fallback_step]
+                security_eval=SecurityEvaluation(security_risk_score=3, is_privilege_escalation=False, is_ddl_mutation=False, prohibited_actions_detected=[], security_warning_notes=None),
+                agent_effort_eval=AgentEffortEvaluation(agent_effort_score=3, step_count=1, requires_sandbox_dry_run=False, requires_log_diagnostics=False),
+                proposed_plan=[proposed_step]
             )
+
+        fallback_step = ResolutionStep(step_number=1, target_system="Salesforce", action="VALIDATE_SCHEMA", object_name="Account", payload={"query": summary, "project_id": project_id}, risk_level="LOW")
+        return TicketClassificationResult(
+            tier="L2",
+            execution_mode="WARNING_POPUP_L2",
+            is_complex=True,
+            complexity_reason="Unclassified ticket intent: Requires human review & validation.",
+            confidence_score=0.5,
+            target_objects=["Account"],
+            project_id=project_id,
+            security_eval=SecurityEvaluation(
+                security_risk_score=5,
+                is_privilege_escalation=False,
+                is_ddl_mutation=False,
+                prohibited_actions_detected=[],
+                security_warning_notes="Unrecognized ticket intent requiring planner validation."
+            ),
+            agent_effort_eval=AgentEffortEvaluation(
+                agent_effort_score=5,
+                step_count=1,
+                requires_sandbox_dry_run=False,
+                requires_log_diagnostics=False
+            ),
+            proposed_plan=[fallback_step]
+        )
+
+    async def _classify_raw(self, ticket: Dict[str, Any], project_id_hint: Optional[str] = None) -> TicketClassificationResult:
+        fields = ticket.get("fields", {}) if "fields" in ticket else ticket
+        summary = fields.get("summary", "") or ticket.get("summary", "")
+        description_raw = fields.get("description", "") or ticket.get("description", "")
+
+        issue_key = (ticket.get("key") or ticket.get("id") or "").upper()
+        project_id = project_context_service.resolve_project_id(project_id_hint or issue_key)
+        project_config = project_context_service.get_project_config(project_id)
+        sec_policies = project_config.get("security_policies", {})
+
+        if isinstance(description_raw, str):
+            description = description_raw
+        elif isinstance(description_raw, (dict, list)):
+            from app.services.jira_service import jira_service
+            description = jira_service.parse_adf_text(description_raw)
+        else:
+            description = str(description_raw or "")
+
+        combined_text = f"{summary}\n{description}".strip()
+        text_lower = combined_text.lower()
+
+        attachments = fields.get("attachment", []) if isinstance(fields, dict) else []
+        has_sheet_attachment = any(
+            att.get("filename", "").lower().endswith((".csv", ".xlsx", ".xls"))
+            for att in attachments if isinstance(att, dict)
+        )
+
+        l3_res = self._classify_l3_escalation(text_lower=text_lower, project_id=project_id, sec_policies=sec_policies)
+        if l3_res:
+            return l3_res
+
+        l2_res = self._classify_l2_gated(
+            ticket=ticket,
+            issue_key=issue_key,
+            summary=summary,
+            combined_text=combined_text,
+            text_lower=text_lower,
+            project_id=project_id,
+            has_sheet_attachment=has_sheet_attachment,
+        )
+        if l2_res:
+            return l2_res
+
+        return self._classify_l1_or_object_fallback(
+            issue_key=issue_key,
+            summary=summary,
+            description=description,
+            combined_text=combined_text,
+            text_lower=text_lower,
+            project_id=project_id,
+            project_config=project_config,
+        )
 
     def _build_spreadsheet_plan(self, issue_key: str, ticket: Dict[str, Any]) -> List[ResolutionStep]:
         import os
