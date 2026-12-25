@@ -474,117 +474,14 @@ async def approve_and_execute_plan(
     """
     Called when an authorized approver/admin approves a pending resolution plan.
     """
-    clean_key = issue_key.upper().strip()
-    client_plan_hash = payload.get("plan_hash", "").strip()
+    from app.services.approval_service import approval_service
 
-    reviewer_id = current_user.get("id")
-    reviewer_email = current_user.get("email")
-
-    staged_plan = approval_store.get_pending_plan(clean_key)
-    if not staged_plan:
-        persisted = await agent_run_store.get_pending_plan(clean_key)
-        if persisted and (persisted.get("operations") or persisted.get("proposed_plan")):
-            try:
-                approval_store.stage_pending_plan(clean_key, persisted)
-                staged_plan = approval_store.get_pending_plan(clean_key)
-            except Exception as e:
-                logger.warning(f"Could not restore plan from agent_run_store for {clean_key}: {e}")
-
-    if not staged_plan:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No staged pending plan found for ticket {clean_key}."
-        )
-
-    if not client_plan_hash:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="plan_hash is required"
-        )
-
-    # Record approval (validates hash & self-approval, sets status APPROVED_EXECUTING)
-    approval_rec = approval_store.record_approval(
-        issue_key=clean_key,
-        reviewer_id=reviewer_id,
-        reviewer_email=reviewer_email,
-        client_plan_hash=client_plan_hash
+    return await approval_service.approve_and_execute_ticket_plan(
+        issue_key=issue_key,
+        reviewer_id=str(current_user.get("id") or ""),
+        reviewer_email=str(current_user.get("email") or ""),
+        client_plan_hash=str(payload.get("plan_hash", "") or ""),
     )
-    agent_run_store.set_plan_approved_sync(clean_key, reviewer_email, client_plan_hash)
-
-    from app.services.policy import set_execution_context
-    set_execution_context(actor="coordinator", env=staged_plan.get("env"), approver=reviewer_email)
-
-    # Execute approved plan through orchestrator
-    exec_result = await agent_orchestrator.execute_approved_plan(staged_plan)
-
-    # Perform Readback Verification (must be explicitly True)
-    is_success = bool(exec_result.get("success", False))
-    is_verified = bool(exec_result.get("verified", False))
-    if "readback" in exec_result:
-        is_verified = bool(exec_result["readback"].get("verified", False))
-
-    # Update lifecycle state in approval_store
-    approval_store.mark_execution_result(clean_key, verified=(is_success and is_verified), exec_result=exec_result)
-
-    if is_success and is_verified:
-        await jira_service.update_status(clean_key, "Resolved")
-        sanitized_summary = (
-            f"✅ **[NexusOps] Resolution Plan Approved & Executed**\n\n"
-            f"| Metric | Detail |\n"
-            f"| :--- | :--- |\n"
-            f"| **Ticket Key** | `{clean_key}` |\n"
-            f"| **Approver** | `{reviewer_email}` |\n"
-            f"| **Plan Hash** | `{approval_rec['plan_hash'][:16]}...` |\n"
-            f"| **Execution Status** | **Success (Verified)** |\n"
-            f"| **Readback Check** | Verified True |\n"
-        )
-        await jira_service.add_comment(clean_key, sanitized_summary)
-        await agent_run_store.mark_plan_executed(clean_key, exec_result)
-        return {
-            "success": True,
-            "status": "success",
-            "issue_key": clean_key,
-            "verified": True,
-            "approver": reviewer_email,
-            "results": exec_result,
-            "sf_id": exec_result.get("sf_id"),
-            "url": exec_result.get("url")
-        }
-    else:
-        # Failure / Unverified path: Transition ticket to Needs Human
-        mismatches = exec_result.get("mismatches")
-        mismatch_str = (
-            "; ".join(str(m) for m in mismatches)
-            if isinstance(mismatches, list)
-            else str(mismatches)
-        ) if mismatches else ""
-        err_reason = (
-            exec_result.get("error")
-            or (f"Readback mismatch: {mismatch_str}" if mismatch_str else "")
-            or (f"Execution status: {exec_result.get('status')}" if exec_result.get("status") else "")
-            or "Execution verification failed."
-        )
-        try:
-            await jira_service.update_status(clean_key, "Needs Human")
-        except Exception:
-            pass
-
-        sanitized_failure = (
-            f"⚠️ **[NexusOps] Execution Unverified - Escalated to Needs Human**\n\n"
-            f"The resolution plan was approved by `{reviewer_email}`, but post-execution verification failed.\n"
-            f"**Reason:** {err_reason}\n\n"
-            f"*Ticket transitioned to Needs Human for manual inspection.*"
-        )
-        await jira_service.add_comment(clean_key, sanitized_failure)
-        await agent_run_store.mark_plan_rejected(clean_key, f"Execution unverified: {err_reason}")
-        approval_store.clear_ticket(clean_key)
-        return {
-            "status": "needs_human",
-            "issue_key": clean_key,
-            "verified": False,
-            "approver": reviewer_email,
-            "error": f"Execution failed / unverified: {err_reason}"
-        }
 
 
 @router.post("/{issue_key}/reject", response_model=Dict[str, Any])

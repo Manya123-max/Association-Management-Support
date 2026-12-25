@@ -197,63 +197,20 @@ async def record_approval_decision(
     Records an approve or reject. The approver is whoever proved who they are, either by
     signing in or through the link addressed to them. A caller can never name someone else.
     """
+    from app.services.approval_service import approval_service
+
     approver_email, method, tenant_id = await _approval_actor(request, request_id)
     current_user = await get_current_user_optional(request) or {}
-    try:
-        result = await approval_request_service.record_decision(
-            request_id=request_id,
-            decision=payload.decision,
-            approver_email=approver_email,
-            tenant_id=tenant_id,
-            comments=payload.comments,
-            expected_plan_hash=payload.expected_plan_hash,
-        )
-        result["decided_via"] = method
-    except PermissionError as e:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-    # An approval unlocks the existing execution gate, then hands the work to the queue so the
-    # approver is not left waiting for Salesforce. They are told when it finishes.
-    if result["status"] == "APPROVED":
-        try:
-            from app.services.approval_store import approval_store
-            approval_store.record_approval(
-                issue_key=result["ticket_id"],
-                reviewer_id=current_user.get("id") or approver_email,
-                reviewer_email=approver_email,
-                client_plan_hash=result["plan_hash"],
-            )
-            result["execution_unlocked"] = True
-        except Exception as e:
-            logger.warning(f"[Approvals] Decision recorded but execution gate not unlocked for {result['ticket_id']}: {e}")
-            result["execution_unlocked"] = False
-            result["warning"] = "Your decision was recorded, but the change was not started. Please open the ticket."
-            return result
-
-        try:
-            from app.services.job_queue_service import job_queue_service
-            queued = await job_queue_service.enqueue_ticket_resolution(
-                result["ticket_id"],
-                task_type="APPROVED_EXECUTION",
-                priority="High",
-                payload={
-                    "approver_email": approver_email,
-                    "requester_email": result.get("requested_by"),
-                    "approval_request_id": result["request_id"],
-                },
-            )
-            result["execution_task_id"] = queued.get("task_id")
-            result["execution_started"] = True
-        except Exception as e:
-            logger.error(f"[Approvals] Could not start the approved change for {result['ticket_id']}: {e}", exc_info=True)
-            result["execution_started"] = False
-            result["warning"] = (
-                "Your approval was recorded, but the change could not be started automatically. "
-                "Please open the ticket."
-            )
-    return result
+    return await approval_service.record_request_decision_and_unlock(
+        request_id=request_id,
+        decision=payload.decision,
+        approver_email=approver_email,
+        tenant_id=tenant_id,
+        reviewer_id=current_user.get("id"),
+        comments=payload.comments,
+        expected_plan_hash=payload.expected_plan_hash,
+        decided_via=method,
+    )
 
 
 @router.post("/request", response_model=Dict[str, Any])
