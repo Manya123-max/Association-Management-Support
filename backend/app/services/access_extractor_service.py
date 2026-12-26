@@ -175,7 +175,7 @@ class AccessExtractorService:
                 "3. Classify family accurately. Families: create_user, reactivate_user, deactivate_user, password_help, change_profile, change_role, "
                 "add_permission_set / remove_permission_set (ONLY when the ticket names an existing permission set to assign/remove), "
                 "field_access (the user wants to read/edit a specific FIELD on an object, e.g. 'let Sharma edit the Rating field on Account' or 'Grant Account Rating Edit Access'; "
-                "fill object_name, field_name and field_access_level Read or Edit; leave permission_sets_add EMPTY because the words describe the request and are not a permission set name), or other.\n"
+                "fill object_name, field_name and field_access_level Read or Edit; leave permission_sets_add EMPTY because the words describe the request and are not a permission set name), problem_report (something the user expects to see or do does not work, and the ticket does not say which setting to change, e.g. a tab, app or button is missing, a record cannot be opened or saved, an error appears; leave every other field empty except the user), or other. A ticket that names the access to give is a request, even if it also says what fails today.\n"
                 "4. Extract exact email, first_name, last_name, profile, role, and permission set lists. Never invent a permission set name that is not literally present as a permission set in the ticket.\n"
                 "5. Do not guess to fill gaps about WHAT must be done. Use `ambiguities` ONLY for doubts that would change the action itself: "
                 "the title and description name different objects or fields, it is unclear who the request is for at all, or read vs edit is unclear. "
