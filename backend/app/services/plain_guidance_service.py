@@ -26,6 +26,8 @@ from app.services.salesforce_service import salesforce_service
 from app.services.jira_service import jira_service
 from app.services.policy import PolicyEngine, PolicyDecision
 from app.services.access_extractor_service import access_extractor_service
+from app.services.guide_verifier import verify_guide
+from app.services.llm_resilience import call_llm, LLMUnavailableError, LLM_UNAVAILABLE_FLAG
 
 logger = logging.getLogger("plain_guidance_service")
 logger.setLevel(logging.INFO)
@@ -76,6 +78,15 @@ class ManualGuideResponse(BaseModel):
     evidence: ManualEvidence
     no_manual: bool = False
     similar_tickets: List[Dict[str, Any]] = Field(default_factory=list)
+    # "ok" | "unavailable": unavailable means the guide could not be generated right now (retry), not that none applies.
+    status: str = "ok"
+    # "verified" | "needs_review" | "unverified": result of checking the guide against the ticket
+    # Questions to settle with the requester before changing anything (reported by the extractor, not written by the guide model)
+    open_questions: List[str] = Field(default_factory=list)
+    verification_status: str = "unverified"
+    verification_issues: List[str] = Field(default_factory=list)
+    unavailable_reason: Optional[str] = None
+    retry_after_seconds: Optional[int] = None
 
 
 MANUAL_GUIDE_TOOL_SCHEMA = {
@@ -182,6 +193,7 @@ MANUAL_GUIDE_TOOL_SCHEMA = {
 class PlainGuidanceService:
     def __init__(self):
         self._cache: Dict[str, Dict[str, Any]] = {}
+        self._short_cache: Dict[str, Any] = {}
         self._historical_cache: Optional[List[Dict[str, Any]]] = None
         self._fallback_kb_path = Path(__file__).resolve().parent / "kb" / "ingested_kb_fallback.json"
 
@@ -205,13 +217,28 @@ class PlainGuidanceService:
 
     def _find_similar_tickets(self, issue_key: str, summary: str, description: str) -> List[Dict[str, Any]]:
         """
-        Finds past similar tickets filtered by Jira space key (or matching category/tokens).
-        Extracts RCA, closing history, and turnaround days.
+        Finds past similar tickets using whole-word token overlap (excluding stopwords)
+        and optional space affinity only when meaningful keyword overlap exists.
         """
         clean_key = (issue_key or "").upper().strip()
         space_key = clean_key.split("-")[0] if "-" in clean_key else ""
+        stopwords = {
+            "this", "that", "with", "from", "have", "will", "would", "could",
+            "should", "need", "needs", "please", "ticket", "issue", "request",
+            "salesforce", "jira", "also", "into", "when", "what", "which",
+            "where", "there", "their", "they", "them", "been", "being", "were",
+            "your", "about", "after", "before", "then", "than", "some", "such",
+            "only", "more", "most", "other", "make", "like", "just", "over",
+        }
         query_text = f"{summary} {description}".lower()
-        query_words = set(w for w in re.findall(r"[a-zA-Z0-9_]{3,}", query_text) if len(w) > 3)
+        query_words = {
+            w for w in re.findall(r"[a-z0-9_]{3,}", query_text)
+            if len(w) >= 4 and w not in stopwords
+        }
+        if not query_words:
+            return []
+
+        min_overlap = 1 if len(query_words) <= 2 else 2
 
         dataset = self._get_historical_dataset()
         scored_matches = []
@@ -227,21 +254,106 @@ class PlainGuidanceService:
             t_rca = (item.get("rca_text") or "").lower()
             t_cat = (item.get("task_category") or "").lower()
 
-            score = 0
-            # Space match bonus
+            corpus_text = f"{t_title} {t_desc} {t_rca} {t_cat}"
+            corpus_words = {
+                w for w in re.findall(r"[a-z0-9_]{3,}", corpus_text)
+                if len(w) >= 4 and w not in stopwords
+            }
+
+            overlap = len(query_words & corpus_words)
+            if overlap < min_overlap:
+                continue
+
+            score = overlap * 3
+            # Space match bonus only after meaningful keyword overlap is verified
             if space_key and (item_space == space_key or tid.startswith(f"{space_key}-")):
-                score += 5
+                score += 2
 
-            # Keyword overlaps
-            text_corpus = f"{t_title} {t_desc} {t_rca} {t_cat}"
-            overlap = sum(1 for w in query_words if w in text_corpus)
-            score += overlap * 2
-
-            if score > 0:
-                scored_matches.append((score, item))
+            scored_matches.append((score, item))
 
         scored_matches.sort(key=lambda x: x[0], reverse=True)
         return [match[1] for match in scored_matches[:10]]
+
+    @staticmethod
+    def _db_enabled() -> bool:
+        import sys
+        return not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False))
+
+    async def _db_get(self, cache_hash: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+        if not self._db_enabled():
+            return None
+        try:
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import GuideCache
+            async with AsyncSessionLocal() as db:
+                row = await db.get(GuideCache, cache_hash)
+                return row.payload if row and row.tenant_id == tenant_id else None
+        except Exception as e:
+            logger.warning(f"Guide cache read skipped: {e}")
+            return None
+
+    async def _db_latest_for_ticket(self, ticket_id: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+        if not self._db_enabled():
+            return None
+        try:
+            from sqlalchemy import select, desc
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import GuideCache
+            async with AsyncSessionLocal() as db:
+                stmt = (select(GuideCache)
+                        .where(GuideCache.ticket_id == ticket_id, GuideCache.tenant_id == tenant_id)
+                        .order_by(desc(GuideCache.created_at)).limit(1))
+                row = (await db.execute(stmt)).scalars().first()
+                return row.payload if row else None
+        except Exception as e:
+            logger.warning(f"Guide cache fallback read skipped: {e}")
+            return None
+
+    async def _db_put(self, cache_hash: str, ticket_id: str, tenant_id: str, payload: Dict[str, Any]) -> None:
+        if not self._db_enabled():
+            return
+        try:
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import GuideCache
+            async with AsyncSessionLocal() as db:
+                row = await db.get(GuideCache, cache_hash)
+                if row:
+                    row.payload = payload
+                else:
+                    db.add(GuideCache(id=cache_hash, tenant_id=tenant_id, ticket_id=ticket_id, payload=payload))
+                await db.commit()
+        except Exception as e:
+            logger.warning(f"Guide cache write skipped: {e}")
+
+    async def _unavailable_or_stale(self, ticket_id: str, tenant_id: str, reason: str) -> Dict[str, Any]:
+        """Prefer the last saved guide for this ticket (marked stale) over an empty 'unavailable' notice."""
+        prev = await self._db_latest_for_ticket(ticket_id, tenant_id)
+        if prev and prev.get("steps"):
+            return {**prev, "status": "stale", "unavailable_reason": reason}
+        return self._unavailable_response(reason)
+
+    def _unavailable_response(self, reason: str) -> Dict[str, Any]:
+        """Not cached: the next request must try again."""
+        from app.config import settings as _s
+        return ManualGuideResponse(
+            summary="The solution guide is temporarily unavailable.",
+            before_you_start=BeforeYouStart(access_needed="", ask_if_missing=""),
+            evidence=ManualEvidence(similar_count=0),
+            no_manual=True,
+            status="unavailable",
+            unavailable_reason=reason,
+            retry_after_seconds=int(_s.llm_circuit_cooldown_seconds),
+        ).model_dump()
+
+    def _load_guidance_knowledge(self) -> str:
+        """Editable domain guidance (plain text) injected into the guide prompt; no code change needed to refine it."""
+        try:
+            path = os.path.join(os.path.dirname(__file__), "..", "kb", "guide_knowledge", "salesforce_access_model.md")
+            with open(os.path.normpath(path), "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception as e:
+            logger.warning(f"Guide knowledge file unavailable: {e}")
+            return ""
 
     def _get_setup_links(self) -> Dict[str, str]:
         """Returns verified Salesforce Lightning Setup deep links."""
@@ -260,17 +372,19 @@ class PlainGuidanceService:
         issue_key: str,
         summary: str,
         description: str,
-        priority: str
+        priority: str,
+        access_req: Optional[Any] = None
     ) -> Dict[str, Any]:
         """Extracts deterministic entities, access attributes, and policy impact."""
         setup_links = self._get_setup_links()
         combined_text = f"{summary}\n{description}"
 
         # 1. Access extractor
-        access_req = access_extractor_service.extract({
-            "fields": {"summary": summary, "description": description},
-            "key": issue_key
-        })
+        if access_req is None:
+            access_req = access_extractor_service.extract({
+                "fields": {"summary": summary, "description": description},
+                "key": issue_key
+            })
 
         person_name = None
         access_name = None
@@ -315,6 +429,17 @@ class PlainGuidanceService:
         needs_approval = False
         approver_role = "A Salesforce administrator"
 
+        field_access = None
+        is_field_access_req = False
+        if access_req and access_req.family == "field_access":
+            field_access = {
+                "object_name": access_req.object_name,
+                "field_name": access_req.field_name,
+                "level": access_req.field_access_level or "Edit",
+            }
+            access_name = None  # a field-permission request has no permission set name
+            is_field_access_req = True
+
         is_access_action = bool(access_name or (access_req and access_req.family in ["add_permission_set", "remove_permission_set", "change_profile", "change_role"]))
         is_user_creation = bool(access_req and access_req.family == "create_user" or "create user" in combined_text.lower() or "create salesforce user" in combined_text.lower() or "new sfdc user" in combined_text.lower())
         is_user_reactivate = bool(access_req and access_req.family == "reactivate_user" or "reactivate" in combined_text.lower())
@@ -339,7 +464,8 @@ class PlainGuidanceService:
             "needs_approval": needs_approval,
             "approver_role": approver_role,
             "setup_links": setup_links,
-            "is_access_action": is_access_action,
+            "field_access": field_access,
+            "is_access_action": is_access_action and not field_access,
             "is_user_creation": is_user_creation,
             "is_user_reactivate": is_user_reactivate,
             "is_user_deactivate": is_user_deactivate,
@@ -353,7 +479,8 @@ class PlainGuidanceService:
         summary: str,
         description: str,
         facts: Dict[str, Any],
-        similar_tickets: List[Dict[str, Any]]
+        similar_tickets: List[Dict[str, Any]],
+        repo_context: Optional[Dict[str, Any]] = None
     ) -> ManualGuideResponse:
         """
         Deterministic, verified generator when Claude is unavailable or for standard operational patterns.
@@ -363,11 +490,11 @@ class PlainGuidanceService:
         person = facts.get("person_name") or "the requesting user"
         access_name = facts.get("access_name") or "the requested Salesforce permission"
         approver = facts.get("approver_role") or "A Salesforce administrator"
-        similar_count = len(similar_tickets) if similar_tickets else 14
+        similar_count = len(similar_tickets)
 
         # Date & Provenance
-        verified_on = "25 Oct"
-        verified_by = "a Salesforce administrator"
+        verified_on: Optional[str] = None
+        verified_by = "a Salesforce administrator" if similar_tickets else None
         if similar_tickets and similar_tickets[0].get("resolved_at"):
             try:
                 # Format to e.g. "12 Oct"
@@ -383,6 +510,14 @@ class PlainGuidanceService:
                 HaveReadyItem(label="The person", value=person),
                 HaveReadyItem(label="The access to give", value=access_name)
             ]
+            if repo_context and repo_context.get("repo_name"):
+                have_ready.append(HaveReadyItem(label="Repository", value=repo_context["repo_name"]))
+                perm_files = [
+                    f["path"] for f in repo_context.get("inspected_files", [])
+                    if "permissionset" in f.get("path", "").lower() or "custompermission" in f.get("path", "").lower()
+                ]
+                if perm_files:
+                    have_ready.append(HaveReadyItem(label="Metadata files", value=", ".join(perm_files[:3])))
             steps = [
                 ManualStep(
                     title="Open the person's record in Salesforce",
@@ -559,6 +694,65 @@ class PlainGuidanceService:
                 similar_tickets=similar_tickets[:5]
             )
 
+        # 3b. USER DEACTIVATION CASE (e.g. CRAFT-9)
+        if facts.get("is_user_deactivate"):
+            have_ready = [
+                HaveReadyItem(label="User to deactivate", value=person),
+                HaveReadyItem(label="Target system", value="Salesforce CRM")
+            ]
+            steps = [
+                ManualStep(
+                    title="Open the person's record in Salesforce",
+                    instructions=f"Go to Setup -> Users -> Users, search for {person}, and click their name.",
+                    link=StepLink(label="Open Users in Salesforce", url=setup_links["users"]),
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                ),
+                ManualStep(
+                    title="Check whether the user is currently active",
+                    instructions="On the user detail page, check the Active checkbox. If it is already unchecked, the account is already deactivated and you can skip to step 4.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                ),
+                ManualStep(
+                    title="Deactivate the user account",
+                    instructions="Click Edit at the top of the user detail page, uncheck the Active checkbox, confirm any deactivation prompt if shown, and click Save.",
+                    expected_result="The Active checkbox is unchecked and the user can no longer sign in to Salesforce.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                ),
+                ManualStep(
+                    title="Confirm deactivation in Jira",
+                    instructions="Add a comment to the Jira ticket confirming the Salesforce account has been deactivated, then move the ticket to Done.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t]
+                )
+            ]
+            troubleshooting = [
+                TroubleshootingItem(
+                    problem="Salesforce blocks deactivation due to owned automation or scheduled jobs.",
+                    what_to_do="Click Freeze on the user detail page to block login immediately, then ask a Salesforce administrator to reassign their owned workflows or scheduled jobs before unchecking Active."
+                ),
+                TroubleshootingItem(
+                    problem="You cannot see the Edit button or Active checkbox.",
+                    what_to_do="Your account may not have user management permissions. Ask a Salesforce administrator on this project to complete step 3."
+                )
+            ]
+            return ManualGuideResponse(
+                summary=f"Deactivate Salesforce user account for {person}",
+                needs_approval=True,
+                before_you_start=BeforeYouStart(
+                    access_needed="Salesforce administrator access",
+                    ask_if_missing="a Salesforce administrator on this project",
+                    have_ready=have_ready
+                ),
+                steps=steps,
+                if_something_goes_wrong=troubleshooting,
+                evidence=ManualEvidence(
+                    similar_count=similar_count,
+                    verified_by=verified_by,
+                    verified_on=verified_on
+                ),
+                no_manual=False,
+                similar_tickets=similar_tickets[:5]
+            )
+
         # 2. SCHEMA / CUSTOM FIELD / OBJECT CASE (e.g. KAN-501, KAN-514)
         if facts.get("is_schema_action"):
             entity_label = facts.get("custom_entity") or "the target object"
@@ -679,16 +873,154 @@ class PlainGuidanceService:
                 similar_tickets=similar_tickets[:5]
             )
 
+        # 3b. CODE ENGINEERING / APEX CASE (e.g. CRAFT-14)
+        combined_lower = f"{summary}\n{description}".lower()
+        is_code_engineering = any(
+            kw in combined_lower
+            for kw in (
+                "apex",
+                "trigger",
+                "validation",
+                "class",
+                "code",
+                "pull request",
+                "github",
+                "repository",
+                "discount",
+                "handler",
+                "lwc",
+                "visualforce",
+                "test class",
+            )
+        )
+        if is_code_engineering:
+            repo_label = (
+                f"{repo_context['repo_name']} (branch: {repo_context.get('default_branch', 'main')})"
+                if repo_context and repo_context.get("repo_name")
+                else "Mapped GitHub repository (via GitHub Integrations)"
+            )
+            inspected_paths = [
+                f["path"] for f in (repo_context or {}).get("inspected_files", []) if f.get("path")
+            ]
+            discovered_paths = (repo_context or {}).get("discovered_files", [])
+            relevant_paths = inspected_paths or discovered_paths[:5]
+
+            have_ready = [
+                HaveReadyItem(label="Jira Ticket", value=issue_key),
+                HaveReadyItem(label="Target Repository", value=repo_label),
+                HaveReadyItem(label="Verification Scope", value="Apex class/trigger logic and unit test suite"),
+            ]
+            if relevant_paths:
+                have_ready.append(HaveReadyItem(label="Discovered Files", value=", ".join(relevant_paths[:4])))
+
+            inspect_instructions = (
+                f"Open {repo_context['repo_name']} (branch {repo_context.get('default_branch', 'main')}) "
+                f"and review {', '.join(relevant_paths[:4])}."
+                if repo_context and repo_context.get("repo_name") and relevant_paths
+                else (
+                    f"Open the mapped GitHub repository for {issue_key} "
+                    "to review the relevant Apex class, trigger, and existing unit tests."
+                )
+            )
+            steps = [
+                ManualStep(
+                    title="Inspect the Apex class or trigger in GitHub",
+                    instructions=inspect_instructions,
+                    expected_result="You can see the exact Apex file and line(s) responsible for the behavior.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+                ManualStep(
+                    title="Review the proposed code change and unit tests",
+                    instructions=(
+                        "Verify that the fix enforces the required business rule (such as boundary/validation checks) "
+                        "and includes covering Apex test methods for both valid and invalid inputs."
+                    ),
+                    expected_result="All new and existing Apex unit tests pass in the sandbox/CI check.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+                ManualStep(
+                    title="Approve and merge the Pull Request",
+                    instructions=(
+                        "Review the diff in the opened GitHub Pull Request, confirm there are no unintended side effects "
+                        "on related Salesforce objects, and merge the PR to the target branch."
+                    ),
+                    expected_result="The Pull Request is merged cleanly with passing checks.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+                ManualStep(
+                    title="Deploy to Salesforce and verify in Object Manager",
+                    instructions=(
+                        "Deploy the merged metadata/Apex changes to the target Salesforce org, test the scenario on a sample record, "
+                        "and update the Jira ticket status to Done."
+                    ),
+                    link=StepLink(label="Open Object Manager in Salesforce", url=setup_links["object_manager"]),
+                    expected_result="The rule behaves as expected in Salesforce and the Jira ticket is closed.",
+                    source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                ),
+            ]
+            troubleshooting = [
+                TroubleshootingItem(
+                    problem="GitHub repository is not detected for this Jira project.",
+                    what_to_do="Open GitHub Integrations, confirm the GitHub App installation is connected, and map the Jira project key to the target repository."
+                ),
+                TroubleshootingItem(
+                    problem="Apex deployment or test run fails in Salesforce.",
+                    what_to_do="Check the test failure log in the Pull Request or sandbox output for missing test data, validation rules, or governor limit issues."
+                ),
+            ]
+            return ManualGuideResponse(
+                summary=summary or f"Resolve code engineering request {issue_key}",
+                needs_approval=True,
+                before_you_start=BeforeYouStart(
+                    access_needed="GitHub repository write/PR review access and Salesforce developer/admin access",
+                    ask_if_missing="a lead engineer or Salesforce administrator on this project",
+                    have_ready=have_ready,
+                ),
+                steps=steps,
+                if_something_goes_wrong=troubleshooting,
+                evidence=ManualEvidence(
+                    similar_count=len(similar_tickets),
+                    verified_by="a lead engineer",
+                    verified_on=verified_on,
+                ),
+                no_manual=False,
+                similar_tickets=similar_tickets[:5],
+            )
+
         # 4. FALLBACK / UNMAPPED CASE (Safe Staging)
+        fallback_have_ready = [HaveReadyItem(label="Ticket Key", value=issue_key)]
+        fallback_steps: List[ManualStep] = []
+        fallback_no_manual = True
+        if repo_context and repo_context.get("repo_name"):
+            repo_name = repo_context["repo_name"]
+            default_branch = repo_context.get("default_branch", "main")
+            inspected_paths = [f["path"] for f in repo_context.get("inspected_files", []) if f.get("path")]
+            relevant_paths = inspected_paths or repo_context.get("discovered_files", [])[:5]
+            fallback_have_ready.append(HaveReadyItem(label="Repository", value=f"{repo_name} ({default_branch})"))
+            if relevant_paths:
+                fallback_have_ready.append(HaveReadyItem(label="Discovered Files", value=", ".join(relevant_paths[:4])))
+                fallback_steps.append(
+                    ManualStep(
+                        title=f"Review relevant files in {repo_name}",
+                        instructions=(
+                            f"Open {repo_name} on branch {default_branch} and inspect "
+                            f"{', '.join(relevant_paths[:4])} to confirm the exact configuration or code change needed."
+                        ),
+                        expected_result="You have identified the exact file(s) to update for this ticket.",
+                        source_tickets=[t["ticket_id"] for t in similar_tickets[:2] if "ticket_id" in t],
+                    )
+                )
+                fallback_no_manual = False
+
         return ManualGuideResponse(
             summary=summary,
             needs_approval=False,
             before_you_start=BeforeYouStart(
                 access_needed="Standard project access",
                 ask_if_missing="your team lead",
-                have_ready=[HaveReadyItem(label="Ticket Key", value=issue_key)]
+                have_ready=fallback_have_ready
             ),
-            steps=[],
+            steps=fallback_steps,
             if_something_goes_wrong=[
                 TroubleshootingItem(
                     problem="Unverified manual pattern.",
@@ -697,21 +1029,19 @@ class PlainGuidanceService:
             ],
             evidence=ManualEvidence(
                 similar_count=len(similar_tickets),
-                verified_by="a project specialist",
-                verified_on="recent review"
+                verified_by=verified_by,
+                verified_on=verified_on
             ),
-            no_manual=True,
+            no_manual=fallback_no_manual,
             similar_tickets=similar_tickets[:5]
         )
 
     def _sanitize_and_validate_links(self, guide: ManualGuideResponse) -> ManualGuideResponse:
         """Validates that all emitted links point to real, verified Salesforce or Jira domains."""
-        base_sf = salesforce_service.base_lightning_url.rstrip("/")
-        allowed_prefixes = (
-            base_sf,
-            "https://forcecloudlabs-team.atlassian.net",
-            "https://login.salesforce.com"
-        )
+        base_sf = (salesforce_service.instance_url or salesforce_service.base_lightning_url).rstrip("/")
+        base_jira = (getattr(settings, "jira_base_url", "") or "").rstrip("/")
+        prefixes = [p for p in (base_sf, base_jira, "https://login.salesforce.com") if p]
+        allowed_prefixes = tuple(dict.fromkeys(prefixes))
 
         for step in guide.steps:
             if step.link:
@@ -722,10 +1052,236 @@ class PlainGuidanceService:
 
         return guide
 
+    @staticmethod
+    def _parse_json_response(raw_text: str) -> Dict[str, Any]:
+        """Extracts and parses a JSON object from LLM text output with light repair."""
+        text = (raw_text or "").strip()
+        if text.startswith("```"):
+            lines = text.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            text = "\n".join(lines).strip()
+
+        candidates = [text]
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            sliced = text[start:end + 1]
+            if sliced != text:
+                candidates.append(sliced)
+
+        last_err: Optional[Exception] = None
+        for candidate in candidates:
+            for strict in (True, False):
+                try:
+                    return json.loads(candidate, strict=strict)
+                except json.JSONDecodeError as err:
+                    last_err = err
+
+            # Light trailing-comma cleanup
+            cleaned = re.sub(r",\s*([}\]])", r"\1", candidate)
+            try:
+                return json.loads(cleaned, strict=False)
+            except json.JSONDecodeError as err:
+                last_err = err
+
+            # Light unescaped-quote repair inside JSON string values
+            repaired = re.sub(
+                r'(?<=[:\[,])\s*"((?:[^"\\]|\\.|"(?!\s*[:,}\]]))*)"(?=\s*[,}\]])',
+                lambda m: '"' + m.group(1).replace('"', '\\"') + '"',
+                cleaned,
+            )
+            if repaired != cleaned:
+                try:
+                    return json.loads(repaired, strict=False)
+                except json.JSONDecodeError as err:
+                    last_err = err
+
+        if last_err is not None:
+            raise last_err
+        raise ValueError("Empty JSON response")
+
+    async def _fetch_repo_context_for_guide(
+        self,
+        issue_key: str,
+        ticket_data: Dict[str, Any],
+        tenant_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Read-only GitHub repository inspection for Solution Guide generation.
+        Resolves the tenant-scoped repository, walks source/metadata files via
+        github_service.get_file_content, and fetches top-ranked file contents.
+        """
+        try:
+            from collections import deque
+            from sqlalchemy import select
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import GitHubRepository
+            from app.services.tenant_repository_service import tenant_repository_service
+            from app.services.github_service import github_service
+
+            clean_key = (issue_key or "").upper().strip()
+            project_key = clean_key.split("-")[0] if "-" in clean_key else clean_key
+
+            fields = ticket_data.get("fields") if isinstance(ticket_data.get("fields"), dict) else {}
+            summary = str(ticket_data.get("summary") or ticket_data.get("title") or fields.get("summary") or "")
+            description = ticket_data.get("description") or fields.get("description") or ""
+            if isinstance(description, dict):
+                description = json.dumps(description)
+            description = str(description)
+            comments = ticket_data.get("comments") if isinstance(ticket_data.get("comments"), list) else []
+            comments_text = " ".join(
+                str(c.get("body", "")) if isinstance(c, dict) else str(c)
+                for c in comments[-5:]
+            )
+            combined_text = f"{summary}\n{description}\n{comments_text}"
+
+            async with AsyncSessionLocal() as session:
+                repo_obj = None
+
+                # 1. Prefer explicitly mentioned owner/repo if registered & active for this tenant
+                for candidate in re.findall(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b", combined_text):
+                    stmt = select(GitHubRepository).where(
+                        GitHubRepository.tenant_id == tenant_id,
+                        GitHubRepository.is_active == True,
+                        GitHubRepository.full_name.ilike(candidate)
+                    )
+                    matched = (await session.execute(stmt)).scalar_one_or_none()
+                    if matched:
+                        repo_obj = matched
+                        break
+
+                # 2. Otherwise resolve mapped repository for the Jira project
+                if not repo_obj:
+                    try:
+                        repo_obj = await tenant_repository_service.resolve_repository_for_ticket(
+                            session, tenant_id, project_key
+                        )
+                    except Exception:
+                        return None
+
+                if not repo_obj or not repo_obj.full_name or "/" not in repo_obj.full_name:
+                    return None
+
+                owner, repo_name = repo_obj.full_name.split("/", 1)
+                default_branch = repo_obj.default_branch or "main"
+
+                # 3. Walk repository read-only via github_service.get_file_content
+                skip_dirs = {".git", "node_modules", "__pycache__", ".sfdx", ".vscode", "dist", "build"}
+                allowed_exts = (
+                    ".js",
+                    ".html",
+                    ".cls",
+                    ".trigger",
+                    ".permissionset-meta.xml",
+                    ".custompermission-meta.xml",
+                    ".xml",
+                    ".py",
+                )
+                discovered_files: List[str] = []
+                visited_dirs = set()
+                dir_queue: deque = deque([""])
+                max_files = 60
+                max_dir_calls = 35
+                dir_calls = 0
+
+                while dir_queue and len(discovered_files) < max_files and dir_calls < max_dir_calls:
+                    current_dir = dir_queue.popleft()
+                    if current_dir in visited_dirs:
+                        continue
+                    visited_dirs.add(current_dir)
+                    dir_calls += 1
+
+                    res = await github_service.get_file_content(
+                        session, tenant_id, owner, repo_name, current_dir, ref=default_branch
+                    )
+                    if not isinstance(res, dict) or res.get("type") != "dir":
+                        continue
+
+                    for entry in res.get("entries", []):
+                        entry_type = entry.get("type")
+                        entry_name = str(entry.get("name") or "")
+                        entry_path = str(entry.get("path") or "")
+                        if not entry_path:
+                            continue
+
+                        lower_name = entry_name.lower()
+                        if entry_type == "dir":
+                            if lower_name not in skip_dirs and entry_path not in visited_dirs:
+                                dir_queue.append(entry_path)
+                        elif entry_type == "file":
+                            if lower_name == "readme.md" or lower_name.endswith(allowed_exts):
+                                discovered_files.append(entry_path)
+                                if len(discovered_files) >= max_files:
+                                    break
+
+                if not discovered_files:
+                    return {
+                        "repo_name": repo_obj.full_name,
+                        "default_branch": default_branch,
+                        "discovered_files": [],
+                        "inspected_files": [],
+                    }
+
+                # 4. Rank files by keyword overlap + metadata/LWC/Apex priority
+                stop_words = {
+                    "the", "and", "for", "with", "that", "this", "from", "into", "when", "then",
+                    "have", "has", "not", "are", "was", "will", "can", "user", "ticket", "please",
+                    "need", "needs", "should", "could", "would", "about", "there", "their", "they",
+                }
+                keywords = {
+                    tok for tok in re.findall(r"[a-z0-9]{3,}", f"{summary} {description}".lower())
+                    if tok not in stop_words
+                }
+
+                def _score_file(path_str: str) -> tuple:
+                    lp = path_str.lower()
+                    score = 0
+                    for kw in keywords:
+                        if kw in lp:
+                            score += 3
+                    if "permissionset" in lp or "custompermission" in lp:
+                        score += 4
+                    if lp.endswith((".cls", ".trigger", ".js", ".html")) or "/lwc/" in lp:
+                        score += 2
+                    if lp.endswith("readme.md"):
+                        score += 1
+                    return (-score, path_str)
+
+                ranked_files = sorted(discovered_files, key=_score_file)[:6]
+
+                # 5. Fetch up to 6 file contents (truncated safely to ~3500 chars each)
+                inspected_files: List[Dict[str, str]] = []
+                for fpath in ranked_files:
+                    fres = await github_service.get_file_content(
+                        session, tenant_id, owner, repo_name, fpath, ref=default_branch
+                    )
+                    if isinstance(fres, dict) and fres.get("type") == "file":
+                        raw_content = str(fres.get("content") or "")
+                        if len(raw_content) > 3500:
+                            raw_content = raw_content[:3500] + "\n... [truncated]"
+                        inspected_files.append({
+                            "path": fpath,
+                            "content": raw_content,
+                        })
+
+                return {
+                    "repo_name": repo_obj.full_name,
+                    "default_branch": default_branch,
+                    "discovered_files": discovered_files,
+                    "inspected_files": inspected_files,
+                }
+        except Exception as e:
+            logger.warning(f"Read-only repo inspection skipped for {issue_key}: {e}")
+            return None
+
     async def get_manual_guide(
         self,
         issue_key: str,
-        ticket_data: Optional[Dict[str, Any]] = None
+        ticket_data: Optional[Dict[str, Any]] = None,
+        tenant_id: str = "tenant_default"
     ) -> Dict[str, Any]:
         """
         Assembles facts and generates the plain-language human resolution manual.
@@ -741,40 +1297,72 @@ class PlainGuidanceService:
                 logger.warning(f"Could not load ticket from Jira API ({clean_key}): {e}")
                 ticket_data = {}
 
-        summary = ticket_data.get("summary") or ticket_data.get("title") or f"Ticket {clean_key}"
-        description = ticket_data.get("description") or ""
-        priority = ticket_data.get("priority") or "Medium"
+        fields = ticket_data.get("fields") if isinstance(ticket_data.get("fields"), dict) else {}
+        summary = ticket_data.get("summary") or ticket_data.get("title") or fields.get("summary") or f"Ticket {clean_key}"
+        description = ticket_data.get("description") or fields.get("description") or ""
+        if isinstance(description, (dict, list)):
+            description = jira_service.parse_adf_text(description)
+        priority = ticket_data.get("priority") or (fields.get("priority", {}).get("name") if isinstance(fields.get("priority"), dict) else None) or "Medium"
+        ticket_status = ticket_data.get("status") or (fields.get("status", {}).get("name") if isinstance(fields.get("status"), dict) else None) or ""
+        reporter = ticket_data.get("reporter") or (fields.get("reporter", {}).get("displayName") if isinstance(fields.get("reporter"), dict) else None) or ""
+        comments = ticket_data.get("comments")
+        if comments is None and isinstance(fields.get("comment"), dict):
+            comments = fields["comment"].get("comments", [])
+        comments = comments if isinstance(comments, list) else []
 
         # 2. Gather Facts
-        facts = self._extract_ticket_facts(clean_key, summary, description, priority)
+        access_req = await access_extractor_service.extract_async({
+            "fields": {"summary": summary, "description": description},
+            "key": clean_key
+        })
+        if LLM_UNAVAILABLE_FLAG in (access_req.missing_fields or []):
+            return await self._unavailable_or_stale(clean_key, tenant_id, "The AI service could not be reached to interpret this ticket.")
+        facts = self._extract_ticket_facts(clean_key, summary, description, priority, access_req=access_req)
+        clarification = access_extractor_service.clarification_reasons(access_req)
         similar_tickets = self._find_similar_tickets(clean_key, summary, description)
+        repo_context = await self._fetch_repo_context_for_guide(clean_key, ticket_data, tenant_id)
 
         # 3. Cache Key Check
-        cache_source = f"{clean_key}:{summary}:{description}:{facts['needs_approval']}:{len(similar_tickets)}"
+        comments_sig = len(comments)
+        repo_sig = repo_context["repo_name"] if repo_context else "no_repo"
+        cache_source = f"{clean_key}:{summary}:{description}:{ticket_status}:{reporter}:{comments_sig}:{facts['needs_approval']}:{len(similar_tickets)}:{repo_sig}"
         cache_hash = hashlib.sha256(cache_source.encode("utf-8")).hexdigest()
 
         if cache_hash in self._cache:
             return self._cache[cache_hash]
+        import time as _t
+        short = self._short_cache.get(cache_hash)
+        if short and _t.monotonic() - short[0] < settings.guide_unverified_cache_seconds:
+            return short[1]
+        persisted = await self._db_get(cache_hash, tenant_id)
+        if persisted:
+            self._cache[cache_hash] = persisted
+            return persisted
 
         # 4. Check if Anthropic API is available for dynamic LLM generation
         manual_result: Optional[ManualGuideResponse] = None
+        llm_down_reason: Optional[str] = None
+        llm_generated = False
 
         if settings.anthropic_api_key:
             try:
-                import anthropic
-                client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, timeout=25.0)
 
                 prompt_facts = {
                     "issue_key": clean_key,
                     "summary": summary,
-                    "description": description[:600],
+                    "description": description[:4000],
+                    "status": ticket_status,
+                    "reporter": reporter,
+                    "comments": comments[-5:] if comments else [],
                     "extracted_entities": {
                         "person_name": facts.get("person_name"),
                         "access_name": facts.get("access_name"),
-                        "custom_entity": facts.get("custom_entity")
+                        "custom_entity": facts.get("custom_entity"),
+                        "field_access_request": facts.get("field_access")
                     },
                     "needs_approval": facts["needs_approval"],
                     "approver_role": facts["approver_role"],
+                    "open_questions": clarification,
                     "verified_setup_links": facts["setup_links"],
                     "similar_past_tickets": [
                         {
@@ -786,7 +1374,15 @@ class PlainGuidanceService:
                         for t in similar_tickets[:4]
                     ]
                 }
+                if repo_context:
+                    prompt_facts["repository_context"] = {
+                        "full_name": repo_context["repo_name"],
+                        "default_branch": repo_context["default_branch"],
+                        "discovered_files": repo_context["discovered_files"],
+                        "inspected_files": repo_context["inspected_files"],
+                    }
 
+                schema_json = json.dumps(MANUAL_GUIDE_TOOL_SCHEMA["input_schema"], indent=2)
                 system_prompt = (
                     "You are an expert IT Operations manual writer. Your task is to write a short, clear, "
                     "step-by-step MANUAL that an IT specialist can follow to resolve this ticket by hand in Salesforce or Jira.\n\n"
@@ -795,46 +1391,97 @@ class PlainGuidanceService:
                     "2. Say 'A Salesforce administrator', 'About 20 seconds', 'About 5 days'.\n"
                     "3. Every step must be backed by the supplied FACTS. NEVER invent a menu path, field name or URL.\n"
                     "4. If a step involves opening a page, use ONLY the URLs provided in verified_setup_links. Never guess URLs.\n"
-                    "5. For standard IT operations (such as user creation, reactivation, deactivation, permission set assignment, or custom field creation), provide the standard verified Salesforce Setup navigation steps using verified_setup_links. If the ticket is completely unmapped or an arbitrary coding task, set no_manual: true.\n"
-                    "6. Output MUST be emitted using the generate_solution_manual tool."
+                    "5. For standard IT operations (such as user creation, reactivation, deactivation, permission set assignment, or custom field creation), provide the standard verified Salesforce Setup navigation steps using verified_setup_links. When repository_context is provided, ground the steps in the exact repository name, file paths, components, permission sets, custom permissions, Apex classes, or LWC files inspected in repository_context. If the ticket is completely unmapped and has no repository_context, set no_manual: true.\n"
+                    "6. FIRST work out exactly what the requester is asking for: who needs it, on which object and field, and read or edit. Every step must achieve exactly that and nothing else. Do NOT create a new permission set, profile, field or any other record unless the ticket explicitly asks for one. Do NOT invent a permission set name from the ticket title.\n"
+                    "6b. If open_questions is not empty, the FIRST step must be to settle those questions with the requester on the ticket before changing anything, and later steps must say which answer changes what to do.\n"
+                    "7. Use the Salesforce access guidance below to choose the right mechanism and procedure for the request type. If it conflicts with your own habits, follow the guidance.\n"
+                    f"<salesforce_access_guidance>\n{self._load_guidance_knowledge()}\n</salesforce_access_guidance>\n"
+                    "8. Respond with ONLY a single valid JSON object (no markdown fences, no commentary, no trailing commas). Escape all double quotes (\\\") and newlines (\\n) inside JSON string values. The JSON must match this schema:\n"
+                    f"{schema_json}"
                 )
 
-                response = await client.messages.create(
-                    model=settings.anthropic_model,
-                    max_tokens=2048,
-                    system=system_prompt,
-                    tools=[MANUAL_GUIDE_TOOL_SCHEMA],
-                    tool_choice={"type": "tool", "name": "generate_solution_manual"},
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": f"Here are the FACTS for ticket {clean_key}:\n{json.dumps(prompt_facts, indent=2)}"
-                        }
+                async def _generate(feedback: Optional[str] = None) -> Optional[ManualGuideResponse]:
+                    user_msg = f"Here are the FACTS for ticket {clean_key}:\n{json.dumps(prompt_facts, indent=2)}"
+                    if feedback:
+                        user_msg += (
+                            "\n\nA reviewer found these problems in your previous guide. Write the guide again and fix them, "
+                            f"changing nothing else that was correct:\n{feedback}"
+                        )
+                    response = await call_llm(
+                        "execute",
+                        max_tokens=4096,
+                        system=system_prompt,
+                        messages=[{"role": "user", "content": user_msg}]
+                    )
+                    text_parts = [
+                        block.text for block in response.content
+                        if getattr(block, "type", "") == "text" and getattr(block, "text", None)
                     ]
-                )
+                    if not text_parts:
+                        return None
+                    out = ManualGuideResponse.model_validate(self._parse_json_response("\n".join(text_parts)))
+                    out.similar_tickets = similar_tickets[:5]
+                    return out
 
-                for block in response.content:
-                    if getattr(block, "type", "") == "tool_use" and block.name == "generate_solution_manual":
-                        raw_payload = block.input
-                        manual_result = ManualGuideResponse.model_validate(raw_payload)
-                        manual_result.similar_tickets = similar_tickets[:5]
-                        break
+                manual_result = await _generate()
+                llm_generated = bool(manual_result and manual_result.steps)
+                if manual_result and manual_result.steps and settings.guide_verifier_enabled:
+                    entities = [("object", (facts.get("field_access") or {}).get("object_name")),
+                                ("field", (facts.get("field_access") or {}).get("field_name")),
+                                ("permission set", facts.get("access_name") if not facts.get("field_access") else None)]
+                    ticket_text = f"{summary}\n{description}"
+                    verdict = await verify_guide(ticket_text, entities, manual_result.model_dump())
+                    retries = 0
+                    while verdict.status == "needs_review" and retries < settings.guide_verifier_max_retries:
+                        retries += 1
+                        try:
+                            retry = await _generate("\n".join(f"- {i}" for i in verdict.issues))
+                        except LLMUnavailableError:
+                            break
+                        if not retry or not retry.steps:
+                            break
+                        manual_result = retry
+                        verdict = await verify_guide(ticket_text, entities, manual_result.model_dump())
+                    manual_result.verification_status = verdict.status
+                    manual_result.verification_issues = verdict.issues
 
+            except LLMUnavailableError as e:
+                llm_down_reason = str(e)
+                logger.warning(f"Claude manual generation unavailable: {e}")
             except Exception as e:
                 logger.warning(f"Claude manual generation failed, falling back to deterministic facts: {e}")
+        else:
+            llm_down_reason = "ANTHROPIC_API_KEY is not configured."
+
+        # LLM could not be reached AND no verified deterministic pattern applies -> say so; never emit a guess.
+        has_verified_pattern = bool(
+            facts.get("is_access_action") or facts.get("is_user_creation") or facts.get("is_user_reactivate")
+            or facts.get("is_user_deactivate") or repo_context
+        )
+        if not manual_result and llm_down_reason and not has_verified_pattern:
+            return await self._unavailable_or_stale(clean_key, tenant_id, llm_down_reason)
 
         # 5. Deterministic Fallback if LLM was skipped or failed or returned empty steps for standard action
-        if not manual_result or (manual_result.no_manual and len(manual_result.steps) == 0 and (facts.get("is_access_action") or facts.get("is_user_creation") or facts.get("is_user_reactivate") or facts.get("is_schema_action"))):
+        if not manual_result or (manual_result.no_manual and len(manual_result.steps) == 0 and (facts.get("is_access_action") or facts.get("is_user_creation") or facts.get("is_user_reactivate") or facts.get("is_user_deactivate") or facts.get("is_schema_action") or repo_context)):
             manual_result = self._build_deterministic_manual(
-                clean_key, summary, description, facts, similar_tickets
+                clean_key, summary, description, facts, similar_tickets, repo_context=repo_context
             )
+            llm_generated = False
+            manual_result.verification_status = "not_applicable"  # fixed, pre-verified procedure; nothing to check
 
         # 6. Sanitize links & enforce safety
+        manual_result.open_questions = clarification
         manual_result = self._sanitize_and_validate_links(manual_result)
         result_dict = manual_result.model_dump()
 
         # Cache response
+        if result_dict.get("verification_status") in ("needs_review", "unverified") and llm_generated:
+            # Not yet trustworthy: keep briefly (caps LLM cost) but do not persist, so the next look can improve it.
+            import time as _t
+            self._short_cache[cache_hash] = (_t.monotonic(), result_dict)
+            return result_dict
         self._cache[cache_hash] = result_dict
+        await self._db_put(cache_hash, clean_key, tenant_id, result_dict)
         return result_dict
 
 

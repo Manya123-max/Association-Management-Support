@@ -1,4 +1,5 @@
 import asyncio
+import time
 import json
 import logging
 from typing import AsyncGenerator, Dict, Any
@@ -19,10 +20,17 @@ subscriber_queues = set()
 
 def broadcast_event(event_type: str, payload: dict):
     """Broadcast real-time SSE payload to all connected frontend clients."""
-    data_str = json.dumps({"type": event_type, "data": payload, "timestamp": asyncio.get_event_loop().time()})
+    data_str = json.dumps({"type": event_type, "data": payload, "timestamp": time.time()})
     for q in list(subscriber_queues):
         try:
             q.put_nowait(data_str)
+        except asyncio.QueueFull:
+            # Drop oldest item to keep bounded memory for slow consumers
+            try:
+                q.get_nowait()
+                q.put_nowait(data_str)
+            except Exception:
+                subscriber_queues.discard(q)
         except Exception as e:
             logger.warning(f"Error publishing SSE event: {e}")
 
@@ -32,7 +40,7 @@ async def sse_event_stream(request: Request):
     Server-Sent Events (SSE) stream endpoint.
     Pushes real-time updates for ticket creations, updates, project changes, and sync status.
     """
-    queue = asyncio.Queue()
+    queue = asyncio.Queue(maxsize=200)
     subscriber_queues.add(queue)
 
     async def event_generator() -> AsyncGenerator[str, None]:
@@ -66,7 +74,7 @@ async def get_sync_status():
         conn_health = await jira_service.test_connection()
     except Exception as e:
         logger.warning(f"Error testing Jira connection for sync status: {e}")
-        conn_health = {"status": "unreachable", "connected": False, "error": str(e)}
+        conn_health = {"status": "unreachable", "connected": False, "error": "Jira API connection unreachable"}
 
     is_connected = conn_health.get("status") in ["connected", "mock_mode"] or conn_health.get("connected") is True
 
@@ -86,7 +94,7 @@ async def get_sync_status():
     except Exception as e:
         logger.warning(f"Database query skipped during sync status check: {e}")
 
-    site_domain = getattr(settings, "jira_base_url", "forcecloudlabs-team.atlassian.net")
+    site_domain = (getattr(settings, "jira_base_url", "") or "").strip()
     clean_domain = site_domain.replace("https://", "").replace("http://", "").split("/")[0]
 
     return {

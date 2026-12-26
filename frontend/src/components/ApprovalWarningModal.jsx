@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { apiService } from '../services/apiService';
+import { formatErrorMessage } from '../utils/notificationUtils';
 
 export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onApproved, onRejected }) {
   const [isExecuting, setIsExecuting] = useState(false);
@@ -26,23 +27,32 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
 
   const stepsList = rawSteps.map((s, idx) => ({
     step_number: s.step_number || idx + 1,
-    target_system: s.target_system || 'Salesforce CRM',
-    action: s.action || s.op || s.tool || 'EXECUTE_MUTATION',
-    object_name: s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id || 'User / Record',
-    risk_level: s.risk_level || (planData.tier === 3 ? 'CRITICAL' : planData.tier === 2 ? 'HIGH' : 'MEDIUM')
+    target_system: typeof s.target_system === 'object' ? JSON.stringify(s.target_system) : String(s.target_system || 'Salesforce CRM'),
+    action: typeof (s.action || s.op || s.tool) === 'object' ? JSON.stringify(s.action || s.op || s.tool) : String(s.action || s.op || s.tool || 'EXECUTE_MUTATION'),
+    object_name: typeof (s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id) === 'object' ? JSON.stringify(s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id) : String(s.object_name || s.email || s.permission_set_name || s.username_or_email || s.target_user_id || 'User / Record'),
+    risk_level: String(s.risk_level || (planData.tier === 3 ? 'CRITICAL' : planData.tier === 2 ? 'HIGH' : 'MEDIUM'))
   }));
 
   const handleGrantPermission = async () => {
     setIsExecuting(true);
     setErrorMessage(null);
     try {
-      // Call backend POST /tickets/{issue_key}/approve with mandatory plan_hash
-      const response = await apiService.approvePlan(issueKey, { plan_hash: planData?.plan_hash });
+      let response;
+      if (planData?.is_code_task || planData?.task_id) {
+        response = await apiService.approveCodeExecutionPlan({
+          issue_key: issueKey,
+          plan_hash: planData?.plan_hash,
+          reviewer_id: 'user',
+          reviewer_email: 'reviewer@ams.internal'
+        });
+      } else {
+        response = await apiService.approvePlan(issueKey, { plan_hash: planData?.plan_hash });
+      }
       if (onApproved) onApproved(response);
       onClose();
     } catch (err) {
       console.error("Permission execution failed:", err);
-      setErrorMessage(err.message || "Failed to execute approved plan.");
+      setErrorMessage(formatErrorMessage(err, "Failed to execute approved plan."));
     } finally {
       setIsExecuting(false);
     }
@@ -117,6 +127,21 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
           </div>
 
 
+          {/* Explicit Code Execution Warning Banner (Phase 7) */}
+          {(planData?.is_code_task || planData?.task_id || planData?.repo_name || planData?.task_subtype) && (
+            <div className="p-3.5 rounded-xl bg-amber-500/10 border-2 border-amber-500/40 text-amber-950 text-xs flex items-start gap-3">
+              <span className="material-symbols-outlined text-lg text-amber-700 shrink-0 mt-0.5">shield</span>
+              <div className="space-y-1">
+                <p className="font-extrabold uppercase tracking-wide text-amber-900 text-[11px]">
+                  Approval Boundary Disclaimer
+                </p>
+                <p className="font-medium text-amber-950 leading-relaxed">
+                  Approving this implementation plan authorizes isolated sandbox source-code modification and automated testing. It <strong>does NOT approve merging to the main branch</strong> or <strong>deploying code to production</strong>.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Proposed Agent Steps Table */}
           <div>
             <h4 className="text-xs font-bold uppercase tracking-wider text-on-surface mb-3 flex items-center gap-2">
@@ -158,7 +183,7 @@ export function ApprovalWarningModal({ isOpen, onClose, ticket, planData, onAppr
 
           {errorMessage && (
             <div className="p-3 bg-error/10 border border-error/30 rounded-xl text-error text-xs">
-              {errorMessage}
+              {formatErrorMessage(errorMessage)}
             </div>
           )}
         </div>

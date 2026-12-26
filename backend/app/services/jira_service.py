@@ -40,7 +40,13 @@ class JiraService:
 
     @property
     def project_key(self) -> str:
-        return settings.jira_project_key
+        """The single project new issues are created in."""
+        return settings.jira_default_project_key
+
+    @property
+    def search_project_keys(self) -> List[str]:
+        """The projects the ticket queue searches."""
+        return settings.jira_project_keys_list
         
     def _get_headers(self) -> Dict[str, str]:
         """Construct basic auth header using email and API token."""
@@ -240,9 +246,19 @@ class JiraService:
         """Search issues using JQL query across all projects with 30s TTL caching."""
         clean_jql = str(jql).strip() if jql else ""
         if not clean_jql:
-            jql = "project IS NOT NULL ORDER BY created DESC"
+            keys = self.search_project_keys
+            if keys:
+                p_in = ", ".join(f"'{k}'" for k in keys)
+                jql = f"project in ({p_in}) ORDER BY created DESC"
+            else:
+                jql = "created >= -365d ORDER BY created DESC"
         elif clean_jql.upper().startswith("ORDER BY"):
-            jql = f"project IS NOT NULL {clean_jql}"
+            keys = self.search_project_keys
+            if keys:
+                p_in = ", ".join(f"'{k}'" for k in keys)
+                jql = f"project in ({p_in}) {clean_jql}"
+            else:
+                jql = f"created >= -365d {clean_jql}"
 
 
         cache_key = f"{jql}_{max_results}"
@@ -326,8 +342,11 @@ class JiraService:
                 if not settings.is_mock_allowed:
                     raise RuntimeError(f"Jira search failed for query '{jql}': {e}. Mock fallback disabled.")
                 try:
-                    fallback_params = {"jql": "project IS NOT NULL ORDER BY created DESC", "maxResults": max_results, "fields": "*all"}
-                    fallback_res = await client.get(url, headers=self._get_headers(), params=fallback_params)
+                    keys = self.search_project_keys
+                    p_in = ", ".join(f"'{k}'" for k in keys)
+                    fallback_jql = f"project in ({p_in}) ORDER BY created DESC" if keys else "created >= -365d ORDER BY created DESC"
+                    fallback_payload = {"jql": fallback_jql, "maxResults": max_results, "fields": ["*all"]}
+                    fallback_res = await client.post(url, headers=self._get_headers(), json=fallback_payload)
                     fallback_res.raise_for_status()
                     issues = fallback_res.json().get("issues", [])
                     self._search_cache[cache_key] = {"timestamp": now, "data": issues}
@@ -354,11 +373,11 @@ class JiraService:
 
         url = f"{self.base_url}/rest/api/3/issue"
 
-        # 1. Sanitize project_key (default to KAN if invalid or unknown)
-        raw_key = (getattr(request, "project_key", None) or self.project_key or "KAN")
+        # 1. Sanitize project_key (use requested project_key or fall back to settings.jira_project_key)
+        raw_key = (getattr(request, "project_key", None) or self.project_key)
         target_project_key = raw_key.split(",")[0].strip().upper()
-        if not target_project_key or target_project_key not in ["KAN", "DEEP", "NRUC"]:
-            target_project_key = "KAN"
+        if not target_project_key:
+            target_project_key = self.project_key.strip().upper()
 
         # 2. Sanitize issue_type (Jira standard types: Task, Bug, Story)
         raw_type = (request.issue_type or "Task").capitalize()
@@ -708,6 +727,45 @@ class JiraService:
             "version": 1,
             "content": content_blocks
         }
+
+    async def add_comment_with_mentions(
+        self,
+        issue_key: str,
+        comment_text: str,
+        account_ids: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """
+        Adds a comment that @mentions the given Jira accounts, so Atlassian notifies those people
+        through their own notification settings. Falls back to a plain comment if mentions fail.
+        """
+        ids = [a for a in (account_ids or []) if a]
+        if not ids:
+            return await self.add_comment(issue_key, comment_text)
+
+        self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})
+        self.invalidate_cache(issue_key)
+        if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot add comment to {issue_key}.")
+            return {"id": "comment-mention-101", "body": comment_text, "mentioned": ids, "status": "Added (Mock Mode)"}
+
+        mention_paragraph = {"type": "paragraph", "content": []}
+        for account_id in ids:
+            mention_paragraph["content"].append({"type": "mention", "attrs": {"id": account_id}})
+            mention_paragraph["content"].append({"type": "text", "text": " "})
+
+        body = self.markdown_to_adf(comment_text)
+        body["content"] = [mention_paragraph] + list(body.get("content") or [])
+
+        url = f"{self.base_url}/rest/api/3/issue/{issue_key}/comment"
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            try:
+                res = await client.post(url, headers=self._get_headers(), json={"body": body})
+                res.raise_for_status()
+                return res.json()
+            except Exception as e:
+                logger.warning(f"Could not add mention comment to {issue_key}: {e}. Falling back to plain comment.")
+        return await self.add_comment(issue_key, comment_text)
 
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""

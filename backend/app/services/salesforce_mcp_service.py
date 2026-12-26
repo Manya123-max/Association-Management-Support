@@ -201,9 +201,31 @@ class SalesforceMCPToolRegistry:
 
     @staticmethod
     async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatch Salesforce MCP tool execution requested by AI Agent."""
+        """Dispatch Salesforce MCP tool execution requested by AI Agent with mandatory Policy Engine Gateway check."""
         logger.info(f"Executing Salesforce MCP Tool '{tool_name}' with args: {arguments}")
         
+        # 1. Mandatory Policy & Approval Engine Gateway Check
+        from app.services.policy import policy_engine, PolicyViolationError, PolicyApprovalRequiredError
+        try:
+            policy_engine.guard(tool_name, arguments)
+        except PolicyViolationError as pve:
+            logger.warning(f"Salesforce MCP Policy Violation ({tool_name}): {pve}")
+            return {
+                "success": False,
+                "policy_blocked": True,
+                "error": str(pve),
+                "code": pve.code
+            }
+        except PolicyApprovalRequiredError as pare:
+            logger.info(f"Salesforce MCP Approval Gated ({tool_name}): {pare}")
+            return {
+                "success": False,
+                "requires_approval": True,
+                "tier": pare.tier,
+                "error": str(pare),
+                "code": pare.code
+            }
+
         try:
             if tool_name == "salesforce_verify_connection":
                 result = salesforce_service.test_connection()
@@ -339,3 +361,4 @@ class SalesforceMCPToolRegistry:
             return {"success": False, "error": str(e)}
 
 salesforce_mcp_registry = SalesforceMCPToolRegistry()
+salesforce_mcp_service = salesforce_mcp_registry

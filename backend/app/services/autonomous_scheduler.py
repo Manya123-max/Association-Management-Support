@@ -125,63 +125,28 @@ class AutonomousSchedulerService:
                     effort_level = "High" if is_high_effort else "Low"
                     security_risk = "Sensitive" if is_high_effort else "Secure"
 
-                    logger.info(f"[Autonomous Queue] Processing {issue_key}: Effort={effort_level}, Risk={security_risk}")
+                    logger.info(f"[Autonomous Queue] Enqueueing {issue_key} to JobQueue: Effort={effort_level}, Risk={security_risk}")
 
-                    # Execute through Two-Tier Agent Orchestrator
-                    from app.services.agents.agent_orchestrator import agent_orchestrator
-                    agent_res = await agent_orchestrator.process_ticket(issue_key)
-                    status = agent_res.get("status")
+                    # Enqueue through durable JobQueueService with idempotency lock & PostgreSQL audit
+                    from app.services.job_queue_service import job_queue_service
+                    queue_res = await job_queue_service.enqueue_ticket_resolution(
+                        ticket_key=issue_key,
+                        task_type="SCHEDULED_SCAN",
+                        priority=priority_name
+                    )
 
-                    if status == "pending_approval":
-                        self.total_awaiting_approval += 1
-                        notification_service.add_notification(
-                            ticket_id=issue_key,
-                            notif_type="approval-required",
-                            title=f"[ACTION REQUIRED] {summary}",
-                            message=f"Effort: {effort_level} | Security Risk: {security_risk}. Human approval required in Resolution Workspace before executing Salesforce changes.",
-                            severity="warning",
-                            operational_priority=op_priority,
-                            effort_level=effort_level,
-                            security_risk=security_risk,
-                            summary=summary
-                        )
-                        results.append({
-                            "ticket_id": issue_key,
-                            "action": "paused_awaiting_approval",
-                            "plan_id": agent_res.get("plan_id"),
-                            "effort": effort_level,
-                            "security": security_risk
-                        })
-
-                    elif status == "resolved":
-                        self.total_auto_resolved += 1
-                        sf_result = agent_res.get("result", {})
-                        sf_id = sf_result.get("sf_id")
-                        sf_url = sf_result.get("url")
-
-                        notification_service.add_notification(
-                            ticket_id=issue_key,
-                            notif_type="auto-resolved",
-                            title=f"[AUTO-RESOLVED] {summary}",
-                            message=f"Effort: {effort_level} | Security: {security_risk}. Ticket autonomously resolved in Salesforce ({sf_id or 'Completed'}).",
-                            severity="success",
-                            operational_priority=op_priority,
-                            effort_level=effort_level,
-                            security_risk=security_risk,
-                            sfdc_case_id=sf_id,
-                            sfdc_url=sf_url,
-                            summary=summary
-                        )
-                        results.append({
-                            "ticket_id": issue_key,
-                            "action": "auto_resolved",
-                            "salesforce_id": sf_id,
-                            "salesforce_url": sf_url
-                        })
+                    results.append({
+                        "ticket_id": issue_key,
+                        "task_id": queue_res.get("task_id"),
+                        "action": "enqueued",
+                        "status": queue_res.get("status"),
+                        "effort": effort_level,
+                        "security": security_risk
+                    })
 
                     self.total_processed_count += 1
                     # Gentle throttle between tickets
-                    await asyncio.sleep(1.0)
+                    await asyncio.sleep(0.5)
 
                 except Exception as ex:
                     logger.error(f"Error processing ticket {issue_key} in queue: {ex}")

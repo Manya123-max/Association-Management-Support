@@ -80,16 +80,20 @@ class NotificationService:
         security_risk: str = "Secure",
         sfdc_case_id: Optional[str] = None,
         sfdc_url: Optional[str] = None,
-        summary: Optional[str] = None
+        summary: Optional[str] = None,
+        recipient_email: Optional[str] = None,
+        recipient_name: Optional[str] = None,
+        action_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """Creates and persists a new operational notification."""
         global _notifications
         now = time.time()
         notif_id = f"notif-{notif_type}-{ticket_id}-{int(now)}"
 
-        # Avoid immediate duplicate notifications for the same ticket and type
+        # Avoid immediate duplicate notifications for the same ticket, type and addressee
         for existing in _notifications[:10]:
-            if existing.get("ticketId") == ticket_id and existing.get("type") == notif_type:
+            if (existing.get("ticketId") == ticket_id and existing.get("type") == notif_type
+                    and (existing.get("recipientEmail") or None) == (recipient_email or None)):
                 return existing
 
         notif = {
@@ -109,7 +113,12 @@ class NotificationService:
             "securityRisk": security_risk,
             "sfdcCaseId": sfdc_case_id,
             "sfdcUrl": sfdc_url,
-            "summary": summary or message
+            "summary": summary or message,
+            # When set, this notice is addressed to one person (e.g. an approver) rather than the whole console.
+            "recipientEmail": (recipient_email or "").lower() or None,
+            "recipient_email": (recipient_email or "").lower() or None,
+            "recipientName": recipient_name,
+            "actionUrl": action_url
         }
 
         _notifications.insert(0, notif)
@@ -117,6 +126,13 @@ class NotificationService:
             _notifications.pop()
         _save_to_disk()
         return notif
+
+    def get_for_recipient(self, email: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """Notices addressed to one person, plus the unaddressed console-wide ones."""
+        _load_from_disk()
+        low = (email or "").lower()
+        items = [n for n in _notifications if not n.get("recipientEmail") or n.get("recipientEmail") == low]
+        return items[:limit]
 
     def get_notifications(self, limit: int = 50, unread_only: bool = False) -> List[Dict[str, Any]]:
         """Returns notifications ordered newest first."""

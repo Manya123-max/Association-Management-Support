@@ -3,7 +3,7 @@ import asyncio
 import re
 from typing import Dict, Any, Optional
 from app.config import settings
-from app.services.salesforce_service import salesforce_service
+from app.services.salesforce_service import salesforce_service, _escape_soql_literal
 from app.services.jira_service import jira_service
 from app.services import agent_run_store as run_store
 from app.services.document_reader_service import document_reader_service
@@ -183,7 +183,8 @@ class ClaudeAgentService:
                 if not salesforce_service.sf or not salesforce_service._connected:
                     salesforce_service.connect()
                 if salesforce_service.sf:
-                    soql = f"SELECT Id, Name, Label FROM PermissionSet WHERE Name = '{pname}' OR Label = '{pname}'"
+                    safe_pname = _escape_soql_literal(pname)
+                    soql = f"SELECT Id, Name, Label FROM PermissionSet WHERE Name = '{safe_pname}' OR Label = '{safe_pname}'"
                     return salesforce_service.sf.query(soql)
                 return {"error": "Salesforce not connected"}
             else:

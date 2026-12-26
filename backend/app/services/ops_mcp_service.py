@@ -118,6 +118,20 @@ class OpsMCPToolRegistry:
                 }
             },
             {
+                "name": "ops_reset_password",
+                "description": "Sets or resets a Salesforce User's password with compliance verification.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "username_or_email": {"type": "string", "description": "Username or Email of the user"},
+                        "new_password": {"type": "string", "description": "The new password conforming to security policy"},
+                        "require_change_on_login": {"type": "boolean", "default": True, "description": "Whether user must change password at next login"},
+                        "request_key": {"type": "string", "description": "Jira issue key for audit trail"}
+                    },
+                    "required": ["username_or_email", "new_password"]
+                }
+            },
+            {
                 "name": "ops_hierarchical_bulk_load",
                 "description": "Performs relational topological multi-sheet bulk ingestion into Salesforce using hier_loader.",
                 "parameters": {
@@ -248,6 +262,22 @@ class OpsMCPToolRegistry:
                     return {"success": False, "error": "license_developer_name must be a non-empty string.", "code": "INVALID_INPUT"}
                 return salesforce_service.assign_permission_set_license(username_or_email=usr.strip(), license_developer_name=lic_name.strip(), request_key=req_key)
 
+            elif tool_name == "ops_reset_password":
+                usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username")
+                new_pwd = arguments.get("new_password")
+                req_key = arguments.get("request_key")
+                chg_on_login = arguments.get("require_change_on_login", True)
+                if not validate_non_empty(usr):
+                    return {"success": False, "error": "username_or_email must be a non-empty string.", "code": "INVALID_INPUT"}
+                if not validate_non_empty(new_pwd):
+                    return {"success": False, "error": "new_password must be a non-empty string.", "code": "INVALID_INPUT"}
+                return salesforce_service.reset_user_password(
+                    username_or_email=usr.strip(),
+                    new_password=new_pwd,
+                    require_change_on_login=chg_on_login,
+                    request_key=req_key
+                )
+
             elif tool_name == "ops_remove_permission_set_license":
                 usr = arguments.get("username_or_email") or arguments.get("email") or arguments.get("username") or arguments.get("user_email")
                 lic_name = arguments.get("license_developer_name")
@@ -266,9 +296,10 @@ class OpsMCPToolRegistry:
             return {"success": False, "error": e.reason, "code": e.code}
         except PolicyApprovalRequiredError as e:
             logger.warning(f"Ops MCP Approval Required ({tool_name}): {e}")
-            return {"success": False, "error": e.reason, "code": e.code, "tier": e.tier}
+            return {"success": False, "requires_approval": True, "error": e.reason, "code": e.code, "tier": e.tier}
         except Exception as e:
             logger.error(f"Ops MCP Tool execution error ({tool_name}): {e}")
             return {"success": False, "error": str(e), "code": "EXECUTION_ERROR"}
 
 ops_mcp_registry = OpsMCPToolRegistry()
+ops_mcp_service = ops_mcp_registry

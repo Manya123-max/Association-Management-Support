@@ -7,6 +7,11 @@ from app.services.project_context_service import project_context_service
 logger = logging.getLogger("ticket_classifier")
 logger.setLevel(logging.INFO)
 
+def _any_word(text: str, words) -> bool:
+    """Whole-word/phrase match (so 'repo' does not match 'report', 'fix' not 'prefix')."""
+    return any(re.search(r"(?<![a-z0-9_])" + re.escape(w) + r"(?![a-z0-9_])", text) for w in words)
+
+
 class ResolutionStep(BaseModel):
     step_number: int
     target_system: str  # "Salesforce" | "Veeva" | "Jira"
@@ -28,17 +33,33 @@ class AgentEffortEvaluation(BaseModel):
     requires_sandbox_dry_run: bool
     requires_log_diagnostics: bool
 
+class BasisExplanation(BaseModel):
+    security: str = ""
+    technical_effort: str = ""
+    governance_and_human_optimization: str = ""
+
 class TicketClassificationResult(BaseModel):
     tier: str  # "L1" | "L2" | "L3"
     execution_mode: str  # "AUTONOMOUS_L1" | "WARNING_POPUP_L2" | "HUMAN_ESCALATE_L3"
     is_complex: bool
     complexity_reason: str
     confidence_score: float
+    decision_explanation: Optional[str] = None
+    basis_breakdown: Optional[BasisExplanation] = None
     target_objects: List[str]
     project_id: str
     security_eval: SecurityEvaluation
     agent_effort_eval: AgentEffortEvaluation
     proposed_plan: Optional[List[ResolutionStep]] = None
+    cluster_id: Optional[int] = 1
+    cluster_name: Optional[str] = "Cluster 1: Identity, Access & User Lifecycle"
+    specialist_agent: Optional[str] = "IdentityAccessAgent"
+    subtype: Optional[str] = "access_management"
+    sub_cluster_name: Optional[str] = "1.0 Identity, Access & User Lifecycle"
+    twin_ticket_id: Optional[str] = None
+    sop_playbook_ref: Optional[str] = None
+    recommended_tools: Optional[List[str]] = []
+    in_situ_documents: Optional[List[Dict[str, Any]]] = []
 
 class TicketClassifier:
     """
@@ -101,7 +122,270 @@ class TicketClassifier:
         logger.info("Target Object Extraction: No target object detected via rules.")
         return []
 
+    def determine_cluster(self, combined_text: str, kb_matches: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        Maps a ticket to one of the 7 Specialist Clusters using Golden KB twin matches and domain patterns.
+        """
+        CLUSTER_MAP = {
+            1: ("Cluster 1: Identity, Access & User Lifecycle", "IdentityAccessAgent", "L1"),
+            2: ("Cluster 2: Schema, Customization & CRM Configuration", "SchemaAdminAgent", "L2"),
+            3: ("Cluster 3: Bulk Data Ingestion, Reconciliation & ETL", "DataLoaderAgent", "L2"),
+            4: ("Cluster 4: Environment, Release, SSO & Certificate Operations", "InfraCertAgent", "L2"),
+            5: ("Cluster 5: Enterprise Integration, Middleware & Real-Time Sync", "SfdcSyncAgent", "L2"),
+            6: ("Cluster 6: Production Incidents, Defects & Diagnostic Break-Fix", "AppFeatureAgent", "L3"),
+            7: ("Cluster 7: Reporting, Dashboards & BI Analytics", "ReportingAgent", "L1"),
+        }
+
+        text_lower = combined_text.lower()
+        
+        # 1. Domain Intent Classification
+        c_id = None
+        if any(w in text_lower for w in ["sync", "middleware", "integration", "handshake", "cdc", "outbound message"]):
+            c_id = 5
+        elif any(w in text_lower for w in ["report", "dashboard", "analytics", "bi extract"]):
+            c_id = 7
+        elif any(w in text_lower for w in ["cert", "certificate", "sso", "sandbox refresh", "release branch", "saml"]):
+            c_id = 4
+        elif any(w in text_lower for w in ["bulk", "excel", "spreadsheet", "csv", "data loader", "cycle plan", "import"]):
+            c_id = 3
+        elif any(w in text_lower for w in ["defect", "bug", "incident", "rca", "payment failed", "exception", "broken", "failing"]) or ("error" in text_lower and "field" not in text_lower):
+            c_id = 6
+        elif any(w in text_lower for w in ["github", "github.com/", "repo", "repository", "git repo", "codebase", "pull request"]) or (
+            any(w in text_lower for w in ["lwc", "lightning web component", "apex"])
+            and any(w in text_lower for w in [
+                "github", "github.com/", "repo", "repository", "git repo",
+                "code", "component", "feature", "endpoint", "implement",
+                "develop", "service", "class", "trigger", "validation", "unit test"
+            ])
+        ):
+            c_id = 6
+        elif any(w in text_lower for w in [
+            "create a new salesforce user", "create salesforce user", "create new user",
+            "provision user", "new user", "deactivate", "reactivate",
+            "password reset", "unlock user", "permission set", "perm set",
+        ]):
+            c_id = 1
+        elif any(w in text_lower for w in ["field", "custom object", "ddl", "picklist", "validation rule", "layout"]):
+            c_id = 2
+        elif any(w in text_lower for w in ["user", "permission", "perm set", "password", "login", "access", "profile", "role"]):
+            c_id = 1
+
+        # 2. Cross-reference with Golden KB twin tickets & playbooks
+        twin_ticket_id = None
+        sop_ref = None
+        rec_tools = []
+        for m in kb_matches:
+            meta = m.get("metadata", {})
+            m_cid = meta.get("cluster_id")
+            if c_id is None and m_cid in CLUSTER_MAP:
+                c_id = m_cid
+            if c_id and m_cid == c_id:
+                if not twin_ticket_id and meta.get("ticket_id"):
+                    twin_ticket_id = meta.get("ticket_id")
+                if not sop_ref and m.get("source"):
+                    sop_ref = m.get("source")
+                if not rec_tools and meta.get("recommended_tools"):
+                    tools_val = meta.get("recommended_tools")
+                    rec_tools = [t.strip() for t in tools_val.split(",") if t.strip()] if isinstance(tools_val, str) else tools_val
+
+        if c_id is None:
+            c_id = 1
+
+        # 3. Derive Granular Extensible Subtype without altering 7 canonical clusters
+        subtype = "general_operational"
+        sub_name = None
+        specialist_agent = None
+        if c_id == 1:
+            if any(w in text_lower for w in ["password", "unlock", "pwd", "credential"]):
+                subtype = "password_reset"
+                sub_name = "1.1 Password Reset & Credential Management"
+            elif any(w in text_lower for w in ["permission set", "perm set", "permission", "assign perm"]):
+                subtype = "permission_set_assignment"
+                sub_name = "1.2 Permission Set & Entitlement Management"
+            elif any(w in text_lower for w in ["deactivate", "offboard", "disable user"]):
+                subtype = "user_deactivation"
+                sub_name = "1.3 User Offboarding & Deactivation"
+            elif any(w in text_lower for w in ["reactivate", "enable user"]):
+                subtype = "user_reactivation"
+                sub_name = "1.4 User Reactivation"
+            elif any(w in text_lower for w in ["license", "psl", "assign license"]):
+                subtype = "license_assignment"
+                sub_name = "1.5 User License Allocation"
+            else:
+                subtype = "user_provisioning"
+                sub_name = "1.6 General User Lifecycle Management"
+        elif c_id == 2:
+            if any(w in text_lower for w in ["custom field", "add field", "field"]):
+                subtype = "custom_field_ddl"
+                sub_name = "2.1 Custom Field & Schema DDL"
+            elif any(w in text_lower for w in ["custom object", "new object", "entity"]):
+                subtype = "custom_object_ddl"
+                sub_name = "2.2 Custom Object Architecture"
+            elif any(w in text_lower for w in ["validation rule", "validation", "formula"]):
+                subtype = "validation_rule"
+                sub_name = "2.3 CRM Business Rules & Validation"
+            else:
+                subtype = "crm_configuration"
+                sub_name = "2.4 General CRM Customization"
+        elif c_id == 3:
+            if any(w in text_lower for w in ["cycle", "target", "territory"]):
+                subtype = "cycle_plan_ingestion"
+                sub_name = "3.1 Cycle Plan Ingestion & Target Alignment"
+            elif any(w in text_lower for w in ["excel", "spreadsheet", "csv"]):
+                subtype = "spreadsheet_etl"
+                sub_name = "3.2 Bulk Spreadsheet Reconciliation"
+            else:
+                subtype = "bulk_data_operation"
+                sub_name = "3.3 Relational Data Loader"
+        elif c_id == 4:
+            if any(w in text_lower for w in ["sso", "saml", "okta", "federation"]):
+                subtype = "sso_saml_configuration"
+                sub_name = "4.1 Single Sign-On & Identity Federation"
+            elif any(w in text_lower for w in ["cert", "certificate", "keys"]):
+                subtype = "certificate_rotation"
+                sub_name = "4.2 Security Certificate Rotation"
+            else:
+                subtype = "environment_and_release"
+                sub_name = "4.3 Sandbox & Environment Operations"
+        elif c_id == 5:
+            if any(w in text_lower for w in ["middleware", "mule", "boomi", "tibco"]):
+                subtype = "middleware_sync"
+                sub_name = "5.1 Enterprise Middleware Synchronization"
+            else:
+                subtype = "realtime_sync"
+                sub_name = "5.2 Change Data Capture & Sync Bus"
+        elif c_id == 6:
+            # Cluster 6 Extension:
+            # - 6.1 Salesforce application diagnostics -> Existing AppFeatureAgent
+            # - 6.2 Repository-based software bug fix -> CodeEngineeringAgent
+            # - 6.3 Repository-based feature development -> CodeEngineeringAgent
+            is_sfdc = _any_word(text_lower, [
+                "apex", "apex class", "trigger", "flow", "soql", "visualforce", "lwc",
+                "lightning web component", "salesforce", "sfdc", "apexlog"
+            ])
+            is_repo_explicit = _any_word(text_lower, [
+                "repo", "repository", "github", "github.com/", "git repo", "codebase", "pull request"
+            ]) or (
+                bool(re.search(r"\b[a-zA-Z0-9_\-]+\.(py|js|ts|jsx|tsx|json|yml|yaml|java|go)\b", combined_text))
+                and not is_sfdc
+            )
+            is_sfdc_code_engineering = _any_word(text_lower, ["lwc", "lightning web component", "apex"]) and _any_word(text_lower, [
+                "github", "github.com/", "repo", "repository", "git repo",
+                "feature", "implement", "develop", "unit test", "pull request", "source code"
+            ])
+
+            if (is_repo_explicit or is_sfdc_code_engineering) and _any_word(text_lower, ["feature", "implement", "add endpoint", "enhancement", "new capability", "new route", "develop", "grant", "access"]):
+                subtype = "repo_feature_development"
+                sub_name = "6.3 Repository-Based Feature Development"
+                specialist_agent = "CodeEngineeringAgent"
+            elif is_repo_explicit or is_sfdc_code_engineering or (not is_sfdc and _any_word(text_lower, ["bug", "fix", "defect", "broken", "patch", "traceback", "pytest", "jest", "crash"])):
+                subtype = "repo_software_bug_fix"
+                sub_name = "6.2 Repository-Based Software Bug Fix"
+                specialist_agent = "CodeEngineeringAgent"
+            else:
+                if _any_word(text_lower, ["apex", "log", "trace", "nullpointer"]):
+                    subtype = "apex_log_diagnostic"
+                    sub_name = "6.1 Apex Runtime Diagnostics & Trace"
+                else:
+                    subtype = "salesforce_app_diagnostics"
+                    sub_name = "6.1 Salesforce Application Diagnostics"
+                specialist_agent = "AppFeatureAgent"
+        elif c_id == 7:
+            if any(w in text_lower for w in ["dashboard", "chart", "executive"]):
+                subtype = "dashboard_configuration"
+                sub_name = "7.1 Executive Dashboard Analytics"
+            else:
+                subtype = "analytics_reporting"
+                sub_name = "7.2 BI Extract & Report Matrix"
+
+        c_name, default_agent, tier = CLUSTER_MAP[c_id]
+        assigned_agent = specialist_agent or default_agent
+        return {
+            "cluster_id": c_id,
+            "cluster_name": c_name,
+            "specialist_agent": assigned_agent,
+            "default_tier": tier,
+            "subtype": subtype,
+            "sub_cluster_name": sub_name or f"{c_id}.0 {c_name}",
+            "twin_ticket_id": twin_ticket_id,
+            "sop_playbook_ref": sop_ref or f"Golden_KB/Cluster_Playbooks/SOP-CLUSTER-0{c_id}",
+            "recommended_tools": rec_tools
+        }
+
     async def classify(self, ticket: Dict[str, Any], project_id_hint: Optional[str] = None) -> TicketClassificationResult:
+        """
+        Public classification entry point:
+        Executes 3-basis evaluation and enriches result with Golden KB cluster & specialist agent routing.
+        """
+        result = await self._classify_raw(ticket, project_id_hint)
+
+        fields = ticket.get("fields", {}) if "fields" in ticket else ticket
+        summary = fields.get("summary", "") or ticket.get("summary", "")
+        description_raw = fields.get("description", "") or ticket.get("description", "")
+        desc_str = ""
+        if isinstance(description_raw, str):
+            desc_str = description_raw
+        elif isinstance(description_raw, (dict, list)):
+            from app.services.jira_service import jira_service
+            desc_str = jira_service.parse_adf_text(description_raw)
+        else:
+            desc_str = str(description_raw or "")
+        combined_text = f"{summary}\n{desc_str}".strip()
+
+        from app.services.kb.golden_kb_service import golden_kb_service
+        kb_matches = golden_kb_service.query_knowledge_base_sync(combined_text, result.project_id, top_k=3)
+        cluster_info = self.determine_cluster(combined_text, kb_matches)
+
+        result.cluster_id = cluster_info["cluster_id"]
+        result.cluster_name = cluster_info["cluster_name"]
+        result.specialist_agent = cluster_info["specialist_agent"]
+        result.subtype = cluster_info.get("subtype", "general_operational")
+        result.sub_cluster_name = cluster_info.get("sub_cluster_name")
+        result.twin_ticket_id = cluster_info["twin_ticket_id"]
+        result.sop_playbook_ref = cluster_info["sop_playbook_ref"]
+        result.recommended_tools = cluster_info["recommended_tools"]
+        result.in_situ_documents = kb_matches
+
+        if result.cluster_id == 6 and result.specialist_agent == "CodeEngineeringAgent" and result.tier != "L3":
+            result.tier = "L3"
+            result.execution_mode = "HUMAN_ESCALATE_L3"
+            result.is_complex = True
+            result.complexity_reason = (
+                "Repository/Code Engineering task detected. Requires CodeEngineeringAgent analysis & human engineer review."
+            )
+
+        # Generate Reliable, Explainable 3-Basis Decision Rationale
+        if not result.decision_explanation:
+            sec_score = result.security_eval.security_risk_score
+            step_count = result.agent_effort_eval.step_count
+            tier = result.tier
+
+            if tier == "L3":
+                sec_desc = f"Critical Security/Compliance Risk ({sec_score}/10). Prohibited privilege escalation or unhandled code defect detected."
+                eff_desc = f"High Technical Complexity ({result.agent_effort_eval.agent_effort_score}/10) requiring sandbox diagnostic isolation and manual root cause analysis."
+                gov_desc = "Governance Boundary: Human escalation is mandatory under compliance rules. Autonomous agent mutations are strictly forbidden."
+                expl = f"[Tier 3 Escalation] Escalated to Human Engineer because {result.complexity_reason} Security score: {sec_score}/10. Manual engineer sign-off required."
+            elif tier == "L2":
+                sec_desc = f"Controlled Risk ({sec_score}/10). Action modifies tenant schema metadata, reference data, or user entitlement boundaries."
+                eff_desc = f"Multi-step / Relational Technical Effort ({result.agent_effort_eval.agent_effort_score}/10) with {step_count} execution step(s)."
+                gov_desc = "Interactive Warning Pop-Up Gate required. Operator must review risk warnings and grant explicit execution permission."
+                expl = f"[Tier 2 Approval Gate] Staged for Human Approval because {result.complexity_reason} Security score: {sec_score}/10 with {step_count} step(s). Requires operator confirmation in Resolution Workspace."
+            else:
+                sec_desc = f"Low Security Risk ({sec_score}/10). Single-record DML; no privilege elevation or schema mutations detected."
+                eff_desc = f"Low Technical Effort ({result.agent_effort_eval.agent_effort_score}/10) with {step_count} atomic step(s)."
+                gov_desc = "Zero-Human-Touch Autonomy permitted under safety guardrails with mandatory post-write readback verification."
+                expl = f"[Tier 1 Autonomous] Approved for Autonomous Execution because {result.complexity_reason} Security score: {sec_score}/10. Meets low-risk criteria."
+
+            result.basis_breakdown = BasisExplanation(
+                security=sec_desc,
+                technical_effort=eff_desc,
+                governance_and_human_optimization=gov_desc
+            )
+            result.decision_explanation = expl
+
+        return result
+
+    async def _classify_raw(self, ticket: Dict[str, Any], project_id_hint: Optional[str] = None) -> TicketClassificationResult:
         fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = fields.get("summary", "") or ticket.get("summary", "")
         description_raw = fields.get("description", "") or ticket.get("description", "")
@@ -230,15 +514,56 @@ class TicketClassifier:
                 proposed_plan=[]
             )
 
+        # Explicit check for Application Defects / Production Errors / Repo Tasks (Cluster 6 Break-Fix & Code Engineering)
+        has_defect_error = any(k in text_lower for k in ["defect", "bug", "incident", "rca", "payment failed", "already exists error", "entity already exists", "trigger failure", "system.assert", "broken"]) or ("error" in text_lower and not any(k in text_lower for k in ["custom field", "add field", "password", "reset"]))
+        has_repo_task = (
+            any(k in text_lower for k in ["github", "github.com/", "repo", "repository", "git repo", "codebase", "pull request"])
+            or (
+                any(k in text_lower for k in ["lwc", "lightning web component", "apex"])
+                and any(k in text_lower for k in ["github", "github.com/", "repo", "repository", "git repo", "code", "component", "feature", "endpoint", "implement", "develop", "service", "class", "trigger", "validation", "unit test"])
+            )
+        )
+        if has_defect_error or has_repo_task:
+            is_feature = any(k in text_lower for k in ["feature", "implement", "add endpoint", "develop"]) and not any(k in text_lower for k in ["bug", "defect", "broken", "fix"])
+            reason = (
+                "Repository Feature Development task detected. Requires CodeEngineeringAgent architectural plan & human engineer review."
+                if is_feature else
+                "Production Defect / Repository Bug detected. Requires diagnostic trace & human engineer review."
+            )
+            return TicketClassificationResult(
+                tier="L3",
+                execution_mode="HUMAN_ESCALATE_L3",
+                is_complex=True,
+                complexity_reason=reason,
+                confidence_score=0.95,
+                target_objects=["Repository"] if has_repo_task else ["Case", "ApexLog"],
+                project_id=project_id,
+                security_eval=SecurityEvaluation(
+                    security_risk_score=7,
+                    is_privilege_escalation=False,
+                    is_ddl_mutation=False,
+                    prohibited_actions_detected=[],
+                    security_warning_notes="Diagnostic root cause analysis and code engineering plan required. Escalating to Human Engineer."
+                ),
+                agent_effort_eval=AgentEffortEvaluation(
+                    agent_effort_score=8,
+                    step_count=5,
+                    requires_sandbox_dry_run=True,
+                    requires_log_diagnostics=True
+                ),
+                proposed_plan=[]
+            )
+
         # -------------------------------------------------------------
         # 2. EVALUATE MEDIUM SECURITY / MEDIUM EFFORT (L2 Warning Pop-Up Gate)
         # -------------------------------------------------------------
-        # Check non-L1 categories: Financial Product Enablement, ISO Country Code, CLM/DocuSign
+        # Check non-L1 categories: Financial Product Enablement, ISO Country Code, CLM/DocuSign, User Lifecycle
         has_financial_product = any(k in text_lower for k in ["employee saver", "saver enablement", "product enablement", "remove product from service", "personal premium demand"])
         has_iso_country = any(k in text_lower for k in ["iso country code", "country code update", "swift country"])
         has_clm_docusign = any(k in text_lower for k in ["docusign", "clm access", "contract lifecycle management"])
+        has_user_lifecycle = any(k in text_lower for k in ["reactivate user", "reactivate", "provision user", "create user", "test users", "test user", "user role"])
 
-        has_perm_set = any(k in text_lower for k in ["permission set", "perm set", "assign permission", "grant access", "user role"]) or has_clm_docusign
+        has_perm_set = any(k in text_lower for k in ["permission set", "perm set", "assign permission", "grant access"]) or has_clm_docusign or has_user_lifecycle
         ddl_indicators = ["custom field", "custom object", "tooling api", "add field", "create field", "schema mutation", "metadata api"]
         has_ddl = any(term in text_lower for term in ddl_indicators)
         has_cycle_plan = any(k in text_lower for k in ["cycle plan", "cycle_plan", "excel sheet", "target record", "attached excel"])
@@ -311,7 +636,7 @@ class TicketClassifier:
                 if not perm_set or not user_email:
                     try:
                         from app.services.access_extractor_service import access_extractor_service
-                        req = access_extractor_service.extract(ticket)
+                        req = access_extractor_service.parse_structured_template(combined_text)
                         if req:
                             if not perm_set and req.permission_sets_add:
                                 valid_perms = [p for p in req.permission_sets_add if p.lower() not in ["following", "the following", "to", "for"]]
@@ -548,6 +873,32 @@ class TicketClassifier:
             detected_objs = self.extract_target_salesforce_objects(combined_text, project_config)
             if detected_objs:
                 target_obj = detected_objs[0]
+                # "Grant ... Edit Access" is a permissions request, NOT an update to an existing record.
+                # Never let it fall through to PATCH/CREATE_RECORD; hand it to a human with a clear reason.
+                if _any_word(text_lower, ["grant", "permission", "permissions", "field access", "edit access", "read access", "required access", "field level security", "fls"]):
+                    return TicketClassificationResult(
+                        tier="L3",
+                        execution_mode="HUMAN_ESCALATE_L3",
+                        is_complex=True,
+                        complexity_reason=f"Access / field-permission request on {target_obj}; this is changed through Profile or Permission Set settings by an administrator, not by editing a record.",
+                        confidence_score=0.8,
+                        target_objects=[target_obj],
+                        project_id=project_id,
+                        security_eval=SecurityEvaluation(
+                            security_risk_score=5,
+                            is_privilege_escalation=False,
+                            is_ddl_mutation=False,
+                            prohibited_actions_detected=[],
+                            security_warning_notes="Access change requires administrator review."
+                        ),
+                        agent_effort_eval=AgentEffortEvaluation(
+                            agent_effort_score=3,
+                            step_count=1,
+                            requires_sandbox_dry_run=False,
+                            requires_log_diagnostics=False
+                        ),
+                        proposed_plan=[]
+                    )
                 is_update = any(w in text_lower for w in ["update", "edit", "change", "modify", "patch"])
                 if is_update:
                     update_fields = {}
