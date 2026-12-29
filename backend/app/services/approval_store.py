@@ -8,6 +8,8 @@ import threading
 import tempfile
 from typing import Dict, Any, Optional, Set
 from fastapi import HTTPException
+from app.core.tenant_context import PerTenant
+from app.core.company_files import company_path
 
 logger = logging.getLogger("approval_store")
 logger.setLevel(logging.INFO)
@@ -125,7 +127,7 @@ class ApprovalStore:
                 with tempfile.NamedTemporaryFile(
                     mode="w",
                     encoding="utf-8",
-                    dir=os.path.dirname(APPROVAL_STORE_FILE) or DATA_DIR,
+                    dir=os.path.dirname(company_path(APPROVAL_STORE_FILE)) or DATA_DIR,
                     prefix="approval_store_",
                     suffix=".tmp",
                     delete=False
@@ -134,7 +136,7 @@ class ApprovalStore:
                     json.dump(payload, f, indent=2)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp_path, APPROVAL_STORE_FILE)
+                os.replace(tmp_path, company_path(APPROVAL_STORE_FILE))
             except Exception as e:
                 logger.warning(f"[ApprovalStore] Could not save to disk: {e}")
                 if tmp_path and os.path.exists(tmp_path):
@@ -155,7 +157,7 @@ class ApprovalStore:
                         rows = session.execute(select(ApprovalStateRecord)).scalars().all()
                         hashes = session.execute(select(ApprovalUsedHashRecord)).scalars().all()
 
-                    if not rows and not hashes and os.path.exists(DEFAULT_APPROVAL_STORE_FILE):
+                    if not rows and not hashes and os.path.exists(company_path(DEFAULT_APPROVAL_STORE_FILE)):
                         from app.db.json_state_migration import migrate_json_state_to_db
                         migrate_json_state_to_db(approvals_path=DEFAULT_APPROVAL_STORE_FILE)
                         with SyncSessionLocal() as session:
@@ -183,8 +185,8 @@ class ApprovalStore:
                     logger.warning(f"[ApprovalStore] PostgreSQL load fallback note: {e}")
 
             try:
-                if os.path.exists(APPROVAL_STORE_FILE):
-                    with open(APPROVAL_STORE_FILE, "r", encoding="utf-8") as f:
+                if os.path.exists(company_path(APPROVAL_STORE_FILE)):
+                    with open(company_path(APPROVAL_STORE_FILE), "r", encoding="utf-8") as f:
                         data = json.load(f)
                         self._pending_plans = data.get("pending_plans", {})
                         self._resolved_plans = data.get("resolved_plans", {})
@@ -514,4 +516,4 @@ class ApprovalStore:
             self._save_to_disk()
             logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
 
-approval_store = ApprovalStore()
+approval_store = PerTenant(ApprovalStore)

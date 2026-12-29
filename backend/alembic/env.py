@@ -67,9 +67,15 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
+    # Set by app/db/migrate.py to run the migrations again for one company's own tables.
+    company_schema = config.attributes.get("company_schema")
+
     with connectable.connect() as connection:
+        if company_schema:
+            connection.exec_driver_sql(f'SET search_path TO "{company_schema}", public')
+            connection.commit()
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection, target_metadata=target_metadata, version_table_schema=company_schema
         )
 
         with context.begin_transaction():

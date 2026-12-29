@@ -328,5 +328,8 @@ async def verify_all():
     return passed == total
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     success = asyncio.run(verify_all())
     sys.exit(0 if success else 1)

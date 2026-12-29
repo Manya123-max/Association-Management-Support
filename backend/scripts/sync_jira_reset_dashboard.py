@@ -35,4 +35,7 @@ async def main():
             print(f"  - [{t.id}] Project: {t.jira_project_key} | Status: {t.status} | Priority: {t.priority} | Summary: {t.summary[:70]}")
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     asyncio.run(main())

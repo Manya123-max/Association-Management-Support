@@ -43,6 +43,7 @@ from app.services.code_engineering.engineering_planning_context_builder import (
 )
 from app.services.code_engineering.engineering_plan_validator import engineering_plan_validator
 from app.services.approval_store import approval_store
+from app.core.tenant_context import PerTenant
 
 logger = logging.getLogger("engineering_planner_service")
 logger.setLevel(logging.INFO)
@@ -1056,4 +1057,4 @@ class EngineeringPlannerService:
         return new_plan
 
 
-engineering_planner_service = EngineeringPlannerService()
+engineering_planner_service = PerTenant(EngineeringPlannerService)

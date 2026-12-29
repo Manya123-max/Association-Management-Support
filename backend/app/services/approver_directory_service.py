@@ -25,6 +25,7 @@ from app.config import settings
 from app.models.approver_models import Approver, ApproverDirectory, ConnectionIdentity
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
+from app.core.tenant_context import PerTenant
 
 logger = logging.getLogger("approver_directory")
 
@@ -433,4 +434,4 @@ class ApproverDirectoryService:
         self._directories.clear()
 
 
-approver_directory_service = ApproverDirectoryService()
+approver_directory_service = PerTenant(ApproverDirectoryService)

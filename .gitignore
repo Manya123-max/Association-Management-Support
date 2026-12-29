@@ -55,6 +55,7 @@ htmlcov/
 # Runtime State & Local Data
 backend/data/*.json
 backend/data/undo_logs/
+backend/data/companies/
 backend/data/memory/*.json
 *.log
 **/*.log

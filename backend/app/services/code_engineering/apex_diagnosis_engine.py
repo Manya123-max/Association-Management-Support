@@ -28,6 +28,7 @@ from app.models.salesforce_runtime_models import (
 )
 from app.services.code_engineering.apex_evidence_correlator import apex_evidence_correlator
 from app.services.code_engineering.apex_code_context_service import apex_code_context_service
+from app.core.tenant_context import current_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ class ApexDiagnosisEngine:
         self,
         ticket_id: str,
         ticket_context: Dict[str, Any],
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         analysis_result: Optional[ApexCodeAnalysisResult] = None,
         historical_context: Optional[Dict[str, Any]] = None,
         runtime_analysis: Optional[SalesforceRuntimeAnalysis] = None,
@@ -54,6 +55,7 @@ class ApexDiagnosisEngine:
         and Phase 3 Live Salesforce Runtime Debug Log Intelligence.
         Falls back gracefully if Phase 1, 2, or 3 is disabled or unavailable.
         """
+        tenant_id = tenant_id or current_tenant()
         start_time = time.perf_counter()
         clean_ticket_id = ticket_id.upper().strip()
 

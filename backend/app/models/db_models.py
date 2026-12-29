@@ -10,6 +10,11 @@ from app.db.session import Base
 def utc_now():
     return datetime.now(timezone.utc)
 
+
+def _owner() -> str:
+    from app.core.tenant_context import current_tenant
+    return current_tenant()
+
 class Tenant(Base):
     __tablename__ = "tenants"
 
@@ -30,7 +35,7 @@ class Project(Base):
     __tablename__ = "projects"
 
     id = Column(String(64), primary_key=True)                      # e.g. "proj_KAN", "proj_DEEP"
-    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default=_owner, index=True)
     jira_project_key = Column(String(32), unique=True, nullable=False, index=True) # e.g. "KAN", "DEEP", "NRUC"
     jira_project_id = Column(String(64), nullable=False)            # e.g. "10001"
     jira_site = Column(String(255), nullable=True)                  # Host it came from, e.g. "acme.atlassian.net"
@@ -512,7 +517,7 @@ class UserProfileSetting(Base):
     __tablename__ = "user_profile_settings"
 
     id = Column(String(64), primary_key=True)
-    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default=_owner, index=True)
     username = Column(String(128), nullable=False)
     email = Column(String(255), nullable=False, index=True)
     full_name = Column(String(255), nullable=False)
@@ -539,7 +544,7 @@ class PlatformOAuthGrant(Base):
     __tablename__ = "platform_oauth_grants"
 
     id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
-    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default=_owner, index=True)
     provider = Column(String(32), nullable=False)
     external_account_id = Column(String(128), nullable=False)
     encrypted_access_token = Column(Text, nullable=True)
@@ -563,7 +568,7 @@ class PlatformConnection(Base):
     __tablename__ = "platform_connections"
 
     id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
-    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
+    tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default=_owner, index=True)
     user_id = Column(String(64), nullable=False, index=True)
     provider = Column(String(32), nullable=False, index=True)  # salesforce, jira, github
     auth_method = Column(String(32), default="oauth2", nullable=False)  # oauth2, api_token
@@ -678,7 +683,10 @@ class User(Base):
     someone else's email can never inherit their access.
     """
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        Index("uq_users_email_any_company", text("lower(email)"), unique=True),
+    )
 
     id = Column(String(64), primary_key=True, default=lambda: f"usr_{uuid.uuid4().hex[:12]}")
     tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)

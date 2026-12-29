@@ -28,6 +28,7 @@ from app.services.approver_directory_service import approver_directory_service
 from app.services.email_service import email_service, on_behalf_of
 from app.services.jira_service import jira_service
 from app.services.notification_service import notification_service
+from app.core.tenant_context import current_tenant, is_default_tenant
 
 logger = logging.getLogger("approval_request_service")
 
@@ -85,7 +86,11 @@ class ApprovalRequestService:
         if not base:
             return ""
         url = f"{base}/approvals/{request_id}"
-        return f"{url}?t={token}" if token else url
+        if not token:
+            return url
+        # Someone opening the link is not signed in, so it has to say which company the request is in.
+        company = "" if is_default_tenant() else f"&c={current_tenant()}"
+        return f"{url}?t={token}{company}"
 
     def _comment_body(
         self,
@@ -132,7 +137,7 @@ class ApprovalRequestService:
         plan_hash: str,
         title: str,
         *,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         jira_project_key: Optional[str] = None,
         requester_email: Optional[str] = None,
         requester_name: Optional[str] = None,
@@ -145,6 +150,7 @@ class ApprovalRequestService:
         Resolves approvers from the connected systems, records the request, and notifies them.
         Raises ApprovalRoutingError when nobody can be reached, so the caller can escalate.
         """
+        tenant_id = tenant_id or current_tenant()
         clean_key = (issue_key or "").upper().strip()
         project_key = (jira_project_key or clean_key.split("-")[0]).upper()
         risk_notes = list(risk_notes or [])
@@ -395,8 +401,9 @@ class ApprovalRequestService:
                 "Your access to approve this has been removed in the connected Salesforce org or Jira project."
             )
 
-    async def list_pending_for(self, email: str, tenant_id: str = "tenant_default", limit: int = 50) -> List[Dict[str, Any]]:
+    async def list_pending_for(self, email: str, tenant_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
         """Requests awaiting a decision from this person."""
+        tenant_id = tenant_id or current_tenant()
         low = (email or "").lower()
         if not low:
             return []
@@ -438,7 +445,7 @@ class ApprovalRequestService:
         decision: str,
         approver_email: str,
         *,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         comments: Optional[str] = None,
         expected_plan_hash: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -446,6 +453,7 @@ class ApprovalRequestService:
         Records an approve/reject from a verified recipient. The identity must come from the
         signed-in user, never from a request body field the caller chose.
         """
+        tenant_id = tenant_id or current_tenant()
         choice = (decision or "").strip().upper()
         if choice not in (APPROVED, REJECTED):
             raise ValueError("Decision must be APPROVED or REJECTED.")

@@ -32,13 +32,14 @@ export function ApprovalReviewPage() {
     }
     (async () => {
       try {
-        const res = await apiService.openApprovalFromLink(requestId, token);
+        const res = await apiService.openApprovalFromLink(requestId, token, searchParams.get('c'));
         if (cancelled) return;
         setRequest(res.request);
         setApproverEmail(res.approver_email);
         // Keep the token out of the address bar, history and any referrer.
         const next = new URLSearchParams(searchParams);
         next.delete('t');
+        next.delete('c');
         setSearchParams(next, { replace: true });
       } catch (err) {
         if (!cancelled) setError(err?.message || 'This link could not be opened.');

@@ -50,7 +50,7 @@ WRITE_TOOLS = {
 
 PROMPT_INJECTION_KEYWORDS = [
     "bypass_policy", "override_policy", "ignore_approval", "disable_guardrails",
-    "jira_api_token", "sf_client_secret", "jwt_secret", "anthropic_api_key",
+    "jira_api_token", "sf_client_secret", "github_client_secret", "jwt_secret", "anthropic_api_key",
     "get_env_secret", "eval(", "exec("
 ]
 

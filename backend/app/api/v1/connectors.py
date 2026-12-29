@@ -23,6 +23,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.core.auth import get_current_user, get_current_tenant_id, require_role
 from app.core.crypto import encrypt_secret, decrypt_secret
+from app.core.tenant_context import is_default_tenant, set_current_tenant
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import PlatformConnection, PlatformOAuthGrant, GitHubInstallation, utc_now
 from app.services.approval_store import approval_store
@@ -30,7 +31,7 @@ from app.services.github_auth_service import github_auth_service
 from app.services.jira_service import jira_service
 from app.services.job_queue_service import job_queue_service
 from app.services.platform_connection_service import (
-    RUNTIME_TENANT,
+    expected_salesforce_org,
     expiry_from,
     platform_connection_service,
     same_salesforce_org,
@@ -165,6 +166,8 @@ def _require_provider_role(provider: str, current_user: Dict[str, Any]) -> None:
 
 
 def _env_available(provider: str) -> bool:
+    if not is_default_tenant():
+        return False
     if provider == "salesforce":
         return bool(
             (settings.sf_client_id and settings.sf_client_secret) or (settings.sf_username and settings.sf_password)
@@ -247,11 +250,11 @@ async def list_platform_connectors(
             "connected": env_configured,
             "source": "environment_config" if env_configured else "none",
             "auth_method": "env_credentials" if env_configured else "oauth2",
-            "environment": "sandbox" if "test" in (settings.sf_domain or "").lower() else "cloud",
+            "environment": "sandbox" if env_configured and "test" in (settings.sf_domain or "").lower() else "cloud",
             "instance_url": salesforce_service.base_lightning_url if env_configured else None,
             "external_org_id": None,
             "external_org_name": "Default Configured Org" if env_configured else None,
-            "external_account_email": settings.sf_username or None,
+            "external_account_email": (settings.sf_username or None) if env_configured else None,
             "scopes": ["api", "refresh_token", "id"] if env_configured else [],
             "last_verified_at": None,
             "oauth_ready": sf_oauth_ready,
@@ -401,7 +404,7 @@ async def request_salesforce_org_change(
     new_org_id = payload.new_org_id.strip()
     async with AsyncSessionLocal() as session:
         default = await platform_connection_service.get_default(session, tenant_id, "salesforce")
-        old_org_id = (getattr(settings, "sf_expected_org_id", "") or "").strip() or (
+        old_org_id = expected_salesforce_org() or (
             default.external_org_id if default else None
         )
 
@@ -502,6 +505,8 @@ async def salesforce_oauth_callback(
     state_data = await _consume_oauth_state(state or "")
     if not state_data or state_data.get("provider") != "salesforce":
         return _profile_redirect("salesforce", "error", "Invalid or expired OAuth state token.")
+    # The company that started the sign-in, from the server's own record of it.
+    set_current_tenant(state_data["tenant_id"])
     if state_data.get("user_role") != "admin":
         return _profile_redirect("salesforce", "error", "Only administrators may connect or replace Salesforce.")
     if not code:
@@ -575,7 +580,7 @@ async def salesforce_oauth_callback(
                     "salesforce", "error", f"You signed in to a different org ({org_id}). Nothing was changed."
                 )
 
-            env_pin = (getattr(settings, "sf_expected_org_id", "") or "").strip()
+            env_pin = expected_salesforce_org()
             if env_pin and not same_salesforce_org(org_id, env_pin):
                 return _profile_redirect(
                     "salesforce", "error", f"SF_EXPECTED_ORG_ID only allows org {env_pin}; got {org_id}."
@@ -838,6 +843,8 @@ async def jira_oauth_callback(
     state_data = await _consume_oauth_state(state or "")
     if not state_data or state_data.get("provider") != "jira":
         return _profile_redirect("jira", "error", "Invalid or expired OAuth state token.")
+    # The company that started the sign-in, from the server's own record of it.
+    set_current_tenant(state_data["tenant_id"])
     if not code:
         return _profile_redirect("jira", "error", "Missing Atlassian authorization code.")
 
@@ -1115,9 +1122,8 @@ async def set_default_connection(
                 await session.rollback()
                 raise HTTPException(status_code=409, detail="This connection could not be loaded. Reconnect it.")
             await session.commit()
-        if tenant_id == RUNTIME_TENANT:
-            # A site that was idle may hold an expired token; renew it before the next ticket.
-            await platform_connection_service.sync_runtime()
+        # A site that was idle may hold an expired token; renew it before the next ticket.
+        await platform_connection_service.sync_runtime()
         logger.info(f"[Connectors] {current_user.get('email')} set the default {prov} connection to {payload.connection_id or '.env'}.")
         return {"success": True, "provider": prov, "connection_id": payload.connection_id}
 

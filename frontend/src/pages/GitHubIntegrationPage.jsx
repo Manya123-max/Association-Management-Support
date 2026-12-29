@@ -27,6 +27,7 @@ import { apiService } from '../services/apiService';
 import { GitHubAppStatusCard } from '../components/github/GitHubAppStatusCard';
 import { ConnectedInstallationsCard } from '../components/github/ConnectedInstallationsCard';
 import { RepositoryRegistrySection } from '../components/github/RepositoryRegistrySection';
+import { GitHubLinkDialog } from '../components/github/GitHubLinkDialog';
 import { ProjectMappingsSection } from '../components/github/ProjectMappingsSection';
 
 function GitHubIcon(props) {
@@ -61,6 +62,7 @@ export function GitHubIntegrationPage() {
   const [addMappingModalOpen, setAddMappingModalOpen] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [availableInstallations, setAvailableInstallations] = useState([]);
+  const [githubSelection, setGithubSelection] = useState(null);
   const [loadingAvailable, setLoadingAvailable] = useState(false);
   const [connectingInstId, setConnectingInstId] = useState(null);
   const [showManualForm, setShowManualForm] = useState(false);
@@ -130,6 +132,10 @@ export function GitHubIntegrationPage() {
   }, []);
 
   const handleOpenConnectModal = () => {
+    if (!statusInfo?.may_link_by_number) {
+      handleLaunchGitHubInstall();
+      return;
+    }
     setConnectModalOpen(true);
     setShowManualForm(false);
     loadAvailableInstallations();
@@ -187,6 +193,26 @@ export function GitHubIntegrationPage() {
     }
   }, [selectedProjectKey, loadProjectMappings]);
 
+  const startGitHubLink = useCallback(async () => {
+    try {
+      window.location.href = (await apiService.startGitHubLink()).authorize_url;
+    } catch (err) {
+      showNotification('error', err.message || 'GitHub sign-in could not be started.');
+    }
+  }, []);
+
+  // Back from GitHub sign-in: either a list to choose from or a reason it failed
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('github_error')) showNotification('error', params.get('github_error'));
+    if (params.get('github_select')) setGithubSelection(params.get('github_select'));
+    if (params.get('github_error') || params.get('github_select')) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
+
+  const closeGithubSelection = useCallback(() => setGithubSelection(null), []);
+
   // Catch 1-click GitHub installation redirect params (installation_id, setup_action, state)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -207,6 +233,13 @@ export function GitHubIntegrationPage() {
       }
 
       const runCallback = async () => {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        const status = await apiService.getGitHubIntegrationStatus().catch(() => null);
+        if (status?.user_auth_ready) {
+          // The number in the address proves nothing, so GitHub is asked who owns it.
+          await startGitHubLink();
+          return;
+        }
         showNotification('info', `Connecting GitHub installation #${idNum} and synchronizing repositories...`);
         try {
           const res = await apiService.completeGitHubInstallationCallback(idNum, setupAction, stateParam);
@@ -223,7 +256,7 @@ export function GitHubIntegrationPage() {
       };
       runCallback();
     }
-  }, [loadAllData, selectedProjectKey, loadProjectMappings]);
+  }, [loadAllData, selectedProjectKey, loadProjectMappings, startGitHubLink]);
 
   // Listen for messages from child popup window
   useEffect(() => {
@@ -256,6 +289,14 @@ export function GitHubIntegrationPage() {
   // Open GitHub installation in a dedicated popup window and auto-detect completion
   const handleLaunchGitHubInstall = (e) => {
     if (e) e.preventDefault();
+    if (statusInfo?.user_auth_ready) {
+      startGitHubLink();
+      return;
+    }
+    if (!statusInfo?.may_link_by_number) {
+      showNotification('error', 'GitHub sign-in is not set up on this server. Ask the platform administrator.');
+      return;
+    }
     const slug = statusInfo?.app_slug || 'ams-code-engineering';
     const installUrl = `https://github.com/apps/${slug}/installations/new?state=tenant_default`;
 
@@ -362,6 +403,8 @@ export function GitHubIntegrationPage() {
 
   // Auto-detect newly added GitHub installations if user configured on GitHub and focused back
   useEffect(() => {
+    // With other companies on the server, a new installation may be theirs.
+    if (!statusInfo?.may_link_by_number) return undefined;
     const handleFocusCheck = async () => {
       try {
         const available = await apiService.getAvailableGitHubInstallations();
@@ -392,7 +435,7 @@ export function GitHubIntegrationPage() {
       window.removeEventListener('focus', handleFocusCheck);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadAllData, selectedProjectKey, loadProjectMappings]);
+  }, [loadAllData, selectedProjectKey, loadProjectMappings, statusInfo?.may_link_by_number]);
 
   // Synchronize repositories
   const handleSyncInstallation = async (instId) => {
@@ -556,10 +599,10 @@ export function GitHubIntegrationPage() {
             <button
               onClick={handleLaunchGitHubInstall}
               className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-purple-600 rounded-lg hover:bg-purple-700 shadow-xs transition"
-              title="Install or configure GitHub App in the same tab"
+              title={statusInfo.user_auth_ready ? 'Sign in to GitHub to choose an account you own' : 'Install or configure the GitHub App'}
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Install GitHub App
+              {statusInfo.user_auth_ready ? 'Connect GitHub' : 'Install GitHub App'}
             </button>
           )}
         </div>
@@ -606,6 +649,18 @@ export function GitHubIntegrationPage() {
         onOpenAddMapping={() => setAddMappingModalOpen(true)}
         onRemoveMapping={handleRemoveMapping}
       />
+
+      {githubSelection && (
+        <GitHubLinkDialog
+          selection={githubSelection}
+          onClose={closeGithubSelection}
+          onLinked={(message) => {
+            setGithubSelection(null);
+            showNotification('success', message);
+            loadAllData();
+          }}
+        />
+      )}
 
       {/* Modal: Add Project Repository Mapping */}
       {addMappingModalOpen && (

@@ -13,6 +13,7 @@ import {
   Plug,
   Settings,
   ChevronLeft,
+  Building2,
   Sparkles
 } from 'lucide-react';
 import { useTickets } from '../../hooks/useTickets';
@@ -99,6 +100,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
     { to: "/history", label: "Audit History", icon: History },
     { to: "/effort-benchmark", label: "Effort Benchmark", icon: BarChart3 },
     { to: "/users", label: "Console Accounts", icon: UserCog, adminOnly: true },
+    { to: "/companies", label: "Companies", icon: Building2, platformOnly: true },
     { to: "/integrations", label: "GitHub Integrations", icon: Plug },
     { to: "/profile", label: "Profile Settings", icon: Settings }
   ];
@@ -151,7 +153,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
         {/* Minimal Navigation List with Lucide Icons */}
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-0.5">
           <nav className="space-y-1">
-            {navItems.filter((item) => !item.adminOnly || user?.role === 'admin').map((item) => {
+            {navItems.filter((item) => (!item.adminOnly || user?.role === 'admin') && (!item.platformOnly || user?.is_platform_admin)).map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink
@@ -226,6 +228,9 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
               <span className="text-[10px] text-slate-400 truncate capitalize">
                 {userProfile?.job_title || (user?.role ? user.role.replace('_', ' ') : 'No role')}
               </span>
+              {user?.company_name && !user.is_platform_admin && (
+                <span className="text-[10px] font-semibold text-purple-700 truncate">{user.company_name}</span>
+              )}
             </div>
           </NavLink>
           {user && (

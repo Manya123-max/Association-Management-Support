@@ -22,7 +22,7 @@ from app.services.job_queue_service import job_queue_service
 from app.services.platform_connection_service import platform_connection_service
 from app.services.salesforce_service import SalesforceService, salesforce_service
 
-TENANT = "tenant_multi"
+TENANT = "tenant_default"
 SITES = [
     {"id": "cloud-a", "url": "https://a.atlassian.net", "name": "Site A", "scopes": ["read:jira-work"]},
     {"id": "cloud-b", "url": "https://b.atlassian.net", "name": "Site B", "scopes": ["read:jira-work"]},
@@ -40,7 +40,6 @@ def _wipe():
     with SyncSessionLocal() as s:
         for model in (PlatformConnection, PlatformOAuthGrant):
             s.execute(delete(model).where(model.tenant_id == TENANT))
-        s.execute(delete(Tenant).where(Tenant.id == TENANT))
         s.commit()
 
 
@@ -52,7 +51,8 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "sf_expected_org_id", "")
     _wipe()
     with SyncSessionLocal() as s:
-        s.add(Tenant(id=TENANT, name="Multi", slug="tenant-multi"))
+        if not s.get(Tenant, TENANT):
+            s.add(Tenant(id=TENANT, name="Default Organization", slug="default"))
         s.commit()
     _as()
     with TestClient(app) as c:
@@ -306,7 +306,7 @@ def test_disconnect_keeps_a_salesforce_org_known_and_removes_a_jira_site(client)
 def test_connections_of_another_workspace_are_hidden(client):
     conn_id = _add("jira", "cloud-a")
     app.dependency_overrides[get_current_user] = lambda: {
-        "id": "x", "username": "x", "email": "x@x.test", "role": "admin", "tenant_id": "tenant_default"}
+        "id": "x", "username": "x", "email": "x@x.test", "role": "admin", "tenant_id": "tenant_elsewhere"}
     assert client.post(f"/api/v1/connectors/connections/{conn_id}/test").status_code == 404
     assert client.patch(f"/api/v1/connectors/connections/{conn_id}", json={"label": "z"}).status_code == 404
     assert client.delete(f"/api/v1/connectors/connections/{conn_id}").status_code == 404

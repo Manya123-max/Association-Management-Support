@@ -17,6 +17,7 @@ if backend_dir not in sys.path:
 
 from app.config import settings
 from app.core.monitoring import configure_logging
+from app.core.tenant_context import DEFAULT_TENANT, set_current_tenant
 from app.db.json_state_migration import migrate_json_state_to_db
 from app.db.session import AsyncSessionLocal, async_engine
 from app.main import _verify_database_on_startup
@@ -33,6 +34,8 @@ logger = logging.getLogger("resolvenow.worker")
 async def run_worker(stop_event: Optional[asyncio.Event] = None) -> None:
     """Boots background workers cleanly and blocks until stop_event or termination signal."""
     settings.validate_secrets()
+    # Startup work and the background loops begin as the first company; each loop then sets its own.
+    set_current_tenant(DEFAULT_TENANT)
     await _verify_database_on_startup(async_engine, max_attempts=5, delay_seconds=2.0)
 
     async with AsyncSessionLocal() as session:

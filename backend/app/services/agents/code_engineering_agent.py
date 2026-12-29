@@ -9,11 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import GitHubRepository
 from app.services.tenant_repository_service import (
-    tenant_repository_service,
-    DEFAULT_TENANT_ID
+    tenant_repository_service
 )
 from app.services.github_service import github_service
 from app.services.policy import PROMPT_INJECTION_KEYWORDS
+from app.core.tenant_context import current_tenant
 
 logger = logging.getLogger("code_engineering_agent")
 logger.setLevel(logging.INFO)
@@ -564,7 +564,7 @@ class CodeEngineeringAgent:
     async def analyze_ticket(
         self,
         ticket_context: Dict[str, Any],
-        tenant_id: str = DEFAULT_TENANT_ID,
+        tenant_id: Optional[str] = None,
         session: Optional[AsyncSession] = None
     ) -> CodeEngineeringResult:
         """
@@ -577,6 +577,7 @@ class CodeEngineeringAgent:
         6. Strictly enforces READ-ONLY restriction (no write actions or PR creations).
         7. Returns structured CodeEngineeringResult requiring human approval.
         """
+        tenant_id = tenant_id or current_tenant()
         ticket_id = str(ticket_context.get("ticket_id") or ticket_context.get("key") or "UNKNOWN")
         summary = str(ticket_context.get("summary", ""))
         desc_raw = ticket_context.get("description", "")

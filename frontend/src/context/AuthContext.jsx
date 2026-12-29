@@ -29,9 +29,9 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (email, password) => {
     const res = await apiService.login(email, password);
-    setUser(res.user);
-    return res.user;
-  }, []);
+    // The session has details the sign-in reply does not, such as the person's company.
+    return (await refresh()) || res.user;
+  }, [refresh]);
 
   const logout = useCallback(async () => {
     await apiService.logout();

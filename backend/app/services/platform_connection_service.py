@@ -1,9 +1,9 @@
 """
 Saved Salesforce orgs and Jira sites.
 
-A tenant can save several connections per provider. Exactly one may be the default, and only the
-default is loaded into `salesforce_service` / `jira_service`, which every ticket shares. When no
-connection is the default, those services fall back to the .env credentials.
+A company can save several connections per provider. Exactly one may be the default, and only the
+default is loaded into that company's own `salesforce_service` / `jira_service`. With no default, the
+first company falls back to the .env credentials and any other company has no connection.
 """
 import asyncio
 import logging
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.crypto import decrypt_secret, encrypt_secret
+from app.core.tenant_context import current_tenant, is_default_tenant, scoped_key, tenant_scope
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import PlatformConnection, PlatformOAuthGrant, utc_now
 from app.services.jira_service import JiraService, jira_service
@@ -27,13 +28,17 @@ logger = logging.getLogger("nexusops.platform_connections")
 
 SYNC_INTERVAL_SECONDS = 20.0
 REFRESH_MARGIN = timedelta(minutes=10)
-RUNTIME_TENANT = "tenant_default"
 
 
 def same_salesforce_org(left: Optional[str], right: Optional[str]) -> bool:
     """Compares org ids by their first 15 characters, since the 18-character form only adds a checksum."""
     a, b = (left or "").strip(), (right or "").strip()
     return bool(a and b and a[:15] == b[:15])
+
+
+def expected_salesforce_org() -> str:
+    """The org pinned in .env, which applies to the first company only."""
+    return (settings.sf_expected_org_id or "").strip() if is_default_tenant() else ""
 
 
 def expiry_from(token_body: Dict[str, Any]) -> Optional[datetime]:
@@ -49,8 +54,8 @@ def site_host(url: Optional[str]) -> str:
 
 class PlatformConnectionService:
     def __init__(self) -> None:
-        # What each shared service was last loaded with, so an unchanged row is not reloaded.
-        self._applied: Dict[str, Optional[tuple]] = {}
+        # What each service was last loaded with, by company and provider, so an unchanged row is not reloaded.
+        self._applied: Dict[tuple, Optional[tuple]] = {}
         self._sync_lock: Optional[asyncio.Lock] = None
         self._sync_lock_loop: Optional[asyncio.AbstractEventLoop] = None
         self._sync_task: Optional[asyncio.Task] = None
@@ -160,7 +165,7 @@ class PlatformConnectionService:
     # ── Choosing the default ───────────────────────────────────────────────
 
     async def tickets_in_progress(self) -> int:
-        """How many tickets any process is working on now, from the shared ticket locks."""
+        """How many of this company's tickets any process is working on now, from the ticket locks."""
         from app.services.job_queue_service import REDIS_LOCK_PREFIX
 
         busy = {key for key, lock in job_queue_service._in_memory_locks.items() if lock.locked()}
@@ -170,7 +175,8 @@ class PlatformConnectionService:
             async for key in client.scan_iter(match=f"{REDIS_LOCK_PREFIX}*"):
                 name = key.decode() if isinstance(key, bytes) else str(key)
                 busy.add(name[len(REDIS_LOCK_PREFIX):])
-        return len(busy)
+        prefix = scoped_key("")
+        return sum(1 for key in busy if (key.startswith(prefix) if prefix else "|" not in key))
 
     async def set_default(
         self, session: AsyncSession, tenant_id: str, provider: str, conn: Optional[PlatformConnection]
@@ -238,14 +244,17 @@ class PlatformConnectionService:
     async def activate(self, session: AsyncSession, conn: PlatformConnection) -> bool:
         """Loads a default connection into the service every ticket uses."""
         token, refresh, _expires, fingerprint = await self._credentials(session, conn)
-        if self._applied.get(conn.provider) == fingerprint:
+        if conn.tenant_id != current_tenant():
+            raise PermissionError("A connection can only be loaded for its own company.")
+        slot = (conn.tenant_id, conn.provider)
+        if self._applied.get(slot) == fingerprint:
             return True
         if not token or not conn.instance_url:
             logger.warning(f"[Connections] Default {conn.provider} connection {conn.id} has no usable credentials.")
             return False
-        previous = self._applied.get(conn.provider)
+        previous = self._applied.get(slot)
         if conn.provider == "salesforce":
-            pinned = (settings.sf_expected_org_id or "").strip()
+            pinned = expected_salesforce_org()
             if pinned and conn.external_org_id and not same_salesforce_org(conn.external_org_id, pinned):
                 logger.warning(
                     f"[Connections] Refusing Salesforce org {conn.external_org_id}: SF_EXPECTED_ORG_ID is {pinned}."
@@ -256,17 +265,17 @@ class PlatformConnectionService:
                 self._forget_salesforce_metadata()
         elif conn.provider == "jira":
             self._load_jira(jira_service, conn, token, refresh)
-        self._applied[conn.provider] = fingerprint
+        self._applied[slot] = fingerprint
         return True
 
     def deactivate(self, provider: str) -> None:
-        """Drops the loaded connection so the service falls back to .env."""
+        """Drops this company's loaded connection."""
         if provider == "salesforce":
             salesforce_service.clear_runtime_oauth()
             self._forget_salesforce_metadata()
         elif provider == "jira":
             jira_service.clear_runtime_credentials()
-        self._applied[provider] = None
+        self._applied[(current_tenant(), provider)] = None
 
     @staticmethod
     def _forget_salesforce_metadata() -> None:
@@ -274,13 +283,28 @@ class PlatformConnectionService:
 
         salesforce_metadata_service.clear_cache()
 
-    async def sync_runtime(self, tenant_id: str = RUNTIME_TENANT) -> None:
+    async def sync_all(self) -> None:
+        """Brings every company's connections in this process up to date. One failing does not stop the rest."""
+        from app.services.company_service import company_service
+
+        for tenant_id in await company_service.active_ids():
+            try:
+                await self.sync_runtime(tenant_id)
+            except Exception as e:
+                logger.warning(f"[Connections] Could not sync {tenant_id}: {e}")
+
+    async def sync_runtime(self, tenant_id: Optional[str] = None) -> None:
+        with tenant_scope(tenant_id or current_tenant()):
+            await self._sync_current()
+
+    async def _sync_current(self) -> None:
         """
         Brings this process in line with the saved defaults.
 
         The API and the worker are separate processes, so a default chosen in one, or a token
         refreshed in one, reaches the other through here.
         """
+        tenant_id = current_tenant()
         loop = asyncio.get_running_loop()
         if self._sync_lock is None or self._sync_lock_loop is not loop:
             self._sync_lock, self._sync_lock_loop = asyncio.Lock(), loop
@@ -290,12 +314,12 @@ class PlatformConnectionService:
                 for provider in ("salesforce", "jira"):
                     conn = await self.get_default(session, tenant_id, provider)
                     if conn is None:
-                        if self._applied.get(provider):
+                        if self._applied.get((tenant_id, provider)):
                             self.deactivate(provider)
                         continue
                     if not await self.activate(session, conn):
                         # Never keep working in the previous org because the chosen one cannot load.
-                        if self._applied.get(provider):
+                        if self._applied.get((tenant_id, provider)):
                             self.deactivate(provider)
                         continue
                     if provider == "jira" and conn.auth_method == "oauth2" and conn.status == "connected":
@@ -309,7 +333,7 @@ class PlatformConnectionService:
         while True:
             await asyncio.sleep(SYNC_INTERVAL_SECONDS)
             try:
-                await self.sync_runtime()
+                await self.sync_all()
             except Exception as e:
                 logger.warning(f"[Connections] Could not sync saved connections: {e}")
 
@@ -317,7 +341,7 @@ class PlatformConnectionService:
         """Loads the saved defaults when a process starts, then labels older projects with their site."""
         from app.services.jira_site_service import claim_unlabelled_projects
 
-        await self.sync_runtime()
+        await self.sync_all()
         async with AsyncSessionLocal() as session:
             await claim_unlabelled_projects(session)
 
@@ -337,11 +361,11 @@ class PlatformConnectionService:
         if not token or not conn.instance_url:
             return {"connected": False, "error": "No saved credentials. Sign in again."}
         if conn.provider == "jira":
-            jira = JiraService()
+            jira = JiraService(use_env=False)
             self._load_jira(jira, conn, token, refresh)
             return await jira.test_connection()
 
-        sf = SalesforceService()
+        sf = SalesforceService(use_env=False)
         self._load_salesforce(sf, conn, token, refresh)
         result = await asyncio.to_thread(sf.test_connection)
         if result.get("connected") and not same_salesforce_org(result.get("org_id"), conn.external_org_id):

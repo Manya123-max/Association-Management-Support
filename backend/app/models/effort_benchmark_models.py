@@ -13,6 +13,8 @@ from typing import Dict, List, Optional
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
+from app.core.tenant_context import current_tenant
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -236,7 +238,7 @@ class PredictionEvidenceRecord(BaseModel):
     prediction_id: str
     ticket_id: str
     dataset_id: Optional[str] = None
-    tenant_id: str = "tenant_default"
+    tenant_id: str = Field(default_factory=current_tenant)
     prediction_target: PredictionTarget
     predicted_value: Optional[float] = None
     unit: str = "minutes"
@@ -302,7 +304,7 @@ class PredictionActualOutcome(BaseModel):
     prediction_id: str
     ticket_id: str
     dataset_id: Optional[str] = None
-    tenant_id: str = "tenant_default"
+    tenant_id: str = Field(default_factory=current_tenant)
     prediction_target: PredictionTarget
     predicted_value: Optional[float] = None
     actual_value: float

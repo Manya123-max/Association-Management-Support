@@ -21,11 +21,11 @@ from app.services.approval_store import approval_store
 from app.services.salesforce_service import salesforce_service
 
 
-def _reset_sf_conn(tenant_id: str = "tenant_c5"):
+def _reset_sf_conn(tenant_id: str = "tenant_default"):
     with SyncSessionLocal() as session:
         session.execute(delete(PlatformConnection).where(PlatformConnection.tenant_id == tenant_id))
-        session.execute(delete(Tenant).where(Tenant.id == tenant_id))
-        session.add(Tenant(id=tenant_id, name="Tenant C5", slug="tenant-c5"))
+        if not session.get(Tenant, tenant_id):
+            session.add(Tenant(id=tenant_id, name="Default Organization", slug="default"))
         session.commit()
 
 
@@ -64,7 +64,7 @@ def test_only_admins_can_authorize_or_disconnect_salesforce(monkeypatch):
 
 
 def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_swap(monkeypatch, tmp_path):
-    tenant_id = "tenant_c5"
+    tenant_id = "tenant_default"
     import asyncio
     import app.services.approval_store as approval_store_mod
     monkeypatch.setattr(approval_store_mod, "APPROVAL_STORE_FILE", str(tmp_path / "approval_store.json"))
@@ -205,5 +205,4 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
         _aio2.run(async_engine.dispose())
         with SyncSessionLocal() as session:
             session.execute(delete(PlatformConnection).where(PlatformConnection.tenant_id == tenant_id))
-            session.execute(delete(Tenant).where(Tenant.id == tenant_id))
             session.commit()

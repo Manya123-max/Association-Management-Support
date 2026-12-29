@@ -27,8 +27,9 @@ export const authApi = {
     });
   },
 
-  salesforceSignInUrl(nextPath = '/') {
-    return `${BACKEND_API_URL}/auth/salesforce/start?next=${encodeURIComponent(nextPath)}`;
+  salesforceSignInUrl(nextPath = '/', sandbox = false) {
+    const query = new URLSearchParams({ next: nextPath, ...(sandbox ? { sandbox: 'true' } : {}) });
+    return `${BACKEND_API_URL}/auth/salesforce/start?${query}`;
   },
 
   async listConsoleUsers() {
@@ -57,10 +58,25 @@ export const authApi = {
     return await api(`/auth/users/${userId}/resync-role`, { method: 'POST' });
   },
 
-  async openApprovalFromLink(requestId, token) {
+  async listCompanies() {
+    return await api('/companies');
+  },
+
+  async createCompany(payload) {
+    return await api('/companies', { method: 'POST', body: JSON.stringify(payload) });
+  },
+
+  async setCompanyActive(companyId, isActive) {
+    return await api(`/companies/${encodeURIComponent(companyId)}/active`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive })
+    });
+  },
+
+  async openApprovalFromLink(requestId, token, company = null) {
     return await api('/approvals/link/exchange', {
       method: 'POST',
-      body: JSON.stringify({ request_id: requestId, token })
+      body: JSON.stringify({ request_id: requestId, token, company })
     });
   },
 

@@ -1,6 +1,7 @@
 import logging
 from typing import Dict, Any, List, Optional
 from app.services.salesforce_service import salesforce_service
+from app.core.tenant_context import PerTenant
 
 logger = logging.getLogger("salesforce_metadata_service")
 logger.setLevel(logging.INFO)
@@ -93,4 +94,4 @@ class SalesforceMetadataService:
         return parents
 
 
-salesforce_metadata_service = SalesforceMetadataService()
+salesforce_metadata_service = PerTenant(SalesforceMetadataService)

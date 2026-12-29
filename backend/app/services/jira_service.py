@@ -7,12 +7,16 @@ from urllib.parse import urlparse
 import httpx
 from app.config import settings
 from app.models.ticket import JiraIssueCreateRequest
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("jira_service")
 logger.setLevel(logging.INFO)
 
 class JiraService:
-    def __init__(self):
+    def __init__(self, use_env: bool = True):
+        # Only the first company may fall back to the .env login.
+        self._use_env = use_env
         self._search_cache: Dict[str, Dict[str, Any]] = {}
         self._issue_cache: Dict[str, Dict[str, Any]] = {}
         self._cache_ttl_search = 30.0  # 30s TTL for searches
@@ -191,27 +195,48 @@ class JiraService:
             self._issue_cache.clear()
         logger.info(f"Invalidated Jira cache for key: {issue_key or 'ALL'}")
 
+    def _env(self, name: str) -> str:
+        return (getattr(settings, name, "") or "") if self._use_env else ""
+
+    @staticmethod
+    def _saved_project_keys() -> List[str]:
+        """Enabled projects found on this company's own site."""
+        from sqlalchemy import select
+        from app.db.session import SyncSessionLocal
+        from app.models.db_models import Project
+        from app.services.jira_site_service import on_current_site
+
+        with SyncSessionLocal() as session:
+            stmt = select(Project.jira_project_key).where(Project.enabled.is_(True), on_current_site())
+            return sorted(session.execute(stmt).scalars().all())
+
+    @property
+    def web_url(self) -> str:
+        """Address people open in a browser, without a trailing slash. Empty when no site is known."""
+        site = self.site
+        return f"https://{site}" if "." in site else ""
+
     @property
     def base_url(self) -> str:
-        return (self._override_base_url or settings.jira_base_url).rstrip("/")
+        return (self._override_base_url or self._env("jira_base_url")).rstrip("/")
 
     @property
     def user_email(self) -> str:
-        return self._override_email or settings.jira_user_email
+        return self._override_email or self._env("jira_user_email")
 
     @property
     def api_token(self) -> str:
-        return self._override_token or settings.jira_api_token
+        return self._override_token or self._env("jira_api_token")
 
     @property
     def project_key(self) -> str:
         """The single project new issues are created in."""
-        return settings.jira_default_project_key
+        return self._env("jira_default_project_key") or next(iter(self._saved_project_keys()), "")
 
     @property
     def search_project_keys(self) -> List[str]:
         """The projects the ticket queue searches."""
-        return settings.jira_project_keys_list
+        return list(settings.jira_project_keys_list) if self._use_env else self._saved_project_keys()
 
     def _get_headers(self) -> Dict[str, str]:
         """Construct auth header using either OAuth2 Bearer or Basic email + API token."""
@@ -1271,9 +1296,9 @@ class JiraService:
             return {"success": False, "error": f"Failed to download attachment bytes from {target.get('content_url')}"}
 
         # Save to temp file for parser
-        tmp_dir = os.path.join(settings.base_dir, "data", "temp_attachments") if hasattr(settings, "base_dir") else "data/temp_attachments"
+        tmp_dir = company_dir("temp_attachments")
         os.makedirs(tmp_dir, exist_ok=True)
-        tmp_path = os.path.join(tmp_dir, target["filename"])
+        tmp_path = os.path.join(tmp_dir, os.path.basename(target["filename"]))
 
         with open(tmp_path, "wb") as f:
             f.write(content_bytes)
@@ -1347,5 +1372,4 @@ class JiraService:
             logger.warning(f"JQL subtask query failed for {clean_key}: {search_err}")
             return []
 
-jira_service = JiraService()
-
+jira_service = PerTenant(lambda: JiraService(use_env=is_default_tenant()))

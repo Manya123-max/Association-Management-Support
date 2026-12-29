@@ -36,6 +36,29 @@ def _has_alembic_revision(conn, inspector) -> bool:
     return bool(row and row[0])
 
 
+def _migrate_companies(engine, target_url: str) -> None:
+    """Brings every company's own tables to the same revision as the shared schema."""
+    from app.db.company_schema import schema_for
+    from app.core.tenant_context import DEFAULT_TENANT
+
+    with engine.connect() as conn:
+        head = conn.execute(text("SELECT version_num FROM public.alembic_version")).scalar()
+        schemas = [
+            schema_for(row[0])
+            for row in conn.execute(text("SELECT id FROM public.tenants WHERE id <> :d"), {"d": DEFAULT_TENANT})
+        ]
+        present = {r[0] for r in conn.execute(text("SELECT schema_name FROM information_schema.schemata"))}
+        behind = [
+            s for s in schemas
+            if s in present and conn.execute(text(f'SELECT version_num FROM "{s}".alembic_version')).scalar() != head
+        ]
+    for schema in behind:
+        cfg = _make_alembic_config(target_url)
+        cfg.attributes["company_schema"] = schema
+        command.upgrade(cfg, "head")
+        logger.info(f"[Migrate] {schema} is up to date.")
+
+
 def run_migrations(database_url: Optional[str] = None, wait_attempts: int = 5) -> None:
     """Wait for Postgres and apply all Alembic migrations safely."""
     target_url = database_url or os.environ.get("SYNC_DATABASE_URL") or SYNC_DATABASE_URL
@@ -73,6 +96,7 @@ def run_migrations(database_url: Optional[str] = None, wait_attempts: int = 5) -
 
         command.upgrade(cfg, "head")
         logger.info("[Migrate] Alembic migrations applied to head.")
+        _migrate_companies(engine, target_url)
     finally:
         engine.dispose()
 

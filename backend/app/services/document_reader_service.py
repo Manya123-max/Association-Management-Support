@@ -5,6 +5,8 @@ import json
 import logging
 from typing import Dict, Any, List
 import pandas as pd
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("document_reader_service")
 logger.setLevel(logging.INFO)
@@ -31,6 +33,9 @@ class DocumentReaderService:
             os.path.join(self.workspace_root, "uploads"),
             self.workspace_root
         ]
+        if not is_default_tenant():
+            # The folders above hold the first company's spreadsheets and exports.
+            self.search_dirs = [company_dir("uploads")]
 
     def find_attached_documents(self, issue_key: str, text_context: str = "") -> List[Dict[str, Any]]:
         """
@@ -339,4 +344,4 @@ class DocumentReaderService:
             "owner_email": owner_email
         }
 
-document_reader_service = DocumentReaderService()
+document_reader_service = PerTenant(DocumentReaderService)

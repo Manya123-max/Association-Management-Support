@@ -6,6 +6,7 @@ import logging
 from typing import Dict, Any, Optional
 from sqlalchemy import select
 
+from app.core.tenant_context import DEFAULT_TENANT, current_tenant, scoped_key, tenant_scope
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import AgentRun, Ticket, utc_now
 
@@ -80,7 +81,7 @@ class JobQueueService:
         """
         Acquires distributed execution lock on a ticket to prevent concurrent duplicate execution.
         """
-        clean_key = ticket_key.upper().strip()
+        clean_key = scoped_key(ticket_key.upper().strip())
         client = await self._get_redis()
         if client:
             try:
@@ -102,7 +103,7 @@ class JobQueueService:
 
     async def release_ticket_lock(self, ticket_key: str) -> None:
         """Releases the execution lock for a ticket."""
-        clean_key = ticket_key.upper().strip()
+        clean_key = scoped_key(ticket_key.upper().strip())
         client = await self._get_redis()
         if client:
             try:
@@ -134,8 +135,8 @@ class JobQueueService:
         clean_key = ticket_key.upper().strip()
 
         # Check existing active/queued task
-        if clean_key in self._active_tasks:
-            existing = self._active_tasks[clean_key]
+        if scoped_key(clean_key) in self._active_tasks:
+            existing = self._active_tasks[scoped_key(clean_key)]
             if existing.get("status") in ["queued", "running"]:
                 logger.info(f"[JobQueue] Ticket {clean_key} already active in queue (Status: {existing['status']}). Skipping duplicate.")
                 return {
@@ -148,6 +149,7 @@ class JobQueueService:
         task_id = f"task_{clean_key.lower()}_{uuid.uuid4().hex[:6]}"
         task_data = {
             "task_id": task_id,
+            "tenant_id": current_tenant(),
             "ticket_key": clean_key,
             "task_type": task_type,
             "priority": priority,
@@ -157,7 +159,7 @@ class JobQueueService:
             "enqueued_at": time.time(),
             "status": "queued"
         }
-        self._active_tasks[clean_key] = task_data
+        self._active_tasks[scoped_key(clean_key)] = task_data
 
         # Persist queued AgentRun in PostgreSQL
         try:
@@ -233,7 +235,7 @@ class JobQueueService:
         except Exception as e:
             logger.warning(f"[JobQueue] Could not enrich rebuilt task from DB for {clean_key}: {e}")
 
-        self._active_tasks[clean_key] = rebuilt
+        self._active_tasks[scoped_key(clean_key)] = rebuilt
         return rebuilt
 
     async def _is_task_already_completed(self, clean_key: str, task_kind: str) -> Optional[Dict[str, Any]]:
@@ -262,6 +264,18 @@ class JobQueueService:
         return None
 
     async def execute_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Runs a task for the company that queued it. Tasks queued before there were companies are the first one's."""
+        from app.services.company_service import company_service
+
+        tenant_id = task_data.get("tenant_id") or DEFAULT_TENANT
+        with tenant_scope(tenant_id):
+            if tenant_id != DEFAULT_TENANT and tenant_id not in await company_service.active_ids():
+                logger.info(f"[JobQueue] Dropped {task_data.get('ticket_key')}: {tenant_id} is paused.")
+                self._active_tasks.pop(scoped_key(str(task_data.get("ticket_key") or "").upper().strip()), None)
+                return {"status": "skipped", "reason": "company_paused"}
+            return await self._execute_task(task_data)
+
+    async def _execute_task(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Executes a single task with mutual exclusion lock, retry handling, and PostgreSQL audit logging.
         """
@@ -285,10 +299,13 @@ class JobQueueService:
             return {"status": "requeued", "reason": "lock_contention"}
 
         task_data["status"] = "running"
-        if clean_key not in self._active_tasks:
+        slot = scoped_key(clean_key)
+        if slot not in self._active_tasks:
             rebuilt = await self._rebuild_task_from_db(clean_key, task_data)
             task_data.update({k: v for k, v in rebuilt.items() if k not in task_data})
-        self._active_tasks[clean_key]["status"] = "running"
+        # Track this copy: a task read back from Redis is not the object that was stored when it was queued,
+        # and its final status has to be seen below or the ticket would count as running forever.
+        self._active_tasks[slot] = task_data
         start_time = time.time()
 
         task_kind = task_data.get("task_type") or "TICKET_RESOLUTION"
@@ -296,10 +313,10 @@ class JobQueueService:
             already = await self._is_task_already_completed(clean_key, task_kind)
             if already:
                 logger.info(f"[JobQueue] Retry {attempt} skipped for {clean_key}: current state already completed ({already}).")
-                self._active_tasks[clean_key]["status"] = "completed"
+                self._active_tasks[slot]["status"] = "completed"
                 await self.release_ticket_lock(clean_key)
-                if clean_key in self._active_tasks:
-                    del self._active_tasks[clean_key]
+                if slot in self._active_tasks:
+                    del self._active_tasks[slot]
                 return {"status": "success", "already_completed": True, "state": already, "duration_ms": 0}
 
         try:
@@ -400,8 +417,8 @@ class JobQueueService:
 
         finally:
             await self.release_ticket_lock(clean_key)
-            if clean_key in self._active_tasks and self._active_tasks[clean_key].get("status") in ["completed", "failed"]:
-                del self._active_tasks[clean_key]
+            if slot in self._active_tasks and self._active_tasks[slot].get("status") in ["completed", "failed"]:
+                del self._active_tasks[slot]
 
     async def _dequeue_reliable_task(self) -> Optional[Dict[str, Any]]:
         """Atomically moves a task from REDIS_QUEUE_KEY into REDIS_PROCESSING_KEY until ACKed."""
@@ -446,7 +463,9 @@ class JobQueueService:
                 try:
                     parsed = json.loads(raw_item)
                     t_key = str(parsed.get("ticket_key") or "").upper().strip()
-                    if t_key and await client.exists(f"{REDIS_LOCK_PREFIX}{t_key}"):
+                    with tenant_scope(parsed.get("tenant_id") or DEFAULT_TENANT):
+                        lock_key = f"{REDIS_LOCK_PREFIX}{scoped_key(t_key)}"
+                    if t_key and await client.exists(lock_key):
                         continue
                 except Exception as _exc:
                     logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/job_queue_service.py', 448, _exc)
@@ -527,24 +546,29 @@ class JobQueueService:
     def get_task_status(self, task_id: str) -> Optional[Dict[str, Any]]:
         """Returns the task data dictionary for a task_id if active in memory."""
         for t_key, t_data in self._active_tasks.items():
-            if t_data.get("task_id") == task_id:
+            if t_data.get("task_id") == task_id and self._is_own(t_data):
                 return dict(t_data)
         return None
 
     def get_ticket_task(self, ticket_key: str) -> Optional[Dict[str, Any]]:
         """Returns the active task for a ticket key."""
-        clean_key = ticket_key.upper().strip()
+        clean_key = scoped_key(ticket_key.upper().strip())
         if clean_key in self._active_tasks:
             return dict(self._active_tasks[clean_key])
         return None
 
+    @staticmethod
+    def _is_own(task: Dict[str, Any]) -> bool:
+        return (task.get("tenant_id") or DEFAULT_TENANT) == current_tenant()
+
     def get_queue_metrics(self) -> Dict[str, Any]:
+        own = [key.split("|", 1)[-1] for key, task in self._active_tasks.items() if self._is_own(task)]
         return {
             "is_running": self._is_running,
             "redis_connected": bool(self._redis_available),
-            "active_tasks_count": len(self._active_tasks),
+            "active_tasks_count": len(own),
             "in_memory_queue_size": self._in_memory_queue.qsize(),
-            "active_tickets": list(self._active_tasks.keys())
+            "active_tickets": own
         }
 
 job_queue_service = JobQueueService()

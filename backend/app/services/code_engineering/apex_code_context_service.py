@@ -24,6 +24,7 @@ from app.models.apex_intelligence_models import (
 from app.services.code_engineering.apex_parser import apex_parser
 from app.services.tenant_repository_service import tenant_repository_service
 from app.services.github_service import github_service, CrossTenantAccessError
+from app.core.tenant_context import current_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -519,13 +520,14 @@ class ApexCodeContextService:
         self,
         ticket_id: str,
         ticket_context: Dict[str, Any],
-        tenant_id: str = "tenant_default"
+        tenant_id: Optional[str] = None
     ) -> ApexCodeAnalysisResult:
         """
         Main entry point for Apex Code Intelligence Phase 1.
         Evaluates relevance, resolves authorized repository, retrieves source files,
         runs deterministic parser, and builds read-only analysis context.
         """
+        tenant_id = tenant_id or current_tenant()
         start_time = time.time()
         timeout = getattr(settings, "apex_investigation_timeout_seconds", 25.0)
 

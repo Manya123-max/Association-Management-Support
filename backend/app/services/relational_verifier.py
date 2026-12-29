@@ -3,6 +3,7 @@ import json
 import os
 from typing import Dict, Any, List, Optional
 from app.services.salesforce_service import salesforce_service
+from app.core.company_files import company_path
 
 logger = logging.getLogger("relational_verifier")
 logger.setLevel(logging.INFO)
@@ -102,8 +103,8 @@ class RelationalVerifier:
             except Exception as e:
                 logger.debug(f"[RelationalVerifier] DB undo log save fallback: {e}")
 
-        os.makedirs(UNDO_DIR, exist_ok=True)
-        filepath = os.path.join(UNDO_DIR, f"{run_id}.json")
+        os.makedirs(company_path(UNDO_DIR), exist_ok=True)
+        filepath = os.path.join(company_path(UNDO_DIR), f"{run_id}.json")
         log_data = {
             "run_id": run_id,
             "created_ids": created_ids,
@@ -136,7 +137,7 @@ class RelationalVerifier:
                 logger.debug(f"[RelationalVerifier] DB undo log load fallback: {e}")
 
         if log_data is None:
-            filepath = os.path.join(UNDO_DIR, f"{run_id}.json")
+            filepath = os.path.join(company_path(UNDO_DIR), f"{run_id}.json")
             if not os.path.exists(filepath):
                 return {"success": False, "error": f"Undo log for run '{run_id}' not found."}
             with open(filepath, "r") as f:

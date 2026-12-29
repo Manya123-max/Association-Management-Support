@@ -10,11 +10,11 @@ if not _IS_TEST_ENV:
     load_dotenv(os.path.join(os.path.dirname(__file__), "../../.env"))
     load_dotenv(".env")
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
-from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.orm import Session, sessionmaker, declarative_base
 
 POSTGRES_USER = os.getenv("POSTGRES_USER", "cms_user")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
@@ -107,6 +107,32 @@ SyncSessionLocal = sessionmaker(
 )
 
 Base = declarative_base()
+
+
+@event.listens_for(Session, "after_begin")
+def _use_company_tables(session: Session, _transaction: Any, connection: Any) -> None:
+    """Every transaction works on the current company's tables, and none starts without a company."""
+    from app.core.tenant_context import DEFAULT_TENANT, SYSTEM, current_scope
+
+    scope = current_scope()
+    if scope in (DEFAULT_TENANT, SYSTEM) or connection.dialect.name != "postgresql":
+        return
+    from app.db.company_schema import set_search_path
+
+    set_search_path(connection, scope)
+
+
+@event.listens_for(Session, "before_flush")
+def _refuse_other_companies_rows(session: Session, _context: Any, _instances: Any) -> None:
+    from app.core.tenant_context import DEFAULT_TENANT, SYSTEM, current_scope
+
+    scope = current_scope()
+    if scope in (DEFAULT_TENANT, SYSTEM):
+        return
+    for row in list(session.new) + list(session.dirty):
+        owner = getattr(row, "tenant_id", None)
+        if owner is not None and owner != scope:
+            raise PermissionError(f"Refused to save a {type(row).__name__} of another company.")
 
 async def get_async_db() -> AsyncGenerator[AsyncSession, None]:
     """FastAPI dependency for yielding async DB session."""

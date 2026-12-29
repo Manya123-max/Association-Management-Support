@@ -21,6 +21,7 @@ from app.models.playbook_models import (
 )
 from app.services.playbook_service import playbook_service
 from app.services.jira_service import jira_service
+from app.core.tenant_context import PerTenant, current_tenant, is_default_tenant
 
 logger = logging.getLogger("resolution_guidance_service")
 logger.setLevel(logging.INFO)
@@ -42,7 +43,8 @@ class ResolutionGuidanceService:
         if self._historical_cache is not None:
             return self._historical_cache
 
-        if self._fallback_kb_path.exists():
+        # These are past tickets of the first company's clients.
+        if is_default_tenant() and self._fallback_kb_path.exists():
             try:
                 with open(self._fallback_kb_path, "r", encoding="utf-8") as f:
                     self._historical_cache = json.load(f)
@@ -229,7 +231,7 @@ class ResolutionGuidanceService:
                 diagnosis_res = await apex_diagnosis_engine.diagnose_ticket(
                     ticket_id=clean_key,
                     ticket_context=ticket_data or {"summary": summary, "description": description, "task_category": task_category},
-                    tenant_id="tenant_default",
+                    tenant_id=current_tenant(),
                     analysis_result=apex_res,
                     historical_context={"similar_tickets": stats.get("similar", [])},
                     include_runtime=getattr(settings, "salesforce_runtime_intelligence_enabled", False)
@@ -262,5 +264,4 @@ class ResolutionGuidanceService:
         )
 
 
-resolution_guidance_service = ResolutionGuidanceService()
-
+resolution_guidance_service = PerTenant(ResolutionGuidanceService)

@@ -7,7 +7,7 @@ const SECONDARY =
   'px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer';
 const INPUT = 'w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900';
 
-function Dialog({ title, onClose, children }) {
+export function Dialog({ title, onClose, children }) {
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
