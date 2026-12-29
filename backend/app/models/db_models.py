@@ -33,6 +33,7 @@ class Project(Base):
     tenant_id = Column(String(64), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, default="tenant_default", index=True)
     jira_project_key = Column(String(32), unique=True, nullable=False, index=True) # e.g. "KAN", "DEEP", "NRUC"
     jira_project_id = Column(String(64), nullable=False)            # e.g. "10001"
+    jira_site = Column(String(255), nullable=True)                  # Host it came from, e.g. "acme.atlassian.net"
     name = Column(String(255), nullable=False)                      # e.g. "Salesforce Helpdesk"
     project_type = Column(String(64), default="software")
     enabled = Column(Boolean, default=False, nullable=False, index=True) # False = read-only discovery

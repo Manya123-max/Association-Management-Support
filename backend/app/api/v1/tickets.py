@@ -53,6 +53,7 @@ router = APIRouter(prefix="/tickets", tags=["Tickets Queue"], dependencies=[Depe
 from sqlalchemy import select, or_, func
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import Ticket, Project, utc_now
+from app.services.jira_site_service import on_current_site
 from app.services.jira_sync_service import jira_sync_service
 from app.services.project_discovery_service import project_discovery_service
 
@@ -73,7 +74,8 @@ async def list_tickets(
             await project_discovery_service.discover_and_sync_projects(session)
             await jira_sync_service.sync_all_enabled_projects(session)
 
-        base_stmt = select(Ticket).where(Ticket.is_deleted.is_(False))
+        here = select(Project.jira_project_key).where(on_current_site())
+        base_stmt = select(Ticket).where(Ticket.is_deleted.is_(False), Ticket.jira_project_key.in_(here))
 
         if project_key and project_key.upper() != "ALL":
             clean_pk = project_key.upper().strip()

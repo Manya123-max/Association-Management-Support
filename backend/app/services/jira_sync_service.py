@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.db_models import Project, Ticket, Attachment, SyncState, utc_now
 from app.services.jira_service import jira_service
+from app.services.jira_site_service import is_on_current_site, on_current_site
 
 logger = logging.getLogger("jira_sync_service")
 logger.setLevel(logging.INFO)
@@ -237,6 +238,8 @@ class JiraSyncService:
 
         if not proj:
             raise ValueError(f"Project '{key}' does not exist in database.")
+        if not is_on_current_site(proj):
+            return {"success": False, "reason": f"Project '{key}' belongs to {proj.jira_site}, which is not in use."}
         if not proj.enabled:
             logger.warning(f"Skipping backfill for disabled project '{key}'.")
             return {"success": False, "reason": "Project is disabled (read-only discovery mode)."}
@@ -296,8 +299,8 @@ class JiraSyncService:
         res = await session.execute(stmt)
         proj = res.scalar_one_or_none()
 
-        if not proj or not proj.enabled:
-            return {"success": False, "reason": f"Project '{key}' is disabled or not found."}
+        if not proj or not proj.enabled or not is_on_current_site(proj):
+            return {"success": False, "reason": f"Project '{key}' is disabled, not found, or on a Jira site that is not in use."}
 
         sync_st_stmt = select(SyncState).where(SyncState.jira_project_key == key)
         sync_res = await session.execute(sync_st_stmt)
@@ -349,7 +352,7 @@ class JiraSyncService:
 
     async def sync_all_enabled_projects(self, session: AsyncSession) -> List[Dict[str, Any]]:
         """Find all enabled projects in DB and run incremental sync."""
-        stmt = select(Project).where(Project.enabled == True)
+        stmt = select(Project).where(Project.enabled == True, on_current_site())
         res = await session.execute(stmt)
         enabled_projects = res.scalars().all()
 

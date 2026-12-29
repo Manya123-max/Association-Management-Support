@@ -217,6 +217,7 @@ class PlatformConnectionService:
             tenant_id=conn.tenant_id,
             connection_id=conn.id,
             connection_key=conn.external_org_id,
+            site_url=conn.site_url,
         )
 
     def _load_salesforce(
@@ -311,6 +312,14 @@ class PlatformConnectionService:
                 await self.sync_runtime()
             except Exception as e:
                 logger.warning(f"[Connections] Could not sync saved connections: {e}")
+
+    async def start(self) -> None:
+        """Loads the saved defaults when a process starts, then labels older projects with their site."""
+        from app.services.jira_site_service import claim_unlabelled_projects
+
+        await self.sync_runtime()
+        async with AsyncSessionLocal() as session:
+            await claim_unlabelled_projects(session)
 
     def start_sync(self) -> None:
         if self._sync_task is None or self._sync_task.done():

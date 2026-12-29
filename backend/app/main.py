@@ -101,7 +101,7 @@ async def lifespan(app: FastAPI):
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
             await asyncio.to_thread(migrate_json_state_to_db)
-            await platform_connection_service.sync_runtime()
+            await platform_connection_service.start()
         except Exception as e:
             logger.error(
                 "[Database] Startup aborted: PostgreSQL connectivity or schema verification failed: %s",

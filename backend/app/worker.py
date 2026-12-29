@@ -38,7 +38,7 @@ async def run_worker(stop_event: Optional[asyncio.Event] = None) -> None:
     async with AsyncSessionLocal() as session:
         await tenant_repository_service.ensure_default_tenant(session)
     await asyncio.to_thread(migrate_json_state_to_db)
-    await platform_connection_service.sync_runtime()
+    await platform_connection_service.start()
     platform_connection_service.start_sync()
 
     job_queue_service.start_worker()

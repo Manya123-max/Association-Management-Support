@@ -58,9 +58,10 @@ class AutonomousSchedulerService:
         try:
             from app.db.session import AsyncSessionLocal
             from app.models.db_models import Project
+            from app.services.jira_site_service import on_current_site
             from sqlalchemy import select
             async with AsyncSessionLocal() as session:
-                rows = (await session.execute(select(Project.jira_project_key).where(Project.enabled == True))).scalars().all()
+                rows = (await session.execute(select(Project.jira_project_key).where(Project.enabled == True, on_current_site()))).scalars().all()
                 for pk in rows:
                     clean = str(pk or "").strip().upper()
                     if clean and clean not in keys:

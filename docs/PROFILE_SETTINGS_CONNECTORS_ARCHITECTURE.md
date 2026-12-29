@@ -133,7 +133,7 @@ A workspace can save several Salesforce orgs and Jira sites. **Only the default 
 - `platform_oauth_grants` holds one token pair per Atlassian account, because the sites of one sign-in share it and the refresh token changes on every use.
 - Each process reloads the defaults every 20 seconds and before each queued ticket, and renews the Jira token 10 minutes before it expires (`platform_connection_service.py`).
 - A plan records the org and site it was prepared for, and cannot be approved or run while a different one is the default.
-- Switching Jira sites does not separate their tickets: two sites with the same project key share ticket ids.
+- Each project records the Jira site it came from (`projects.jira_site`). Only the projects of the site in use are synced, listed or processed; the others keep their tickets (`jira_site_service.py`). A project whose key is already taken by another site is not imported.
 
 ### 3.4 Runtime Connector Resolution & Config (`config.py`, `salesforce_service.py`, `jira_service.py`, `main.py`)
 - Add env variables to `backend/app/config.py`:

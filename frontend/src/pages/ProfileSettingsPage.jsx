@@ -244,7 +244,7 @@ export function ProfileSettingsPage() {
       message:
         provider === 'salesforce'
           ? 'Every ticket will read from and change this org. Plans prepared for the current org can no longer be approved until you switch back.'
-          : 'Every ticket will come from this site. If both sites have a project with the same key, such as KAN, its tickets will overwrite the ones already here.',
+          : 'The queue will show only this site. Tickets from the current site are kept and come back when you switch back. A project whose key is already used by another saved site, such as KAN, will not be imported.',
       confirmLabel: 'Make default',
       onConfirm: () =>
         runConnectionAction(connection?.id || null, async () => {

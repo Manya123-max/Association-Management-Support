@@ -3,6 +3,7 @@ import base64
 import time
 import logging
 from typing import Dict, Any, List, Optional
+from urllib.parse import urlparse
 import httpx
 from app.config import settings
 from app.models.ticket import JiraIssueCreateRequest
@@ -24,6 +25,7 @@ class JiraService:
         self._override_tenant_id: str = "tenant_default"
         self._connection_id: Optional[str] = None
         self._connection_key: Optional[str] = None
+        self._site_url: Optional[str] = None
 
     def set_runtime_credentials(
         self,
@@ -35,6 +37,7 @@ class JiraService:
         tenant_id: str = "tenant_default",
         connection_id: Optional[str] = None,
         connection_key: Optional[str] = None,
+        site_url: Optional[str] = None,
     ) -> None:
         """Configure dynamic Jira Cloud credentials (API token or OAuth2 bearer) from PlatformConnection."""
         self._override_base_url = base_url.rstrip("/") if base_url else None
@@ -46,6 +49,7 @@ class JiraService:
         self._override_tenant_id = tenant_id or "tenant_default"
         self._connection_id = connection_id
         self._connection_key = connection_key
+        self._site_url = site_url
         self.invalidate_cache()
 
     def clear_runtime_credentials(self) -> None:
@@ -57,7 +61,19 @@ class JiraService:
         self._override_auth_type = "basic"
         self._connection_id = None
         self._connection_key = None
+        self._site_url = None
         self.invalidate_cache()
+
+    @property
+    def site(self) -> str:
+        """
+        Host of the Jira site in use, the same however it is reached.
+
+        OAuth calls go through Atlassian's gateway, whose host is shared by every site, so a
+        connection without a known site address is identified by its cloud id.
+        """
+        host = urlparse(self._site_url or self.base_url).netloc.lower()
+        return self._connection_key or "" if host == "api.atlassian.com" else host
 
     @property
     def connection_key(self) -> Optional[str]:
