@@ -303,6 +303,9 @@ class JobQueueService:
                 return {"status": "success", "already_completed": True, "state": already, "duration_ms": 0}
 
         try:
+            # Taken after the ticket lock: the default cannot be switched while a lock is held.
+            from app.services.platform_connection_service import platform_connection_service
+            await platform_connection_service.sync_runtime()
             logger.info(f"[JobQueue] Starting execution of task {task_id} for {clean_key} (Attempt {attempt}/{MAX_TASK_RETRIES})...")
             from app.services.agents.agent_orchestrator import agent_orchestrator
             from app.core.agent_limits import run_with_limits

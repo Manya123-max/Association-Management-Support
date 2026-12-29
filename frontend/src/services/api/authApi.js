@@ -108,12 +108,65 @@ export const authApi = {
     return await api('/connectors');
   },
 
-  async getSalesforceAuthorizeUrl(env = 'sandbox') {
-    return await api(`/connectors/salesforce/authorize?env=${encodeURIComponent(env)}`);
+  async getSalesforceAuthorizeUrl(env = 'sandbox', connectionId = null) {
+    const query = new URLSearchParams(connectionId ? { env, connection_id: connectionId } : { env });
+    return await api(`/connectors/salesforce/authorize?${query}`);
   },
 
-  async getJiraAuthorizeUrl() {
-    return await api('/connectors/jira/authorize');
+  async getJiraAuthorizeUrl(connectionId = null) {
+    const query = connectionId ? `?${new URLSearchParams({ connection_id: connectionId })}` : '';
+    return await api(`/connectors/jira/authorize${query}`);
+  },
+
+  async getJiraSitesToSave(selection) {
+    return await api(`/connectors/jira/sites/${encodeURIComponent(selection)}`);
+  },
+
+  async saveJiraSites(selection, cloudIds) {
+    return await api(`/connectors/jira/sites/${encodeURIComponent(selection)}`, {
+      method: 'POST',
+      body: JSON.stringify({ cloud_ids: cloudIds })
+    });
+  },
+
+  async getSalesforceOrgRequest() {
+    return await api('/connectors/salesforce/org-request');
+  },
+
+  async requestSalesforceOrg(orgId, reason) {
+    return await api('/connectors/salesforce/request-org-change', {
+      method: 'POST',
+      body: JSON.stringify({ new_org_id: orgId, reason: reason || null })
+    });
+  },
+
+  async approveSalesforceOrg(orgId, planHash) {
+    return await api('/connectors/salesforce/approve-org-change', {
+      method: 'POST',
+      body: JSON.stringify({ new_org_id: orgId, plan_hash: planHash })
+    });
+  },
+
+  async setDefaultConnection(provider, connectionId) {
+    return await api(`/connectors/${encodeURIComponent(provider)}/default`, {
+      method: 'POST',
+      body: JSON.stringify({ connection_id: connectionId })
+    });
+  },
+
+  async testSavedConnection(connectionId) {
+    return await api(`/connectors/connections/${encodeURIComponent(connectionId)}/test`, { method: 'POST' });
+  },
+
+  async renameSavedConnection(connectionId, label) {
+    return await api(`/connectors/connections/${encodeURIComponent(connectionId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ label })
+    });
+  },
+
+  async disconnectSavedConnection(connectionId) {
+    return await api(`/connectors/connections/${encodeURIComponent(connectionId)}`, { method: 'DELETE' });
   },
 
   async connectJiraWithToken(payload) {
@@ -126,12 +179,6 @@ export const authApi = {
   async testPlatformConnector(provider) {
     return await api(`/connectors/${encodeURIComponent(provider)}/test`, {
       method: 'POST'
-    });
-  },
-
-  async disconnectPlatformConnector(provider) {
-    return await api(`/connectors/${encodeURIComponent(provider)}`, {
-      method: 'DELETE'
     });
   }
 };

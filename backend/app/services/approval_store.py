@@ -225,6 +225,10 @@ class ApprovalStore:
         Stages a pending plan for a ticket awaiting human approval. Computes and attaches plan_hash.
         """
         clean_key = issue_key.upper().strip()
+        if "connection_binding" not in plan_data and plan_data.get("family") != "connector_org_pin":
+            from app.services.platform_connection_service import current_binding
+            # Set on the caller's dict too, so the copy agent_run_store keeps carries the same org.
+            plan_data["connection_binding"] = current_binding()
         ops = plan_data.get("operations", [])
         proposed = plan_data.get("proposed_plan") or plan_data.get("proposed_steps") or []
 
@@ -395,6 +399,11 @@ class ApprovalStore:
                     status_code=403,
                     detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
                 )
+
+            from app.services.platform_connection_service import binding_problem
+            problem = binding_problem(plan)
+            if problem:
+                raise HTTPException(status_code=409, detail=problem)
 
             now = time.time()
             approval_id = f"appr_{uuid.uuid4().hex[:12]}"

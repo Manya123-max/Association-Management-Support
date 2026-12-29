@@ -29,6 +29,8 @@ class SalesforceService:
         self._runtime_refresh_token: Optional[str] = None
         self._runtime_env: Optional[str] = None
         self._runtime_tenant_id: str = "tenant_default"
+        self._connection_id: Optional[str] = None
+        self._connection_key: Optional[str] = None
         self._org_is_sandbox: Optional[bool] = None
         self._org_id: Optional[str] = None
 
@@ -118,13 +120,18 @@ class SalesforceService:
         refresh_token: Optional[str] = None,
         env: Optional[str] = None,
         tenant_id: str = "tenant_default",
+        connection_id: Optional[str] = None,
+        connection_key: Optional[str] = None,
     ) -> bool:
         """Bind active OAuth Web Server session credentials for Salesforce API calls."""
         from simple_salesforce import Salesforce
         self._runtime_instance_url = instance_url
         self._runtime_access_token = access_token
-        if refresh_token:
-            self._runtime_refresh_token = refresh_token
+        # Always replaced, so one org's refresh token or id is never used for another.
+        self._runtime_refresh_token = refresh_token
+        self._org_id = None
+        self._connection_id = connection_id
+        self._connection_key = connection_key
         clean_env = (env or "").strip().lower()
         self._runtime_env = clean_env if clean_env in ("sandbox", "production") else None
         if clean_env == "sandbox" or ".sandbox." in (instance_url or "").lower():
@@ -151,8 +158,15 @@ class SalesforceService:
         self._runtime_env = None
         self._org_is_sandbox = None
         self._org_id = None
+        self._connection_id = None
+        self._connection_key = None
         self.sf = None
         self._connected = False
+
+    @property
+    def connection_key(self) -> Optional[str]:
+        """Identifies the saved org in use, or None for the .env credentials."""
+        return self._connection_key
 
     def refresh_runtime_oauth(self) -> bool:
         """
@@ -167,6 +181,7 @@ class SalesforceService:
 
         token_host = "test.salesforce.com" if self.get_policy_environment() == "sandbox" else "login.salesforce.com"
         token_url = f"https://{token_host}/services/oauth2/token"
+        connection_id = self._connection_id
         try:
             with httpx.Client(timeout=12.0) as client:
                 res = client.post(
@@ -187,6 +202,9 @@ class SalesforceService:
             new_instance = body.get("instance_url") or self._runtime_instance_url
             if not new_token or not new_instance:
                 return False
+            if self._connection_id != connection_id:
+                logger.warning("Salesforce default org changed during a token refresh; the old org's token was dropped.")
+                return False
 
             self._runtime_access_token = new_token
             self._runtime_instance_url = new_instance
@@ -196,17 +214,12 @@ class SalesforceService:
 
             # Persist encrypted refreshed token to Postgres
             try:
-                from sqlalchemy import select
                 from app.db.session import SyncSessionLocal
                 from app.models.db_models import PlatformConnection, utc_now
                 from app.core.crypto import encrypt_secret
 
                 with SyncSessionLocal() as session:
-                    stmt = select(PlatformConnection).where(
-                        PlatformConnection.tenant_id == self._runtime_tenant_id,
-                        PlatformConnection.provider == "salesforce",
-                    )
-                    conn = session.execute(stmt).scalar_one_or_none()
+                    conn = session.get(PlatformConnection, connection_id) if connection_id else None
                     if conn:
                         conn.encrypted_access_token = encrypt_secret(new_token)
                         conn.instance_url = new_instance

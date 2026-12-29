@@ -2,8 +2,9 @@
 Regression tests for C5 (Salesforce Connection Admin Restriction & Org ID Pinning):
 1. Non-admin roles (viewer, operator, approver) cannot authorize or disconnect Salesforce connector (HTTP 403).
 2. Connecting Salesforce pins external_org_id on PlatformConnection (and preserves pin across disconnect).
-3. Replacing a pinned Salesforce org with a different org ID is rejected without an approved org-change request.
-4. Requesting + approving org-change (by a second admin; self-approval blocked) unlocks replacing the pinned org.
+3. Connecting a different org ID is rejected without an approved request.
+4. Requesting + approving (by a second admin; self-approval blocked) saves the new org next to the first,
+   which stays the default.
 """
 
 from urllib.parse import urlparse, parse_qs
@@ -154,19 +155,17 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
             assert cb2.status_code == 302
             assert "status=error" in cb2.headers["location"]
 
-            def _check_org(expected):
+            def _check_orgs(expected):
                 with SyncSessionLocal() as session:
-                    row = (
-                        session.execute(
-                            select(PlatformConnection).where(
-                                PlatformConnection.tenant_id == tenant_id,
-                                PlatformConnection.provider == "salesforce",
-                            )
+                    rows = session.execute(
+                        select(PlatformConnection).where(
+                            PlatformConnection.tenant_id == tenant_id,
+                            PlatformConnection.provider == "salesforce",
                         )
-                    ).scalar_one()
-                    assert row.external_org_id == expected
+                    ).scalars().all()
+                    assert {r.external_org_id: r.is_default for r in rows} == expected
 
-            _check_org("00D00000000ORG1")
+            _check_orgs({"00D00000000ORG1": True})
 
             # 3. Request org change (admin1), self-approval blocked, admin2 approves
             req_chg = client.post(
@@ -189,13 +188,13 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
             )
             assert ok_appr.status_code == 200
 
-            # 4. Now callback to ORG2 succeeds and updates pinned org ID
+            # 4. Now ORG2 is saved, and tickets still use ORG1
             r3 = client.get("/api/v1/connectors/salesforce/authorize?env=production")
             state3 = parse_qs(urlparse(r3.json()["authorize_url"]).query)["state"][0]
             cb3 = client.get(f"/api/v1/connectors/salesforce/callback?code=code3&state={state3}", follow_redirects=False)
             assert cb3.status_code == 302
             assert "status=success" in cb3.headers["location"]
-            _check_org("00D00000000ORG2")
+            _check_orgs({"00D00000000ORG1": True, "00D00000000ORG2": False})
     finally:
         app.dependency_overrides.clear()
         approval_store._pending_plans.clear()

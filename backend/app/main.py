@@ -23,6 +23,7 @@ from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notification
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 from app.services.email_service import email_service
+from app.services.platform_connection_service import platform_connection_service
 
 configure_logging("cms-backend")
 logger = logging.getLogger("nexusops")
@@ -100,7 +101,7 @@ async def lifespan(app: FastAPI):
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
             await asyncio.to_thread(migrate_json_state_to_db)
-            await connectors.restore_active_runtime_connectors("tenant_default")
+            await platform_connection_service.sync_runtime()
         except Exception as e:
             logger.error(
                 "[Database] Startup aborted: PostgreSQL connectivity or schema verification failed: %s",
@@ -116,10 +117,13 @@ async def lifespan(app: FastAPI):
         job_queue_service.start_worker()
     if embedded_workers_enabled and (not getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.start()
+    if "pytest" not in sys.modules:
+        platform_connection_service.start_sync()
     if embedded_workers_enabled:
         # Delivery depends only on a mail server being configured.
         email_service.start_worker()
     yield
+    platform_connection_service.stop_sync()
     if embedded_workers_enabled and (not getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.stop()
     if embedded_workers_enabled:

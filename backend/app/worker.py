@@ -15,7 +15,6 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
-from app.api.v1 import connectors
 from app.config import settings
 from app.core.monitoring import configure_logging
 from app.db.json_state_migration import migrate_json_state_to_db
@@ -24,6 +23,7 @@ from app.main import _verify_database_on_startup
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.email_service import email_service
 from app.services.job_queue_service import MAX_CONCURRENT_JOBS, job_queue_service
+from app.services.platform_connection_service import platform_connection_service
 from app.services.tenant_repository_service import tenant_repository_service
 
 configure_logging("cms-worker")
@@ -38,7 +38,8 @@ async def run_worker(stop_event: Optional[asyncio.Event] = None) -> None:
     async with AsyncSessionLocal() as session:
         await tenant_repository_service.ensure_default_tenant(session)
     await asyncio.to_thread(migrate_json_state_to_db)
-    await connectors.restore_active_runtime_connectors("tenant_default")
+    await platform_connection_service.sync_runtime()
+    platform_connection_service.start_sync()
 
     job_queue_service.start_worker()
     email_service.start_worker()
@@ -64,6 +65,7 @@ async def run_worker(stop_event: Optional[asyncio.Event] = None) -> None:
         logger.info("[Worker] Shutting down background workers...")
         if not getattr(settings, "is_mock_allowed", False):
             autonomous_scheduler.stop()
+        platform_connection_service.stop_sync()
         job_queue_service.stop_worker()
         email_service.stop_worker()
         logger.info("[Worker] Shutdown complete.")
