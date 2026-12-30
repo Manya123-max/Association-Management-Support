@@ -6,6 +6,7 @@ and encrypted connector persistence for Salesforce, Jira Cloud, and GitHub.
 
 import base64
 from datetime import datetime
+import hashlib
 import hmac
 import json
 import logging
@@ -337,11 +338,43 @@ async def list_platform_connectors(
     }
 
 
+def _normalize_salesforce_login_host(org_domain: Optional[str], clean_env: str) -> str:
+    """Validates an optional Salesforce My Domain host to prevent open redirects or SSRF."""
+    default_host = "test.salesforce.com" if clean_env == "sandbox" else "login.salesforce.com"
+    if not org_domain or not org_domain.strip():
+        return default_host
+    raw = org_domain.strip().lower()
+    if raw.startswith("https://"):
+        raw = raw[len("https://"):]
+    elif raw.startswith("http://"):
+        raw = raw[len("http://"):]
+    host = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip()
+    if not host or "@" in host or ":" in host:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid Salesforce domain (e.g. yourcompany.my.salesforce.com).",
+        )
+    import re
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid Salesforce domain (e.g. yourcompany.my.salesforce.com).",
+        )
+    allowed_suffixes = (".salesforce.com", ".force.com")
+    if not any(host.endswith(suffix) for suffix in allowed_suffixes):
+        raise HTTPException(
+            status_code=400,
+            detail="Org address must be a Salesforce domain (*.my.salesforce.com or *.salesforce.com).",
+        )
+    return host
+
+
 @router.get("/salesforce/authorize", response_model=Dict[str, Any])
 async def get_salesforce_authorize_url(
     response: Response,
     env: str = Query(default="sandbox", description="Target Salesforce org environment: sandbox or production"),
     connection_id: Optional[str] = Query(default=None, description="Saved org to sign in to again"),
+    org_domain: Optional[str] = Query(default=None, description="Optional custom Salesforce My Domain (e.g. yourcompany.my.salesforce.com)"),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
@@ -362,8 +395,12 @@ async def get_salesforce_authorize_url(
         env = saved.environment
 
     clean_env = "production" if env.lower() in ("prod", "production", "live") else "sandbox"
-    login_host = "test.salesforce.com" if clean_env == "sandbox" else "login.salesforce.com"
+    login_host = _normalize_salesforce_login_host(org_domain, clean_env)
     state = secrets.token_urlsafe(32)
+    code_verifier = base64.urlsafe_b64encode(secrets.token_bytes(64)).decode().rstrip("=")
+    code_challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(code_verifier.encode()).digest()
+    ).decode().rstrip("=")
     await _store_oauth_state(
         state,
         {
@@ -372,7 +409,9 @@ async def get_salesforce_authorize_url(
             "user_id": current_user.get("id") or "usr_admin_01",
             "user_role": current_user.get("role"),
             "env": clean_env,
+            "login_host": login_host,
             "connection_id": connection_id,
+            "code_verifier": code_verifier,
         },
     )
 
@@ -383,6 +422,8 @@ async def get_salesforce_authorize_url(
         "scope": "api refresh_token id",
         "state": state,
         "prompt": "login consent",
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
     }
     authorize_url = f"https://{login_host}/services/oauth2/authorize?{urlencode(params)}"
     _set_connector_state_cookie(response, state)
@@ -513,20 +554,23 @@ async def salesforce_oauth_callback(
         return _profile_redirect("salesforce", "error", "Missing Salesforce authorization code.")
 
     env_name = state_data.get("env", "sandbox")
-    token_host = "test.salesforce.com" if env_name == "sandbox" else "login.salesforce.com"
+    token_host = state_data.get("login_host") or ("test.salesforce.com" if env_name == "sandbox" else "login.salesforce.com")
     token_url = f"https://{token_host}/services/oauth2/token"
 
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
+            token_payload = {
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": settings.sf_client_id.strip(),
+                "client_secret": settings.sf_client_secret.strip(),
+                "redirect_uri": _sf_redirect_uri(),
+            }
+            if state_data.get("code_verifier"):
+                token_payload["code_verifier"] = state_data["code_verifier"]
             token_res = await client.post(
                 token_url,
-                data={
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "client_id": settings.sf_client_id.strip(),
-                    "client_secret": settings.sf_client_secret.strip(),
-                    "redirect_uri": _sf_redirect_uri(),
-                },
+                data=token_payload,
             )
             if token_res.status_code != 200:
                 detail = token_res.json().get("error_description") or token_res.text

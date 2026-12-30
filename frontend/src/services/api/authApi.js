@@ -124,8 +124,11 @@ export const authApi = {
     return await api('/connectors');
   },
 
-  async getSalesforceAuthorizeUrl(env = 'sandbox', connectionId = null) {
-    const query = new URLSearchParams(connectionId ? { env, connection_id: connectionId } : { env });
+  async getSalesforceAuthorizeUrl(env = 'sandbox', connectionId = null, orgDomain = '') {
+    const params = { env };
+    if (connectionId) params.connection_id = connectionId;
+    if (orgDomain && orgDomain.trim()) params.org_domain = orgDomain.trim();
+    const query = new URLSearchParams(params);
     return await api(`/connectors/salesforce/authorize?${query}`);
   },
 

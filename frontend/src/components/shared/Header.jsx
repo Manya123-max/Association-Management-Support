@@ -24,11 +24,13 @@ export function Header({ isSidebarOpen, toggleSidebar }) {
   const location = useLocation();
   const searchInputRef = useRef(null);
 
-  const crumb =
-    ROUTE_BREADCRUMBS.find((r) => r.match.test(location.pathname)) || {
-      group: 'Work',
-      label: 'Dashboard'
-    };
+  const ticketDetailMatch = location.pathname.match(/^\/tickets\/([^/]+)$/);
+  const crumb = ticketDetailMatch
+    ? { group: 'Work', parent: 'Tickets', label: decodeURIComponent(ticketDetailMatch[1]).toUpperCase(), isMono: true }
+    : ROUTE_BREADCRUMBS.find((r) => r.match.test(location.pathname)) || {
+        group: 'Work',
+        label: 'Dashboard'
+      };
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -64,7 +66,15 @@ export function Header({ isSidebarOpen, toggleSidebar }) {
         <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-2 shrink-0">
           <span className="text-[13px] font-medium text-rn-ink-secondary">{crumb.group}</span>
           <ChevronRight className="w-4 h-4 text-rn-ink" aria-hidden="true" />
-          <span className="text-[13px] font-medium text-rn-ink">{crumb.label}</span>
+          {crumb.parent && (
+            <>
+              <span className="text-[13px] font-medium text-rn-ink-secondary">{crumb.parent}</span>
+              <ChevronRight className="w-4 h-4 text-rn-ink" aria-hidden="true" />
+            </>
+          )}
+          <span className={crumb.isMono ? 'font-sourcecode text-[12px] font-medium text-rn-ink' : 'text-[13px] font-medium text-rn-ink'}>
+            {crumb.label}
+          </span>
         </nav>
       </div>
 

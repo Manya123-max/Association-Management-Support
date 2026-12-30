@@ -1,15 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ShieldCheck,
   RefreshCw,
-  Inbox,
-  Users,
   AlertTriangle,
   CheckCircle2,
-  XCircle,
-  Clock,
-  Cloud,
   ExternalLink,
   MailWarning
 } from 'lucide-react';
@@ -24,17 +18,21 @@ function timeUntil(iso) {
   if (!iso) return null;
   const ms = new Date(iso).getTime() - Date.now();
   if (Number.isNaN(ms)) return null;
-  if (ms <= 0) return 'expired';
+  if (ms <= 0) return 'Expired';
+  const mins = Math.round(ms / 60000);
+  if (mins < 60) return `Expires in ${mins}m`;
   const hours = Math.round(ms / 3600000);
-  if (hours < 1) return 'under an hour left';
-  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'} left`;
-  return `${Math.round(hours / 24)} days left`;
+  if (hours < 48) return `Expires in ${hours}h`;
+  return `Expires in ${Math.round(hours / 24)}d`;
 }
 
 export function ApprovalsPage() {
   const navigate = useNavigate();
 
+  const [activeTab, setActiveTab] = useState('waiting');
   const [requests, setRequests] = useState([]);
+  const [decidedRequests, setDecidedRequests] = useState([]);
+  const [selectedRequestId, setSelectedRequestId] = useState(null);
   const [requestsLoading, setRequestsLoading] = useState(true);
   const [requestsError, setRequestsError] = useState(null);
 
@@ -44,14 +42,10 @@ export function ApprovalsPage() {
 
   const [projectKey, setProjectKey] = useState('');
   const [deciding, setDeciding] = useState(null);
-  const [rejectingId, setRejectingId] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
   const [banner, setBanner] = useState(null);
-  // Lookups can take seconds, so a slow earlier reply must never overwrite a newer one.
   const latestDirectoryRequest = useRef(0);
 
-  // Suggested keys come from the requests already loaded here. This page never waits on the
-  // ticket or project endpoints, which call Jira and can take many seconds.
   const projectKeys = useMemo(() => {
     const keys = new Set();
     requests.forEach((r) => {
@@ -66,7 +60,13 @@ export function ApprovalsPage() {
     setRequestsError(null);
     try {
       const data = await apiService.getMyApprovals();
-      setRequests(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data) ? data : [];
+      setRequests(list);
+      setSelectedRequestId((prev) =>
+        prev && list.some((item) => item.request_id === prev)
+          ? prev
+          : list[0]?.request_id || null
+      );
     } catch (err) {
       setRequestsError(err?.message || 'Could not load your approvals.');
     } finally {
@@ -86,34 +86,52 @@ export function ApprovalsPage() {
     } catch (err) {
       if (requestId !== latestDirectoryRequest.current) return;
       setDirectory(null);
-      setDirectoryError(err?.message || 'Could not read the approver list from the connected systems.');
+      setDirectoryError(
+        err?.message || 'Could not read the approver list from the connected systems.'
+      );
     } finally {
       if (requestId === latestDirectoryRequest.current) setDirectoryLoading(false);
     }
   }, [projectKey]);
 
-  useEffect(() => { fetchRequests(); }, [fetchRequests]);
-  useEffect(() => { fetchDirectory(false); }, [fetchDirectory]);
+  useEffect(() => {
+    fetchRequests();
+  }, [fetchRequests]);
+
+  useEffect(() => {
+    fetchDirectory(false);
+  }, [fetchDirectory]);
 
   const handleDecision = async (request, decision, comments = null) => {
     setDeciding(request.request_id);
     setBanner(null);
     try {
       const res = await apiService.decideApproval(request.request_id, { decision, comments });
-      setRequests((prev) => prev.filter((r) => r.request_id !== request.request_id));
-      setRejectingId(null);
+      setRequests((prev) => {
+        const remaining = prev.filter((r) => r.request_id !== request.request_id);
+        setSelectedRequestId(remaining[0]?.request_id || null);
+        return remaining;
+      });
+      setDecidedRequests((prev) => [
+        { ...request, decision, comments, decided_at: new Date().toISOString() },
+        ...prev
+      ]);
       setRejectReason('');
+
       if (decision === 'APPROVED' && res?.execution_unlocked === false) {
         setBanner({
           tone: 'warning',
-          text: res.warning || `Your approval of ${request.ticket_id} was recorded, but the agent was not released. Open the ticket to check.`
+          text:
+            res.warning ||
+            `Your approval of ${request.ticket_id} was recorded, but the agent was not released. Open the ticket to check.`
         });
       } else {
         setBanner({
           tone: 'success',
-          text: decision === 'APPROVED'
-            ? `You approved ${request.ticket_id}. The agent can now continue.`
-            : `You rejected ${request.ticket_id}. Nothing will be changed.`
+          text:
+            decision === 'APPROVED'
+              ? `You approved ${request.ticket_id}. The agent can now continue.`
+              : `You rejected ${request.ticket_id}. Nothing will be changed.`
         });
       }
     } catch (err) {
@@ -123,33 +141,32 @@ export function ApprovalsPage() {
     }
   };
 
-  const contactable = directory?.approvers?.filter((a) => a.is_contactable) || [];
-  const unreachable = directory?.approvers?.filter((a) => !a.is_contactable) || [];
+  const visibleList = activeTab === 'waiting' ? requests : decidedRequests;
+  const selectedRequest =
+    visibleList.find((r) => r.request_id === selectedRequestId) || visibleList[0] || null;
 
   return (
-    <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200 font-sans pb-12">
-      {/* Page Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs">
-        <div className="space-y-1 min-w-0">
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl lg:text-3xl font-extrabold text-slate-900 tracking-tight">Approvals</h1>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200/60">
-              <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-              Nothing changes without a decision
-            </span>
-          </div>
-          <p className="text-xs text-slate-500 font-normal">
-            Requests waiting on you, and the people the agent asks. Approvers are read from the Salesforce org and
-            Jira account that are connected right now.
+    <div className="flex flex-col gap-6 font-poppins pb-8">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-headline text-[24px] leading-[32px] tracking-[-0.3px] font-semibold text-rn-ink">
+            Approvals
+          </h1>
+          <p className="text-[13px] text-rn-ink-secondary">
+            Review proposed Salesforce changes before AI agents execute them.
           </p>
         </div>
 
         <button
-          onClick={() => { fetchRequests(); fetchDirectory(false); }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors shadow-xs cursor-pointer self-start lg:self-auto"
           type="button"
+          onClick={() => {
+            fetchRequests();
+            fetchDirectory(false);
+          }}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rn-surface border border-rn-border hover:bg-rn-surface-muted text-rn-ink text-[13px] font-medium transition-colors cursor-pointer"
         >
-          <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${requestsLoading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-4 h-4 text-rn-ink ${requestsLoading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
         </button>
       </div>
@@ -157,230 +174,273 @@ export function ApprovalsPage() {
       {banner && (
         <div
           role="status"
-          className={`p-4 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+          className={`p-3.5 rounded-[12px] border text-[13px] font-medium flex items-center gap-2 ${
             banner.tone === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              ? 'bg-rn-success-bg border-rn-success-border text-rn-success-text'
               : banner.tone === 'warning'
-                ? 'bg-amber-50 border-amber-200 text-amber-900'
-                : 'bg-rose-50 border-rose-200 text-rose-700'
+              ? 'bg-rn-warning-bg border-rn-warning-border text-rn-warning-text'
+              : 'bg-rn-danger-bg border-rn-danger-border text-rn-danger-text'
           }`}
         >
-          {banner.tone === 'success'
-            ? <CheckCircle2 className="w-4 h-4 shrink-0" />
-            : <AlertTriangle className="w-4 h-4 shrink-0" />}
+          {banner.tone === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          )}
           <span>{banner.text}</span>
         </div>
       )}
 
-      {/* Metrics Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between pb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Waiting on you</span>
-            <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
-              <Inbox className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="text-3xl font-extrabold text-slate-900 tracking-tight font-mono">{requests.length}</div>
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-              <span className="text-slate-500">Nothing changed yet</span>
-              <span className="text-amber-700 font-bold font-mono">Held</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between pb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Approvers who can be reached</span>
-            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <Users className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="text-3xl font-extrabold text-slate-900 tracking-tight font-mono">{contactable.length}</div>
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-              <span className="text-slate-500">
-                {directory?.jira_project_key ? `In ${directory.jira_project_key}` : 'Across the connected org'}
-              </span>
-              <span className={`font-bold font-mono ${unreachable.length ? 'text-amber-700' : 'text-emerald-700'}`}>
-                {unreachable.length ? `${unreachable.length} unreachable` : 'All reachable'}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between pb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Read from</span>
-            <div className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
-              <Cloud className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="flex flex-col gap-1 min-w-0">
-            <div className="text-sm font-bold text-slate-900 truncate font-mono">
-              {directory?.connection?.jira_site || 'No Jira account'}
-            </div>
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs gap-2">
-              <span className="text-slate-500 shrink-0">Salesforce org</span>
-              <span className="text-blue-700 font-bold font-mono truncate">
-                {directory?.connection?.salesforce_org_id || 'not connected'}
-              </span>
-            </div>
-          </div>
-        </div>
+      {/* Tabs */}
+      <div className="border-b border-rn-border flex items-center gap-6" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'waiting'}
+          onClick={() => {
+            setActiveTab('waiting');
+            setSelectedRequestId(requests[0]?.request_id || null);
+          }}
+          className={`pb-2 border-b-2 text-[13px] font-medium transition-colors cursor-pointer ${
+            activeTab === 'waiting'
+              ? 'border-rn-primary text-rn-primary'
+              : 'border-transparent text-rn-ink-secondary hover:text-rn-ink'
+          }`}
+        >
+          Waiting on me ({requests.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'decided'}
+          onClick={() => {
+            setActiveTab('decided');
+            setSelectedRequestId(decidedRequests[0]?.request_id || null);
+          }}
+          className={`pb-2 border-b-2 text-[13px] font-medium transition-colors cursor-pointer ${
+            activeTab === 'decided'
+              ? 'border-rn-primary text-rn-primary'
+              : 'border-transparent text-rn-ink-secondary hover:text-rn-ink'
+          }`}
+        >
+          Decided ({decidedRequests.length})
+        </button>
       </div>
 
-      {/* Waiting for your approval */}
-      <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden flex flex-col">
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">Waiting for your approval</h2>
-          <span className="text-[11px] text-slate-500">You only see requests that were sent to you</span>
+      {/* Two-Pane Inbox */}
+      {requestsError ? (
+        <div className="p-4 rounded-[12px] bg-rn-danger-bg border border-rn-danger-border text-rn-danger-text text-[13px] font-medium flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{requestsError}</span>
         </div>
-
-        {requestsError && (
-          <div className="m-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{requestsError}</span>
+      ) : requestsLoading && requests.length === 0 ? (
+        <div className="bg-rn-surface border border-rn-border rounded-[12px] p-8 text-[13px] text-rn-ink-secondary">
+          Loading your approvals…
+        </div>
+      ) : visibleList.length === 0 ? (
+        <div className="bg-rn-surface border border-rn-border rounded-[12px] p-10 flex flex-col items-center text-center gap-2 shadow-sm">
+          <div className="w-12 h-12 rounded-full bg-rn-success-bg border border-rn-success-border text-rn-success-text flex items-center justify-center">
+            <CheckCircle2 className="w-6 h-6" />
           </div>
-        )}
-
-        {!requestsError && requestsLoading && (
-          <div className="p-6 text-xs text-slate-500">Loading your approvals…</div>
-        )}
-
-        {!requestsError && !requestsLoading && requests.length === 0 && (
-          <div className="p-10 flex flex-col items-center text-center gap-2">
-            <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <CheckCircle2 className="w-6 h-6" />
-            </div>
-            <p className="text-sm font-bold text-slate-800">Nothing is waiting on you</p>
-            <p className="text-xs text-slate-500 max-w-md">
-              When a ticket needs approval, the agent works out who can give it from the connected systems and sends
-              it here, to Jira and by notification.
-            </p>
-          </div>
-        )}
-
-        <div className="divide-y divide-slate-100">
-          {requests.map((request) => {
-            const remaining = timeUntil(request.expires_at);
-            const isBusy = deciding === request.request_id;
-            return (
-              <div key={request.request_id} className="p-6 space-y-4">
-                <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/tickets/${request.ticket_id}`)}
-                        className="text-xs font-bold font-mono text-blue-700 hover:underline cursor-pointer inline-flex items-center gap-1"
+          <p className="text-[15px] font-semibold text-rn-ink">
+            {activeTab === 'waiting' ? 'Nothing is waiting on you' : 'No decisions recorded in this session'}
+          </p>
+          <p className="text-[13px] text-rn-ink-secondary max-w-md">
+            When a ticket needs approval, the agent works out who can give it from the connected systems and sends it here, to Jira and by notification.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-12 gap-6 items-start">
+          {/* Left List (4 cols) */}
+          <section
+            aria-label="Approval requests"
+            className="col-span-12 lg:col-span-4 bg-rn-surface border border-rn-border rounded-[12px] shadow-sm divide-y divide-rn-border overflow-hidden"
+          >
+            {visibleList.map((request) => {
+              const isSelected = selectedRequest?.request_id === request.request_id;
+              const remaining = timeUntil(request.expires_at);
+              return (
+                <button
+                  key={request.request_id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedRequestId(request.request_id);
+                    setRejectReason('');
+                  }}
+                  className={`w-full text-left p-4 flex flex-col gap-1 transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-rn-primary-container/50 border-l-4 border-rn-primary'
+                      : 'hover:bg-rn-surface-muted'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-sourcecode text-[12px] font-medium text-rn-primary">
+                      {request.ticket_id}
+                    </span>
+                    {request.decision ? (
+                      <span
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                          request.decision === 'APPROVED'
+                            ? 'bg-rn-success-bg text-rn-success-text border-rn-success-border'
+                            : 'bg-rn-danger-bg text-rn-danger-text border-rn-danger-border'
+                        }`}
                       >
-                        {request.ticket_id}
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                        {LEVEL_LABEL[request.required_level] || `Level ${request.required_level}`}
+                        {request.decision}
                       </span>
-                      {remaining && (
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                          remaining === 'expired'
-                            ? 'bg-rose-50 text-rose-700 border-rose-200'
-                            : 'bg-amber-50 text-amber-700 border-amber-200'
-                        }`}>
-                          <Clock className="w-3 h-3" />
-                          {remaining}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm font-bold text-slate-900">{request.title}</p>
-                    {request.action_summary && (
-                      <p className="text-xs text-slate-600 leading-relaxed">{request.action_summary}</p>
-                    )}
-                    {request.requested_by && (
-                      <p className="text-[11px] text-slate-500">Requested by {request.requested_by}</p>
-                    )}
+                    ) : remaining ? (
+                      <span
+                        className={`text-[12px] font-medium tabular-nums ${
+                          remaining === 'Expired' ? 'text-rn-danger-text' : 'text-rn-warning-text'
+                        }`}
+                      >
+                        {remaining}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-[13px] font-medium text-rn-ink">{request.title}</p>
+                  <p className="text-[12px] text-rn-ink-secondary tabular-nums">
+                    {request.requested_by ? `Requester: ${request.requested_by} · ` : ''}
+                    {LEVEL_LABEL[request.required_level] || `Level ${request.required_level}`}
+                  </p>
+                </button>
+              );
+            })}
+          </section>
+
+          {/* Right Detail (8 cols) */}
+          {selectedRequest && (
+            <section
+              aria-label="Approval detail"
+              className="col-span-12 lg:col-span-8 bg-rn-surface border border-rn-border rounded-[12px] shadow-sm flex flex-col overflow-hidden"
+            >
+              <div className="p-6 flex flex-col gap-4">
+                <header className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-rn-border">
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/tickets/${selectedRequest.ticket_id}`)}
+                      className="font-sourcecode text-[12px] font-medium text-rn-primary hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>{selectedRequest.ticket_id}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                    <h2 className="text-[15px] font-semibold text-rn-ink mt-1">
+                      {selectedRequest.title}
+                    </h2>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleDecision(request, 'APPROVED')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors shadow-xs cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {isBusy ? 'Saving…' : 'Approve'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => {
-                        setRejectingId(rejectingId === request.request_id ? null : request.request_id);
-                        setRejectReason('');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-50 text-rose-700 text-xs font-bold transition-colors shadow-xs cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      Reject
-                    </button>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rn-warning-bg text-rn-warning-text border border-rn-warning-border text-[12px] font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                    {LEVEL_LABEL[selectedRequest.required_level] || `Level ${selectedRequest.required_level}`}
+                  </span>
+                </header>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="p-3 rounded-lg bg-rn-surface-muted border border-rn-border">
+                    <p className="text-[12px] font-medium text-rn-ink-variant">
+                      Target Salesforce Org
+                    </p>
+                    <p className="font-sourcecode text-[12px] text-rn-ink mt-1 truncate">
+                      {directory?.connection?.salesforce_org_id || 'Connected Salesforce Org'}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-rn-surface-muted border border-rn-border">
+                    <p className="text-[12px] font-medium text-rn-ink-variant">Jira Site</p>
+                    <p className="text-[13px] font-medium text-rn-ink mt-1 truncate">
+                      {directory?.connection?.jira_site || 'Connected Jira Site'}
+                    </p>
                   </div>
                 </div>
 
-                {(request.risk_notes || []).length > 0 && (
-                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
-                    <p className="font-semibold">Why this needs your approval:</p>
-                    <ul className="list-disc pl-5 space-y-0.5">
-                      {request.risk_notes.map((note, i) => <li key={i}>{note}</li>)}
+                {/* What will change */}
+                <div>
+                  <h3 className="text-[12px] font-medium text-rn-ink-secondary uppercase tracking-wider mb-1.5">
+                    What will change
+                  </h3>
+                  <div className="border border-rn-border rounded-lg overflow-hidden">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-rn-surface-muted border-b border-rn-border">
+                        <tr>
+                          <th className="px-4 py-2 text-[12px] font-medium text-rn-ink-variant">
+                            Proposed Action
+                          </th>
+                          <th className="px-4 py-2 text-[12px] font-medium text-rn-ink-variant">
+                            Ticket
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-rn-border text-[13px]">
+                        <tr>
+                          <td className="px-4 py-2.5 text-rn-ink">
+                            {selectedRequest.action_summary || 'Proposed Salesforce mutation awaiting sign-off'}
+                          </td>
+                          <td className="px-4 py-2.5 font-sourcecode text-[12px] text-rn-primary whitespace-nowrap">
+                            {selectedRequest.ticket_id}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {(selectedRequest.risk_notes || []).length > 0 && (
+                  <div>
+                    <h3 className="text-[12px] font-medium text-rn-ink-secondary uppercase tracking-wider mb-1">
+                      Reason
+                    </h3>
+                    <ul className="list-disc pl-5 text-[13px] text-rn-ink space-y-0.5">
+                      {selectedRequest.risk_notes.map((note, i) => (
+                        <li key={i}>{note}</li>
+                      ))}
                     </ul>
                   </div>
                 )}
-
-                {rejectingId === request.request_id && (
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-                    <label htmlFor={`reject-${request.request_id}`} className="text-xs font-semibold text-slate-700">
-                      Tell the requester why you are rejecting this
-                    </label>
-                    <textarea
-                      id={`reject-${request.request_id}`}
-                      value={rejectReason}
-                      onChange={(e) => setRejectReason(e.target.value)}
-                      rows={2}
-                      className="w-full rounded-lg border border-slate-200 p-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-200"
-                      placeholder="For example: this profile is shared with other users, use a permission set instead."
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isBusy || rejectReason.trim().length < 3}
-                        onClick={() => handleDecision(request, 'REJECTED', rejectReason.trim())}
-                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-                      >
-                        Confirm rejection
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => { setRejectingId(null); setRejectReason(''); }}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
-            );
-          })}
-        </div>
-      </div>
 
-      {/* Who can approve */}
-      <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden flex flex-col">
-        <div className="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <h2 className="text-sm font-bold text-slate-900">Who the agent asks</h2>
-            <p className="text-[11px] text-slate-500">
-              Read from the connected systems each time. Change the connected org or Jira account and this list changes with it.
+              {activeTab === 'waiting' && (
+                <footer className="p-4 border-t border-rn-border bg-rn-surface-muted flex flex-wrap items-center justify-between gap-3">
+                  <input
+                    type="text"
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                    aria-label="Rejection reason (required to reject)"
+                    placeholder="Comment required to reject..."
+                    className="flex-1 min-w-[200px] px-3 py-2 rounded-lg bg-rn-surface border border-rn-border text-[13px] text-rn-ink focus:border-rn-primary focus:outline-none"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={deciding === selectedRequest.request_id || rejectReason.trim().length < 3}
+                      onClick={() =>
+                        handleDecision(selectedRequest, 'REJECTED', rejectReason.trim())
+                      }
+                      className="px-4 py-2 rounded-lg bg-rn-danger-bg text-rn-danger-text border border-rn-danger-border hover:opacity-90 disabled:opacity-40 text-[13px] font-medium cursor-pointer"
+                    >
+                      Reject
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deciding === selectedRequest.request_id}
+                      onClick={() => handleDecision(selectedRequest, 'APPROVED')}
+                      className="px-4 py-2 rounded-lg bg-rn-primary text-white hover:bg-rn-primary-hover disabled:opacity-50 text-[14px] font-medium cursor-pointer"
+                    >
+                      {deciding === selectedRequest.request_id ? 'Saving…' : 'Approve'}
+                    </button>
+                  </div>
+                </footer>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Who can approve table */}
+      <section className="bg-rn-surface border border-rn-border rounded-[12px] shadow-sm overflow-hidden">
+        <header className="px-6 py-4 border-b border-rn-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[15px] font-semibold text-rn-ink">Who can approve</h2>
+            <p className="text-[13px] text-rn-ink-secondary">
+              Read from connected Salesforce org and Jira site
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -389,88 +449,106 @@ export function ApprovalsPage() {
               onChange={(e) => setProjectKey(e.target.value.toUpperCase().trim())}
               placeholder="All projects"
               list="approvals-project-keys"
-              className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 w-36"
+              className="px-3 py-1.5 rounded-lg border border-rn-border bg-rn-surface text-[12px] font-medium text-rn-ink w-36 focus:border-rn-primary focus:outline-none"
               aria-label="Jira project key, or blank for the whole org"
             />
             <datalist id="approvals-project-keys">
-              {projectKeys.map((key) => <option key={key} value={key} />)}
+              {projectKeys.map((key) => (
+                <option key={key} value={key} />
+              ))}
             </datalist>
             <button
               type="button"
               onClick={() => fetchDirectory(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors shadow-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rn-surface border border-rn-border hover:bg-rn-surface-muted text-rn-ink text-[12px] font-medium cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${directoryLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-rn-ink ${directoryLoading ? 'animate-spin' : ''}`}
+              />
               <span>Re-read connected systems</span>
             </button>
           </div>
-        </div>
+        </header>
 
         {directoryError && (
-          <div className="m-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+          <div className="m-6 p-4 rounded-lg bg-rn-danger-bg border border-rn-danger-border text-rn-danger-text text-[13px] font-medium flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{directoryError}</span>
           </div>
         )}
 
         {!directoryError && (directory?.warnings || []).length > 0 && (
-          <div className="mx-6 mt-6 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
-            <p className="font-semibold">Worth knowing:</p>
+          <div className="mx-6 mt-4 p-3 rounded-lg bg-rn-warning-bg border border-rn-warning-border text-[12px] text-rn-warning-text space-y-1">
+            <p className="font-medium">Worth knowing:</p>
             <ul className="list-disc pl-5 space-y-0.5">
-              {directory.warnings.map((w, i) => <li key={i}>{w}</li>)}
+              {directory.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
             </ul>
           </div>
         )}
 
         {!directoryError && directory && directory.approvers.length === 0 && !directoryLoading && (
-          <div className="p-10 flex flex-col items-center text-center gap-2">
-            <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center">
-              <AlertTriangle className="w-6 h-6" />
+          <div className="p-8 flex flex-col items-center text-center gap-2">
+            <div className="w-10 h-10 rounded-full bg-rn-danger-bg text-rn-danger flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5" />
             </div>
-            <p className="text-sm font-bold text-slate-800">No one was found who can approve</p>
-            <p className="text-xs text-slate-500 max-w-md">
-              Add an administrator to this Jira project, or record one in the connected Salesforce org, then re-read
-              the connected systems. Until then the agent will hold these tickets for a human.
+            <p className="text-[14px] font-semibold text-rn-ink">No one was found who can approve</p>
+            <p className="text-[13px] text-rn-ink-secondary max-w-md">
+              Add an administrator to this Jira project, or record one in the connected Salesforce org, then re-read the connected systems.
             </p>
           </div>
         )}
 
         {!directoryError && (directory?.approvers || []).length > 0 && (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 text-slate-500">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-rn-surface-muted border-b border-rn-border">
                 <tr>
-                  <th className="text-left font-bold uppercase tracking-wider px-6 py-3">Person</th>
-                  <th className="text-left font-bold uppercase tracking-wider px-6 py-3">Can approve</th>
-                  <th className="text-left font-bold uppercase tracking-wider px-6 py-3">Found in</th>
-                  <th className="text-left font-bold uppercase tracking-wider px-6 py-3">Can be reached</th>
+                  <th className="px-4 py-2.5 text-[12px] font-medium text-rn-ink-variant uppercase">
+                    Person
+                  </th>
+                  <th className="px-4 py-2.5 text-[12px] font-medium text-rn-ink-variant uppercase">
+                    Can approve
+                  </th>
+                  <th className="px-4 py-2.5 text-[12px] font-medium text-rn-ink-variant uppercase">
+                    Found in
+                  </th>
+                  <th className="px-4 py-2.5 text-[12px] font-medium text-rn-ink-variant uppercase">
+                    Reachable
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-rn-border">
                 {directory.approvers.map((approver, i) => (
-                  <tr key={`${approver.name}-${i}`} className="hover:bg-slate-50/60">
-                    <td className="px-6 py-3">
-                      <div className="font-bold text-slate-900">{approver.name}</div>
-                      <div className="text-[11px] text-slate-500 font-mono">{approver.email || 'no email found'}</div>
+                  <tr key={`${approver.name}-${i}`} className="hover:bg-rn-surface-muted/60">
+                    <td className="px-4 py-2.5">
+                      <p className="text-[13px] font-medium text-rn-ink">{approver.name}</p>
+                      <p className="text-[12px] text-rn-ink-secondary font-sourcecode">
+                        {approver.email || 'no email found'}
+                      </p>
                     </td>
-                    <td className="px-6 py-3">
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                        approver.level >= 2
-                          ? 'bg-purple-50 text-purple-700 border-purple-200'
-                          : 'bg-slate-100 text-slate-600 border-slate-200'
-                      }`}>
+                    <td className="px-4 py-2.5">
+                      <span className="px-2.5 py-0.5 rounded-full bg-rn-surface-muted border border-rn-border text-[12px] font-medium text-rn-ink">
                         {LEVEL_LABEL[approver.level] || `Level ${approver.level}`}
                       </span>
                     </td>
-                    <td className="px-6 py-3 text-slate-600">{approver.source_detail || approver.source}</td>
-                    <td className="px-6 py-3">
+                    <td className="px-4 py-2.5 text-[13px] text-rn-ink">
+                      {approver.source_detail || approver.source}
+                    </td>
+                    <td className="px-4 py-2.5">
                       {approver.is_contactable ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Yes
+                        <span className="inline-flex items-center gap-1 text-rn-success-text text-[12px] font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          Yes
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-amber-700 font-semibold" title="No usable email address was found in either system">
-                          <MailWarning className="w-3.5 h-3.5" /> No email found
+                        <span
+                          className="inline-flex items-center gap-1 text-rn-warning-text text-[12px] font-medium"
+                          title="No usable email address was found in either system"
+                        >
+                          <MailWarning className="w-3.5 h-3.5" aria-hidden="true" />
+                          No email found
                         </span>
                       )}
                     </td>
@@ -480,7 +558,7 @@ export function ApprovalsPage() {
             </table>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

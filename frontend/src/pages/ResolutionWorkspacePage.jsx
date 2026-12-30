@@ -1,5 +1,28 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import {
+  Network,
+  ExternalLink,
+  RotateCcw,
+  BookOpen,
+  Play,
+  Eye,
+  Badge,
+  Library,
+  Cloud,
+  CheckCircle2,
+  Clock,
+  ClipboardList,
+  Inbox,
+  FileText,
+  RefreshCw,
+  AlertTriangle,
+  Shield,
+  KeyRound,
+  GitPullRequest,
+  Terminal,
+  X
+} from 'lucide-react';
 import { useTickets } from '../hooks/useTickets';
 import { apiService, formatSalesforceUrl } from '../services/apiService';
 import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
@@ -687,82 +710,75 @@ export function ResolutionWorkspacePage() {
   ];
 
   return (
-    <div className="flex flex-col w-full space-y-6 animate-in fade-in duration-200">
-      {/* Breadcrumbs & Meta Bar */}
-      <div className="flex items-center justify-between pb-1">
-        <div className="flex items-center gap-2 text-xs font-semibold text-on-surface-variant">
-          <button onClick={() => navigate('/tickets')} className="hover:text-on-surface transition-colors font-bold">Tickets</button>
-          <span className="text-outline-variant">/</span>
-          <span className="text-on-surface font-extrabold">{String(ticket.id || '')}</span>
-          <span className="text-outline-variant">/</span>
-          <span className="text-secondary font-bold">AI Agent Resolution Workspace</span>
+    <div className="flex flex-col w-full gap-4 font-poppins pb-8">
+      {/* Workspace Context Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[12px] font-medium">
+          <button
+            type="button"
+            onClick={() => navigate('/tickets')}
+            className="text-rn-ink-secondary hover:text-rn-primary cursor-pointer"
+          >
+            Tickets
+          </button>
+          <span className="text-rn-ink-secondary">/</span>
+          <span className="font-sourcecode text-[12px] text-rn-ink">{String(ticket.id || '')}</span>
+          <span className="text-rn-ink-secondary">/</span>
+          <span className="text-rn-primary">AI Agent Resolution Workspace</span>
         </div>
-        <div className="flex items-center gap-4 text-xs font-semibold">
-          <span className="flex items-center gap-1.5 text-on-surface-variant">
-            <span className="h-2 w-2 rounded-full bg-secondary animate-pulse"></span>
+
+        <div className="flex items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-rn-primary">
+            <Network className="w-4 h-4 text-rn-ink" aria-hidden="true" />
             AI Agent Live Pipeline
           </span>
-          <span className="text-outline-variant">|</span>
-          <span className="text-on-surface-variant">Salesforce Org: <code className="font-mono text-xs font-bold text-on-surface">{ticket?.salesforce_org || 'Connected Salesforce Org'}</code></span>
         </div>
       </div>
 
-      {/* Primary Header */}
-      <div className="bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-        <div className="flex flex-col space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-primary-container text-on-primary-container">
-              Atlassian Jira
-            </span>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-extrabold bg-secondary-fixed text-on-secondary-fixed">
-              <span className="material-symbols-outlined text-sm">cloud_done</span>
-                {String(liveRun?.salesforce_id || '').startsWith('00Q') ? 'Salesforce Lead Connected' : 
-                 String(liveRun?.salesforce_id || '').startsWith('001') ? 'Salesforce Account Connected' :
-                 (String(liveRun?.salesforce_id || '').startsWith('01I') || String(liveRun?.salesforce_id || '').startsWith('a0')) ? 'Salesforce Custom Object Connected' : 'Salesforce Case Connected'}
-            </span>
-          </div>
-          <h1 className="text-2xl lg:text-3xl font-bold text-on-surface tracking-tight truncate pt-1">
-            {String(ticket.id || '')}: {typeof ticket.title === 'string' ? ticket.title : JSON.stringify(ticket.title || '')}
+      {/* Ticket Header Card */}
+      <section className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0 flex-1 flex flex-col gap-1">
+          <h1 className="font-headline text-[18px] leading-[26px] tracking-[-0.2px] font-semibold text-rn-ink">
+            <span className="font-sourcecode text-rn-primary mr-1.5">{String(ticket.id || '')}:</span>
+            {typeof ticket.title === 'string' ? ticket.title : JSON.stringify(ticket.title || '')}
           </h1>
         </div>
 
         {/* Action Controls */}
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <a 
-            className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-bold transition-colors border border-outline-variant/20 cursor-pointer" 
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <a
             href={ticket.jiraUrl || `/browse/${ticket.id}`}
-            target="_blank" 
+            target="_blank"
             rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rn-surface text-rn-ink border border-rn-border hover:bg-rn-surface-muted text-[13px] font-medium transition-colors cursor-pointer"
           >
             <span>View in Jira</span>
-            <span className="material-symbols-outlined text-sm">open_in_new</span>
+            <ExternalLink className="w-4 h-4 text-rn-ink" aria-hidden="true" />
           </a>
 
-
           <button
+            type="button"
             onClick={handleResetTicket}
             disabled={isResetting || isExecuting}
-            className="h-9 px-3.5 flex items-center gap-1.5 rounded-lg border border-outline-variant/40 bg-surface-container hover:bg-surface-container-high text-on-surface-variant text-xs font-bold transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rn-surface text-rn-ink border border-rn-border hover:bg-rn-surface-muted text-[13px] font-medium transition-colors disabled:opacity-50 cursor-pointer"
             title="Reset ticket status to In Progress and clear stored execution history"
           >
-            <span className="material-symbols-outlined text-sm text-secondary">restart_alt</span>
-            <span>{isResetting ? "Resetting..." : "Reset Ticket"}</span>
+            <RotateCcw className={`w-4 h-4 text-rn-ink ${isResetting ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{isResetting ? 'Resetting...' : 'Reset Ticket'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleToggleGuidance}
             disabled={guidanceLoading}
-            className={`h-9 px-3.5 flex items-center gap-1.5 rounded-lg border text-xs font-bold transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-[13px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
               isGuidanceOpen
-                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                : 'bg-surface-container hover:bg-surface-container-high text-on-surface border-outline-variant/40'
+                ? 'bg-rn-info text-white border-rn-info'
+                : 'bg-rn-surface text-rn-ink border-rn-border hover:bg-rn-surface-muted'
             }`}
             title="Toggle on-demand Plain Language Solution Guide"
           >
-            <span className={`material-symbols-outlined text-sm ${guidanceLoading ? 'animate-spin' : isGuidanceOpen ? 'text-white' : 'text-primary'}`}>
-              {guidanceLoading ? 'sync' : 'auto_stories'}
-            </span>
+            <BookOpen className={`w-4 h-4 ${isGuidanceOpen ? 'text-white' : 'text-rn-ink'}`} aria-hidden="true" />
             <span>{isGuidanceOpen ? 'Hide Solution Guide' : 'Solution Guide'}</span>
           </button>
 
@@ -770,32 +786,35 @@ export function ResolutionWorkspacePage() {
             <div className="flex items-center gap-2">
               {codeTask?.status === 'PENDING_APPROVAL' && (
                 <button
+                  type="button"
                   onClick={handleApproveCodePlan}
                   disabled={isApprovingCode}
-                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rn-success text-white hover:opacity-90 text-[13px] font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-sm">verified</span>
-                  <span>{isApprovingCode ? "Approving..." : "Approve Sandbox Execution"}</span>
+                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                  <span>{isApprovingCode ? 'Approving...' : 'Approve Sandbox Execution'}</span>
                 </button>
               )}
               {codeTask?.status === 'APPROVED' && (
                 <button
+                  type="button"
                   onClick={handleExecuteCodeSandbox}
                   disabled={isExecutingCode}
-                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rn-primary text-white hover:bg-rn-primary-hover text-[13px] font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-sm">terminal</span>
-                  <span>{isExecutingCode ? "Executing in Sandbox..." : "Run Sandbox Execution"}</span>
+                  <Terminal className="w-4 h-4" aria-hidden="true" />
+                  <span>{isExecutingCode ? 'Executing in Sandbox...' : 'Run Sandbox Execution'}</span>
                 </button>
               )}
               {codeTask?.status === 'COMPLETED' && !codeTask?.pr_number && (
                 <button
+                  type="button"
                   onClick={handlePublishPullRequest}
                   disabled={isPublishingPr}
-                  className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rn-primary text-white hover:bg-rn-primary-hover text-[13px] font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-sm">publish</span>
-                  <span>{isPublishingPr ? "Creating PR..." : "Publish Pull Request"}</span>
+                  <GitPullRequest className="w-4 h-4" aria-hidden="true" />
+                  <span>{isPublishingPr ? 'Creating PR...' : 'Publish Pull Request'}</span>
                 </button>
               )}
               {codeTask?.pr_number && (
@@ -803,92 +822,100 @@ export function ResolutionWorkspacePage() {
                   href={codeTask.pr_url || `https://github.com/${codeTask.repository_name}/pull/${codeTask.pr_number}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="h-9 px-3.5 flex items-center gap-1.5 rounded-lg bg-purple-100 border border-purple-300 text-purple-900 text-xs font-bold hover:bg-purple-200 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rn-primary-container border border-rn-primary-border text-rn-on-primary-container text-[13px] font-medium hover:opacity-90 cursor-pointer"
                 >
-                  <span className="material-symbols-outlined text-sm">merge_type</span>
+                  <GitPullRequest className="w-4 h-4" aria-hidden="true" />
                   <span>PR #{codeTask.pr_number} ({codeTask.pr_status || 'open'})</span>
-                  <span className="material-symbols-outlined text-xs">open_in_new</span>
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               )}
             </div>
           ) : isResolved ? (
-            <button 
-              onClick={handleExecuteAgent} 
-              disabled={isExecuting} 
-              className="h-9 py-2.5 px-4 rounded-lg bg-secondary text-on-secondary text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-secondary/90 cursor-pointer disabled:opacity-50"
+            <button
+              type="button"
+              onClick={handleExecuteAgent}
+              disabled={isExecuting}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rn-primary text-white hover:bg-rn-primary-hover text-[14px] font-medium transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <span className="material-symbols-outlined text-sm">{isPasswordResetTicket ? "vpn_key" : "refresh"}</span>
-              <span>{isExecuting ? "Executing..." : isPasswordResetTicket ? "Reset Password Again" : "Rerun Agent"}</span>
+              {isPasswordResetTicket ? (
+                <KeyRound className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <RefreshCw className={`w-4 h-4 ${isExecuting ? 'animate-spin' : ''}`} aria-hidden="true" />
+              )}
+              <span>{isExecuting ? 'Executing...' : isPasswordResetTicket ? 'Reset Password Again' : 'Rerun Agent'}</span>
             </button>
           ) : isPendingApproval ? (
             <div className="flex items-center gap-2">
-              <button 
+              <button
+                type="button"
                 onClick={() => setIsModalOpen(true)}
-                className="h-9 px-3.5 flex items-center gap-1.5 rounded-lg bg-surface-container text-on-surface hover:bg-surface-container-high font-semibold text-xs border border-outline-variant/30 transition-all cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rn-warning-bg text-rn-warning-text border border-rn-warning-border hover:opacity-90 text-[13px] font-medium cursor-pointer"
                 title="View security risk & warning details"
               >
-                <span className="material-symbols-outlined text-sm text-amber-600">warning</span>
+                <AlertTriangle className="w-4 h-4" aria-hidden="true" />
                 <span>Warning Details</span>
               </button>
 
-              <button 
-                onClick={handleApprovePlan} 
-                disabled={isExecuting || isRejecting} 
-                className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+              <button
+                type="button"
+                onClick={handleApprovePlan}
+                disabled={isExecuting || isRejecting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rn-success text-white hover:opacity-90 text-[14px] font-medium disabled:opacity-50 cursor-pointer"
               >
-                <span className="material-symbols-outlined text-sm">verified</span>
-                <span>{isExecuting ? "Executing Plan..." : "Approve & Execute Plan"}</span>
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                <span>{isExecuting ? 'Executing Plan...' : 'Approve & Execute Plan'}</span>
               </button>
             </div>
           ) : (
-            <button 
-              onClick={handleExecuteAgent} 
-              disabled={isExecuting} 
-              className="h-9 px-4 flex items-center gap-1.5 rounded-lg bg-primary text-on-primary hover:bg-primary/90 text-xs font-bold shadow-xs transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            <button
+              type="button"
+              onClick={handleExecuteAgent}
+              disabled={isExecuting}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rn-primary text-white hover:bg-rn-primary-hover text-[14px] font-medium transition-colors disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rn-primary focus-visible:ring-offset-2"
             >
-              <span className="material-symbols-outlined text-sm text-secondary-fixed">{isPasswordResetTicket ? "vpn_key" : "psychology"}</span>
-              <span>{isExecuting ? "AI Reasoning..." : isPasswordResetTicket ? "Reset User Password" : "Run AI Agent"}</span>
+              {isPasswordResetTicket ? (
+                <KeyRound className="w-[18px] h-[18px]" aria-hidden="true" />
+              ) : (
+                <Play className="w-[18px] h-[18px]" aria-hidden="true" />
+              )}
+              <span>
+                {isExecuting ? 'AI Reasoning...' : isPasswordResetTicket ? 'Reset User Password' : 'Run AI Agent'}
+              </span>
             </button>
           )}
         </div>
-      </div>
+      </section>
 
       {/* Dynamic Execution Blocker / Approval Pause Alert Banner */}
       {bannerInfo && !isDismissedBanner && (
-        <div className="bg-[#fef2f2] border border-[#fecaca] text-[#450a0a] p-4 rounded-xl shadow-xs flex items-start justify-between gap-4 animate-in fade-in duration-200">
+        <div className="bg-rn-danger-bg border border-rn-danger-border text-rn-danger-text p-4 rounded-[12px] shadow-sm flex items-start justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0 flex-1">
-            <div className="w-8 h-8 rounded-lg bg-[#fee2e2] flex items-center justify-center shrink-0 text-[#dc2626]">
-              <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                <path fillRule="evenodd" d="M9.401 3.003c1.155-2 4.043-2 5.197 0l7.355 12.748c1.154 2-.29 4.5-2.599 4.5H4.645c-2.309 0-3.752-2.5-2.598-4.5L9.4 3.003zM12 8.25a.75.75 0 01.75.75v3.75a.75.75 0 01-1.5 0V9a.75.75 0 01.75-.75zm0 8.25a.75.75 0 100-1.5.75.75 0 000 1.5z" clipRule="evenodd" />
-              </svg>
+            <div className="w-8 h-8 rounded-lg bg-white border border-rn-danger-border flex items-center justify-center shrink-0 text-rn-danger">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
             </div>
             <div className="space-y-1.5 min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-sm font-bold text-gray-900">
-                  {bannerInfo.headline}
-                </h4>
-                <span className="text-xs font-semibold text-[#b91c1c]">
-                  {bannerInfo.badge}
-                </span>
+                <h4 className="text-[14px] font-semibold text-rn-ink">{bannerInfo.headline}</h4>
+                <span className="text-[12px] font-medium text-rn-danger-text">{bannerInfo.badge}</span>
               </div>
-              <p className="text-xs font-bold leading-relaxed text-rose-950 font-mono break-all whitespace-pre-wrap bg-white/80 p-3 rounded-lg border border-rose-200">
+              <p className="text-[12px] font-sourcecode break-all whitespace-pre-wrap bg-white p-3 rounded-lg border border-rn-danger-border text-rn-ink">
                 {executionError ? formatErrorMessage(executionError) : bannerInfo.body}
               </p>
-              <p className="text-xs text-rose-800 font-medium">
-                The agent stopped execution to protect tenant state. Review the error details above or check Jira comments for manual remediation guidance.
+              <p className="text-[12px] text-rn-danger-text">
+                The agent stopped execution to protect tenant state. Review the details above or check Jira comments for manual remediation guidance.
               </p>
               {bannerInfo.rawMessage && (
-                <div className="pt-0.5">
+                <div>
                   <button
                     type="button"
-                    onClick={() => setShowTechDetails(prev => !prev)}
-                    className="text-xs font-medium text-[#b91c1c] hover:text-[#991b1b] flex items-center gap-1 transition-colors cursor-pointer select-none"
+                    onClick={() => setShowTechDetails((prev) => !prev)}
+                    className="text-[12px] font-medium text-rn-danger-text hover:underline flex items-center gap-1 cursor-pointer select-none"
                   >
-                    <span className="text-[10px] leading-none">{showTechDetails ? '▾' : '▸'}</span>
+                    <span>{showTechDetails ? '▾' : '▸'}</span>
                     <span>For engineers: the original message</span>
                   </button>
                   {showTechDetails && (
-                    <div className="mt-2 p-2.5 rounded-lg bg-white/80 border border-[#fecaca] font-mono text-[11px] text-[#450a0a] whitespace-pre-wrap break-all leading-relaxed select-all">
+                    <div className="mt-2 p-2.5 rounded-lg bg-white border border-rn-danger-border font-sourcecode text-[11px] text-rn-ink whitespace-pre-wrap break-all select-all">
                       {bannerInfo.rawMessage}
                     </div>
                   )}
@@ -902,15 +929,16 @@ export function ResolutionWorkspacePage() {
               setExecutionError(null);
               setIsDismissedBanner(true);
             }}
-            className="text-rose-400 hover:text-rose-700 p-1 rounded-md hover:bg-rose-100 transition-colors cursor-pointer shrink-0"
+            className="text-rn-danger-text hover:opacity-75 p-1 rounded-lg cursor-pointer shrink-0"
             title="Dismiss notification"
+            aria-label="Dismiss notification"
           >
-            <span className="material-symbols-outlined text-base">close</span>
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* FULL-WIDTH ROW: AI AGENT WORKFLOW BRIEF (Sequential Path Chevron Tracker) */}
+      {/* AI Agent Workflow Brief */}
       <WorkflowBriefTracker
         isExecuting={isExecuting}
         activeAgentStep={activeAgentStep}
@@ -918,43 +946,51 @@ export function ResolutionWorkspacePage() {
         workflowSteps={workflowSteps}
       />
 
-      {/* 2-COLUMN MAIN WORKSPACE GRID (8 cols Left / 4 cols Right) */}
+      {/* 12-Column Workspace Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN: Proposed Resolution Plan & Audit Trail (8 cols) */}
-        <div className="lg:col-span-8 flex flex-col gap-6">
-          {/* On-Demand Solution Guide Section */}
+        {/* Left 8 Columns */}
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          {/* Solution Guide & Knowledge Manual */}
           {isGuidanceOpen ? (
-            <ResolutionGuidanceCard 
-              guidance={guidanceData} 
-              ticket={ticket} 
-              loading={guidanceLoading} 
+            <ResolutionGuidanceCard
+              guidance={guidanceData}
+              ticket={ticket}
+              loading={guidanceLoading}
               onClose={() => setIsGuidanceOpen(false)}
               onRetry={fetchGuidance}
-              onExecuteAgent={isCodeEngineeringTicket ? null : (isPendingApproval ? handleApprovePlan : handleExecuteAgent)}
+              onExecuteAgent={
+                isCodeEngineeringTicket
+                  ? null
+                  : isPendingApproval
+                  ? handleApprovePlan
+                  : handleExecuteAgent
+              }
               onOpenPasswordModal={() => setIsPasswordModalOpen(true)}
               isExecuting={isExecuting}
             />
           ) : (
-            <div className="bg-surface-container-lowest p-4 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="h-9 w-9 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-lg">menu_book</span>
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold text-on-surface">Solution Guide &amp; Knowledge Manual</h3>
-                  <p className="text-[11px] text-on-surface-variant font-normal">Retrieve standard operating procedures and verified playbook recommendations on demand.</p>
+            <div className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
+                <span className="w-9 h-9 rounded-lg bg-rn-info-bg text-rn-info-text border border-rn-info-border flex items-center justify-center shrink-0">
+                  <BookOpen className="w-5 h-5 text-rn-ink" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-[15px] font-semibold text-rn-ink">
+                    Solution Guide &amp; Knowledge Manual
+                  </h2>
+                  <p className="text-[13px] text-rn-ink-secondary">
+                    Retrieve standard operating procedures and verified playbook recommendations on demand.
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={handleToggleGuidance}
                 disabled={guidanceLoading}
-                className="h-8 px-3.5 rounded-lg bg-primary text-on-primary text-xs font-bold shadow-xs hover:bg-primary/90 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rn-surface border border-rn-border text-rn-ink hover:bg-rn-surface-muted text-[13px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
               >
-                <span className="material-symbols-outlined text-sm">
-                  {guidanceLoading ? "sync" : "auto_stories"}
-                </span>
-                <span>{guidanceLoading ? "Retrieving Knowledge..." : "Show Solution Guide"}</span>
+                <Eye className="w-4 h-4 text-rn-ink" aria-hidden="true" />
+                <span>{guidanceLoading ? 'Retrieving Knowledge...' : 'Show Solution Guide'}</span>
               </button>
             </div>
           )}
@@ -984,292 +1020,308 @@ export function ResolutionWorkspacePage() {
               <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
               <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
 
-          {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-base font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-base text-secondary">
-                  {planData?.proposed_plan?.length > 0 ? "assignment" : "psychology"}
-                </span>
-                {planData?.proposed_plan?.length > 0 ? "Proposed Resolution Plan" : workBriefTitle}
-              </span>
-              <span className={`px-2.5 py-0.5 rounded text-xs font-extrabold ${
-                isPendingApproval 
-                  ? "bg-amber-100 text-amber-900 border border-amber-300" 
-                  : "bg-secondary-fixed text-on-secondary-fixed"
-              }`}>
-                {isPendingApproval ? "Awaiting Approval" : briefBadge}
-              </span>
-            </div>
-
-            {planData?.classification?.complexity_reason && (
-              <div className="p-3 rounded-lg bg-amber-100 border-l-4 border-amber-500 text-xs flex flex-col gap-1 shadow-2xs">
-                <span className="font-black uppercase text-[11px] text-amber-950 flex items-center gap-1">
-                  <span className="material-symbols-outlined text-sm text-amber-800">shield</span>
-                  Why Approval is Required &amp; System Impact:
-                </span>
-                <p className="text-amber-950 text-xs font-bold leading-relaxed">{typeof planData.classification.complexity_reason === 'string' ? planData.classification.complexity_reason : JSON.stringify(planData.classification.complexity_reason)}</p>
-              </div>
-            )}
-
-            {planData?.before && planData?.expected_after && (
-              <div className="p-4 rounded-lg bg-surface-container-low border border-outline-variant/15 space-y-3">
-                <span className="font-extrabold text-on-surface block text-[11px] uppercase tracking-wider text-secondary flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-sm">compare_arrows</span>
-                  State Transition Plan (Before vs Expected After)
-                </span>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden bg-surface-container-lowest">
-                    <thead className="bg-surface-container text-[10px] font-extrabold uppercase text-on-surface-variant">
-                      <tr>
-                        <th className="px-3 py-2">Attribute</th>
-                        <th className="px-3 py-2">Current State (Before)</th>
-                        <th className="px-3 py-2">Expected State (After)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-outline-variant/10 font-medium">
-                      <tr>
-                        <td className="px-3 py-2 font-bold text-on-surface">Is Active</td>
-                        <td className="px-3 py-2 font-mono">{String(planData?.before?.is_active ?? 'False')}</td>
-                        <td className="px-3 py-2 font-mono text-emerald-700 font-bold">{String(planData?.expected_after?.is_active ?? 'True')}</td>
-                      </tr>
-                      <tr>
-                        <td className="px-3 py-2 font-bold text-on-surface">Profile</td>
-                        <td className="px-3 py-2 font-mono">{typeof planData?.before?.profile === 'object' ? JSON.stringify(planData.before.profile) : String(planData?.before?.profile || 'None')}</td>
-                        <td className="px-3 py-2 font-mono text-primary font-bold">{typeof planData?.expected_after?.profile === 'object' ? JSON.stringify(planData.expected_after.profile) : String(planData?.expected_after?.profile || 'None')}</td>
-                      </tr>
-                      <tr>
-                        <td className="px-3 py-2 font-bold text-on-surface">Permission Sets</td>
-                        <td className="px-3 py-2 font-mono">
-                          {Array.isArray(planData?.before?.permission_sets) 
-                            ? planData.before.permission_sets.join(', ') 
-                            : (planData?.before?.permission_sets ? String(planData.before.permission_sets) : 'None')}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-secondary font-bold">
-                          {Array.isArray(planData?.expected_after?.permission_sets) 
-                            ? planData.expected_after.permission_sets.join(', ') 
-                            : (planData?.expected_after?.permission_sets ? String(planData.expected_after.permission_sets) : 'None')}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
+              {/* Specialist Work Brief OR Proposed Resolution Plan */}
+              <div className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Badge className="w-[18px] h-[18px] text-rn-ink" aria-hidden="true" />
+                    <h2 className="text-[15px] font-semibold text-rn-ink">
+                      {planData?.proposed_plan?.length > 0 ? 'Proposed Resolution Plan' : workBriefTitle}
+                    </h2>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-[6px] text-[12px] font-medium border ${
+                      isPendingApproval
+                        ? 'bg-rn-warning-bg text-rn-warning-text border-rn-warning-border'
+                        : 'bg-rn-primary-container text-rn-on-primary-container border-rn-primary-border'
+                    }`}
+                  >
+                    {isPendingApproval ? 'Awaiting Approval' : briefBadge}
+                  </span>
                 </div>
-              </div>
-            )}
 
-            {Array.isArray(planData?.operations) && planData.operations.length > 0 ? (
-              <div className="overflow-x-auto">
-                <span className="font-extrabold text-on-surface block text-[11px] uppercase tracking-wider text-on-surface-variant mb-2">Planned Access Operations</span>
-                <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden">
-                  <thead className="bg-surface-container text-[10px] font-extrabold uppercase text-on-surface-variant">
-                    <tr>
-                      <th className="px-2.5 py-2">#</th>
-                      <th className="px-2.5 py-2">Operation</th>
-                      <th className="px-2.5 py-2">Target User / PermSet</th>
-                      <th className="px-2.5 py-2 text-right">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-outline-variant/10 font-medium">
-                    {planData.operations.map((op, idx) => (
-                      <tr key={idx} className="hover:bg-surface-container-low/50">
-                        <td className="px-2.5 py-2 font-mono font-bold text-secondary">{idx + 1}</td>
-                        <td className="px-2.5 py-2 font-mono text-primary font-bold">{op.op}</td>
-                        <td className="px-2.5 py-2 font-semibold text-on-surface">{op.username_or_email || op.email || op.permission_set_name || op.target_user_id}</td>
-                        <td className="px-2.5 py-2 text-right">
-                          <span className={`text-[9px] font-extrabold uppercase px-2 py-0.5 rounded border ${
-                            op.status === 'completed' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
-                            'bg-blue-100 text-blue-800 border-blue-300'
-                          }`}>
-                            {op.status || 'pending'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : Array.isArray(planData?.proposed_plan) && planData.proposed_plan.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border border-outline-variant/15 rounded-lg overflow-hidden">
-                  <thead className="bg-surface-container text-[10px] font-extrabold uppercase text-on-surface-variant">
-                    <tr>
-                      <th className="px-2.5 py-2">Step</th>
-                      <th className="px-2.5 py-2">Target</th>
-                      <th className="px-2.5 py-2">Action</th>
-                      <th className="px-2.5 py-2">Object</th>
-                      <th className="px-2.5 py-2 text-right">Risk Level</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-outline-variant/10 font-medium">
-                    {planData.proposed_plan.map((step, idx) => (
-                      <tr key={idx} className="hover:bg-surface-container-low/50">
-                        <td className="px-2.5 py-2 font-mono font-bold text-secondary">{step.step_number || idx + 1}</td>
-                        <td className="px-2.5 py-2 font-semibold text-on-surface">{step.target_system}</td>
-                        <td className="px-2.5 py-2 font-mono text-[11px] text-primary">{step.action}</td>
-                        <td className="px-2.5 py-2 font-medium">{step.object_name}</td>
-                        <td className="px-2.5 py-2 text-right">
-                          <span className={`text-[9px] font-extrabold uppercase px-2 py-0.5 rounded border ${
-                            step.risk_level === 'HIGH' ? 'bg-rose-100 text-rose-800 border-rose-300' :
-                            step.risk_level === 'MEDIUM' ? 'bg-amber-100 text-amber-800 border-amber-300' :
-                            'bg-emerald-100 text-emerald-800 border-emerald-300'
-                          }`}>
-                            {step.risk_level}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="space-y-3 text-xs">
-                <div className="p-4 rounded-lg bg-surface-container-low border border-outline-variant/15 space-y-2">
-                  <span className="font-extrabold text-on-surface block text-[11px] uppercase tracking-wider text-on-surface-variant">Execution Parameters</span>
-                  <div className="text-xs font-medium text-on-surface space-y-1.5">
+                {planData?.classification?.complexity_reason && (
+                  <div className="p-3 rounded-lg bg-rn-warning-bg border border-rn-warning-border text-[13px] flex flex-col gap-1">
+                    <span className="font-medium text-[12px] text-rn-warning-text flex items-center gap-1.5 uppercase">
+                      <Shield className="w-4 h-4" aria-hidden="true" />
+                      Why Approval is Required &amp; System Impact
+                    </span>
+                    <p className="text-rn-ink text-[13px]">
+                      {typeof planData.classification.complexity_reason === 'string'
+                        ? planData.classification.complexity_reason
+                        : JSON.stringify(planData.classification.complexity_reason)}
+                    </p>
+                  </div>
+                )}
+
+                {planData?.before && planData?.expected_after && (
+                  <div className="p-4 rounded-lg bg-rn-surface-muted border border-rn-border space-y-2">
+                    <span className="text-[12px] font-medium uppercase tracking-wider text-rn-ink-variant block">
+                      State Transition Plan (Before vs Expected After)
+                    </span>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[13px] text-left border border-rn-border rounded-lg overflow-hidden bg-rn-surface">
+                        <thead className="bg-rn-surface-muted text-[11px] font-medium uppercase text-rn-ink-variant border-b border-rn-border">
+                          <tr>
+                            <th className="px-3 py-2">Attribute</th>
+                            <th className="px-3 py-2">Current State (Before)</th>
+                            <th className="px-3 py-2">Expected State (After)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-rn-border">
+                          <tr>
+                            <td className="px-3 py-2 font-medium text-rn-ink">Is Active</td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px]">
+                              {String(planData?.before?.is_active ?? 'False')}
+                            </td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px] text-rn-success-text font-medium">
+                              {String(planData?.expected_after?.is_active ?? 'True')}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-medium text-rn-ink">Profile</td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px]">
+                              {typeof planData?.before?.profile === 'object'
+                                ? JSON.stringify(planData.before.profile)
+                                : String(planData?.before?.profile || 'None')}
+                            </td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px] text-rn-primary font-medium">
+                              {typeof planData?.expected_after?.profile === 'object'
+                                ? JSON.stringify(planData.expected_after.profile)
+                                : String(planData?.expected_after?.profile || 'None')}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-medium text-rn-ink">Permission Sets</td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px]">
+                              {Array.isArray(planData?.before?.permission_sets)
+                                ? planData.before.permission_sets.join(', ')
+                                : planData?.before?.permission_sets
+                                ? String(planData.before.permission_sets)
+                                : 'None'}
+                            </td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px] text-rn-primary font-medium">
+                              {Array.isArray(planData?.expected_after?.permission_sets)
+                                ? planData.expected_after.permission_sets.join(', ')
+                                : planData?.expected_after?.permission_sets
+                                ? String(planData.expected_after.permission_sets)
+                                : 'None'}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {Array.isArray(planData?.operations) && planData.operations.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <span className="text-[12px] font-medium uppercase tracking-wider text-rn-ink-variant block mb-2">
+                      Planned Access Operations
+                    </span>
+                    <table className="w-full text-[13px] text-left border border-rn-border rounded-lg overflow-hidden">
+                      <thead className="bg-rn-surface-muted text-[11px] font-medium uppercase text-rn-ink-variant border-b border-rn-border">
+                        <tr>
+                          <th className="px-3 py-2">#</th>
+                          <th className="px-3 py-2">Operation</th>
+                          <th className="px-3 py-2">Target User / PermSet</th>
+                          <th className="px-3 py-2 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-rn-border">
+                        {planData.operations.map((op, idx) => (
+                          <tr key={idx} className="hover:bg-rn-surface-muted">
+                            <td className="px-3 py-2 font-sourcecode text-[12px] text-rn-primary">{idx + 1}</td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px] text-rn-ink font-medium">{op.op}</td>
+                            <td className="px-3 py-2 text-rn-ink">
+                              {op.username_or_email || op.email || op.permission_set_name || op.target_user_id}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <span
+                                className={`text-[11px] font-medium uppercase px-2 py-0.5 rounded border ${
+                                  op.status === 'completed'
+                                    ? 'bg-rn-success-bg text-rn-success-text border-rn-success-border'
+                                    : 'bg-rn-info-bg text-rn-info-text border-rn-info-border'
+                                }`}
+                              >
+                                {op.status || 'pending'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : Array.isArray(planData?.proposed_plan) && planData.proposed_plan.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[13px] text-left border border-rn-border rounded-lg overflow-hidden">
+                      <thead className="bg-rn-surface-muted text-[11px] font-medium uppercase text-rn-ink-variant border-b border-rn-border">
+                        <tr>
+                          <th className="px-3 py-2">Step</th>
+                          <th className="px-3 py-2">Target</th>
+                          <th className="px-3 py-2">Action</th>
+                          <th className="px-3 py-2">Object</th>
+                          <th className="px-3 py-2 text-right">Risk Level</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-rn-border">
+                        {planData.proposed_plan.map((step, idx) => (
+                          <tr key={idx} className="hover:bg-rn-surface-muted">
+                            <td className="px-3 py-2 font-sourcecode text-[12px] text-rn-primary">
+                              {step.step_number || idx + 1}
+                            </td>
+                            <td className="px-3 py-2 font-medium text-rn-ink">{step.target_system}</td>
+                            <td className="px-3 py-2 font-sourcecode text-[12px] text-rn-primary">{step.action}</td>
+                            <td className="px-3 py-2 text-rn-ink">{step.object_name}</td>
+                            <td className="px-3 py-2 text-right">
+                              <span
+                                className={`text-[11px] font-medium uppercase px-2 py-0.5 rounded border ${
+                                  step.risk_level === 'HIGH'
+                                    ? 'bg-rn-danger-bg text-rn-danger-text border-rn-danger-border'
+                                    : step.risk_level === 'MEDIUM'
+                                    ? 'bg-rn-warning-bg text-rn-warning-text border-rn-warning-border'
+                                    : 'bg-rn-success-bg text-rn-success-text border-rn-success-border'
+                                }`}
+                              >
+                                {step.risk_level}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-lg bg-rn-surface-muted border border-rn-border flex flex-col gap-1">
+                    <p className="text-[12px] font-medium text-rn-ink-variant uppercase tracking-wider">
+                      Execution Parameters
+                    </p>
                     {briefParams.map((param, idx) => (
-                      <div key={idx}>• <strong>{param.label}</strong>: {param.value}</div>
+                      <p key={idx} className="text-[13px] text-rn-ink">
+                        • {param.label}: {param.value}
+                      </p>
                     ))}
                   </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Golden KB & Federated Confluence Audit Card */}
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
-            <div className="flex items-center justify-between pb-2 border-b border-outline-variant/15">
-              <span className="text-base font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-base text-primary">auto_stories</span>
-                Golden KB &amp; Federated Confluence Audit
-              </span>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1.5 shadow-2xs">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
-                Zero-Copy RAM Isolated
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <div className="p-3 rounded-lg bg-surface-container-low border border-outline-variant/15 flex flex-col gap-1">
-                <span className="text-[10px] font-extrabold uppercase text-on-surface-variant flex items-center gap-1">
-                  <span className="material-symbols-outlined text-xs text-primary">hub</span>
-                  Specialist Cluster
-                </span>
-                <span className="font-bold text-on-surface text-xs truncate">
-                  {typeof ticket.clusterName === 'string' ? ticket.clusterName : (planData?.cluster_name || "Cluster 1: Identity, Access & User Lifecycle")}
-                </span>
-                <span className="text-[10px] text-secondary font-mono font-semibold">
-                  {typeof specialistName === 'string' ? specialistName : "IdentityAccessAgent"}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-lg bg-surface-container-low border border-outline-variant/15 flex flex-col gap-1">
-                <span className="text-[10px] font-extrabold uppercase text-on-surface-variant flex items-center gap-1">
-                  <span className="material-symbols-outlined text-xs text-secondary">history_edu</span>
-                  Canonical Twin Ticket
-                </span>
-                <span className="font-mono font-bold text-on-surface text-xs">
-                  {planData?.twin_ticket_id ? String(planData.twin_ticket_id) : 'None linked'}
-                </span>
-                <span className="text-[10px] text-on-surface-variant font-medium">
-                  RAG Hybrid Pattern Match
-                </span>
-              </div>
-
-              <div className="p-3 rounded-lg bg-surface-container-low border border-outline-variant/15 flex flex-col gap-1">
-                <span className="text-[10px] font-extrabold uppercase text-on-surface-variant flex items-center gap-1">
-                  <span className="material-symbols-outlined text-xs text-blue-600">menu_book</span>
-                  Confluence Runbook SOP
-                </span>
-                <span className="font-mono font-bold text-blue-700 text-xs truncate">
-                  {planData?.sop_playbook_ref ? String(planData.sop_playbook_ref) : 'No SOP linked'}
-                </span>
-                {(planData?.sop_url || planData?.confluence_url) && (
-                  <a
-                    href={planData.sop_url || planData.confluence_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[10px] text-blue-600 hover:underline flex items-center gap-0.5 font-semibold"
-                  >
-                    <span>Open Confluence Cloud</span>
-                    <span className="material-symbols-outlined text-[10px]">open_in_new</span>
-                  </a>
                 )}
               </div>
-            </div>
 
-            <div className="p-2.5 rounded-lg bg-surface-container-low/70 border border-outline-variant/10 text-[11px] text-on-surface-variant flex items-center justify-between">
-              <span className="flex items-center gap-1.5 font-medium">
-                <span className="material-symbols-outlined text-sm text-emerald-700">verified_user</span>
-                <span><strong>Zero-Copy Guarantee:</strong> Confluence SOPs &amp; repositories are fetched on-demand via MCP into ephemeral RAM and purged upon session completion.</span>
-              </span>
-              <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 shrink-0 ml-2">
-                0 Bytes Persisted
-              </span>
-            </div>
-          </div>
+              {/* Golden KB & Federated Confluence Audit */}
+              <div className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Library className="w-[18px] h-[18px] text-rn-ink" aria-hidden="true" />
+                    <h2 className="text-[15px] font-semibold text-rn-ink">
+                      Golden KB &amp; Federated Confluence Audit
+                    </h2>
+                  </div>
+                </div>
 
-          {/* Audit Inspection & Reasoning Trail */}
-          <WorkspaceAuditCard
-            liveRun={liveRun}
-            planData={planData}
-            executionError={executionError}
-            ticket={ticket}
-            specialistName={specialistName}
-          />
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <div className="p-3 rounded-lg bg-rn-surface-muted border border-rn-border">
+                    <p className="text-[12px] font-medium text-rn-ink-variant uppercase">
+                      Specialist Cluster
+                    </p>
+                    <p className="text-[13px] font-medium text-rn-ink mt-1 truncate">
+                      {typeof ticket.clusterName === 'string'
+                        ? ticket.clusterName
+                        : planData?.cluster_name || 'Cluster 1: Identity & Access'}
+                    </p>
+                    <p className="text-[13px] text-rn-primary truncate">
+                      {typeof specialistName === 'string' ? specialistName : 'IdentityAccessAgent'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-rn-surface-muted border border-rn-border">
+                    <p className="text-[12px] font-medium text-rn-ink-variant uppercase">
+                      Canonical Twin Ticket
+                    </p>
+                    <p className="text-[13px] font-medium text-rn-ink mt-1">
+                      {planData?.twin_ticket_id ? String(planData.twin_ticket_id) : 'None linked'}
+                    </p>
+                    <p className="text-[13px] text-rn-ink-variant">RAG Hybrid Pattern Match</p>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-rn-surface-muted border border-rn-border">
+                    <p className="text-[12px] font-medium text-rn-ink-variant uppercase">
+                      Confluence Runbook SOP
+                    </p>
+                    <p className="text-[13px] font-medium text-rn-primary mt-1 truncate">
+                      {planData?.sop_playbook_ref ? String(planData.sop_playbook_ref) : 'No SOP linked'}
+                    </p>
+                    {planData?.sop_url || planData?.confluence_url ? (
+                      <a
+                        href={planData.sop_url || planData.confluence_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[12px] text-rn-primary hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>Open Confluence</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    ) : (
+                      <p className="text-[13px] text-rn-ink-variant">Fetched on demand</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-rn-surface-muted border border-rn-border">
+                  <p className="text-[13px] text-rn-ink-variant">
+                    <strong className="font-medium text-rn-ink">Zero-Copy Guarantee:</strong> Confluence SOPs &amp; repositories are fetched on-demand via MCP into ephemeral RAM and purged upon session completion.
+                  </p>
+                </div>
+              </div>
+
+              {/* Audit Inspection & Reasoning Trail */}
+              <WorkspaceAuditCard
+                liveRun={liveRun}
+                planData={planData}
+                executionError={executionError}
+                ticket={ticket}
+                specialistName={specialistName}
+              />
             </>
           )}
         </div>
 
-        {/* RIGHT COLUMN: Salesforce / GitHub Integration, Jira Incident Info & Requirement Payload (4 cols) */}
-        <div className="lg:col-span-4 flex flex-col gap-6">
+        {/* Right 4 Columns */}
+        <div className="lg:col-span-4 flex flex-col gap-4">
           {isCodeEngineeringTicket ? (
-            <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-              <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
+            <div className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-purple-700 text-lg">source</span>
-                  <span className="text-base font-bold text-on-surface">GitHub Integration</span>
+                  <GitPullRequest className="w-[18px] h-[18px] text-rn-ink" aria-hidden="true" />
+                  <h2 className="text-[15px] font-semibold text-rn-ink">GitHub Integration</h2>
                 </div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                <span className="px-2 py-0.5 rounded-[6px] text-[12px] font-medium bg-rn-primary-container text-rn-on-primary-container border border-rn-primary-border">
                   Cluster 6
                 </span>
               </div>
 
-              <div className="space-y-2.5 text-xs font-semibold">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Repository</span>
-                  <code className="font-mono font-bold text-xs text-purple-800 truncate max-w-[170px]" title={codeTask?.repository_name || ticket?.repositoryName || 'Mapped Repository'}>
-                    {codeTask?.repository_name || ticket?.repositoryName || 'Mapped Repository'}
-                  </code>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Branch</span>
-                  <code className="font-mono text-xs text-slate-700 truncate max-w-[170px]">
-                    {codeTask?.branch || 'feature/AMS-code-fix'}
-                  </code>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">PR Status</span>
-                  <span className={`px-2 py-0.5 rounded font-extrabold text-[11px] ${
-                    codeTask?.pr_number ? 'bg-purple-100 text-purple-800 border border-purple-200' : 'bg-slate-100 text-slate-600'
-                  }`}>
-                    {codeTask?.pr_number ? `#${codeTask.pr_number} (${typeof codeTask?.pr_status === 'string' ? codeTask.pr_status : 'open'})` : 'Pending Sandbox'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">CI Checks</span>
-                  <span className={`px-2 py-0.5 rounded font-extrabold text-[11px] ${
-                    (typeof codeTask?.ci_status === 'string' && codeTask.ci_status === 'success') ? 'bg-emerald-100 text-emerald-800' :
-                    (typeof codeTask?.ci_status === 'string' && codeTask.ci_status === 'failure') ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-600'
-                  }`}>
-                    {typeof codeTask?.ci_status === 'string' ? codeTask.ci_status : (typeof codeTask?.ci_status?.status === 'string' ? codeTask.ci_status.status : (typeof codeTask?.ci_status?.state === 'string' ? codeTask.ci_status.state : 'Pending'))}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Commit SHA</span>
-                  <code className="font-mono text-xs text-slate-700">
-                    {codeTask?.commit_sha ? codeTask.commit_sha.slice(0, 7) : 'Pending'}
-                  </code>
-                </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+                <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Repository</span>
+                <code className="font-sourcecode text-[12px] text-rn-primary truncate max-w-[180px]">
+                  {codeTask?.repository_name || ticket?.repositoryName || 'Mapped Repository'}
+                </code>
+              </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+                <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Branch</span>
+                <code className="font-sourcecode text-[12px] text-rn-ink truncate max-w-[180px]">
+                  {codeTask?.branch || 'feature/AMS-code-fix'}
+                </code>
+              </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+                <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">PR Status</span>
+                <span className="px-2 py-0.5 rounded-[6px] text-[12px] font-medium bg-rn-primary-container text-rn-on-primary-container border border-rn-primary-border">
+                  {codeTask?.pr_number
+                    ? `#${codeTask.pr_number} (${typeof codeTask?.pr_status === 'string' ? codeTask.pr_status : 'open'})`
+                    : 'Pending Sandbox'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1.5">
+                <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Commit SHA</span>
+                <code className="font-sourcecode text-[12px] text-rn-ink">
+                  {codeTask?.commit_sha ? codeTask.commit_sha.slice(0, 7) : 'Pending'}
+                </code>
               </div>
 
               {codeTask?.pr_url ? (
@@ -1277,120 +1329,167 @@ export function ResolutionWorkspacePage() {
                   href={codeTask.pr_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full py-2.5 px-4 rounded-lg bg-purple-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-purple-800 cursor-pointer"
+                  className="w-full py-2 px-4 rounded-lg bg-rn-primary text-white text-[13px] font-medium flex items-center justify-center gap-2 hover:bg-rn-primary-hover cursor-pointer"
                 >
                   <span>Open PR on GitHub</span>
-                  <span className="material-symbols-outlined text-sm">open_in_new</span>
+                  <ExternalLink className="w-4 h-4" />
                 </a>
               ) : (
-                <div className="w-full py-2 px-3 rounded-lg bg-surface-container text-on-surface-variant text-xs font-medium flex items-center justify-center gap-1.5 border border-outline-variant/30 text-center">
-                  <span className="material-symbols-outlined text-sm">schedule</span>
-                  <span>PR created after sandbox pass</span>
+                <div className="p-2.5 rounded-lg bg-rn-surface-muted border border-rn-border text-center">
+                  <span className="text-[13px] text-rn-ink-variant">PR created after sandbox pass</span>
                 </div>
               )}
             </div>
           ) : (
-            <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-              <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-                <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-secondary text-lg">cloud_done</span>
-                  <span className="text-base font-bold text-on-surface">Salesforce Integration</span>
-                </div>
+            <div className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <Cloud className="w-[18px] h-[18px] text-rn-ink" aria-hidden="true" />
+                <h2 className="text-[15px] font-semibold text-rn-ink">Salesforce Integration</h2>
               </div>
 
-              <div className="space-y-2.5 text-xs font-semibold">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">
-                    {String(liveRun?.salesforce_id || '').startsWith('001') ? 'Account Record ID' : 
-                     String(liveRun?.salesforce_id || '').startsWith('00Q') ? 'Lead Record ID' : 
-                     (String(liveRun?.salesforce_id || '').startsWith('01I') || String(liveRun?.salesforce_id || '').startsWith('a0')) ? 'Custom Object ID' : 'Salesforce Record ID'}
-                  </span>
-                  <code className="font-mono font-extrabold text-xs text-secondary">
-                    {isResolved ? String(liveRun?.salesforce_id || ticket.sfdcCaseId || 'Synced') : 'Pending Execution'}
-                  </code>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
-                  <span className="px-2 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-[11px]">
-                    {isResolved ? 'Synced to Salesforce' : 'Pending Execution'}
-                  </span>
-                </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+                <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">
+                  Salesforce Org
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-rn-success-bg text-rn-success-text border border-rn-success-border text-[12px] font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Connected
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+                <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">
+                  {String(liveRun?.salesforce_id || '').startsWith('001')
+                    ? 'Account Record ID'
+                    : String(liveRun?.salesforce_id || '').startsWith('00Q')
+                    ? 'Lead Record ID'
+                    : String(liveRun?.salesforce_id || '').startsWith('01I') ||
+                      String(liveRun?.salesforce_id || '').startsWith('a0')
+                    ? 'Custom Object ID'
+                    : 'Salesforce Record ID'}
+                </span>
+                <span className="text-[12px] font-medium text-rn-primary font-sourcecode">
+                  {isResolved
+                    ? String(liveRun?.salesforce_id || ticket.sfdcCaseId || 'Synced')
+                    : 'Pending Execution'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between py-1.5">
+                <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Status</span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[12px] font-medium border ${
+                    isResolved
+                      ? 'bg-rn-success-bg text-rn-success-text border-rn-success-border'
+                      : 'bg-rn-primary-container text-rn-on-primary-container border-rn-primary-border'
+                  }`}
+                >
+                  {isResolved ? (
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  {isResolved ? 'Synced to Salesforce' : 'Pending Execution'}
+                </span>
               </div>
 
               {(() => {
                 const recordId = liveRun?.salesforce_id || ticket.sfdcCaseId || '';
                 const rawSfUrl = liveRun?.salesforce_url || ticket.sfdcUrl || '';
-                const finalSfUrl = formatSalesforceUrl(recordId, rawSfUrl, liveRun?.salesforce_instance_url);
-                const hasVerifiedLink = isResolved && finalSfUrl && !finalSfUrl.includes('/lightning/o/Case/home');
+                const finalSfUrl = formatSalesforceUrl(
+                  recordId,
+                  rawSfUrl,
+                  liveRun?.salesforce_instance_url
+                );
+                const hasVerifiedLink =
+                  isResolved && finalSfUrl && !finalSfUrl.includes('/lightning/o/Case/home');
 
                 if (!hasVerifiedLink) {
                   return (
-                    <div className="w-full py-2 px-3 rounded-lg bg-surface-container text-on-surface-variant text-xs font-medium flex items-center justify-center gap-1.5 border border-outline-variant/30 text-center">
-                      <span className="material-symbols-outlined text-sm">link_off</span>
-                      <span>No verified Salesforce link</span>
+                    <div className="p-2.5 rounded-lg bg-rn-surface-muted border border-rn-border text-center">
+                      <span className="text-[13px] text-rn-ink-variant">
+                        No verified Salesforce link
+                      </span>
                     </div>
                   );
                 }
 
                 return (
-                  <a 
-                    href={finalSfUrl} 
-                    target="_blank" 
+                  <a
+                    href={finalSfUrl}
+                    target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full py-2.5 px-4 rounded-lg bg-primary text-on-primary text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors hover:bg-primary/90 cursor-pointer"
+                    className="w-full py-2 px-4 rounded-lg bg-rn-primary text-white text-[13px] font-medium flex items-center justify-center gap-2 hover:bg-rn-primary-hover cursor-pointer"
                   >
                     <span>Open in Salesforce</span>
-                    <span className="material-symbols-outlined text-sm">open_in_new</span>
+                    <ExternalLink className="w-4 h-4" />
                   </a>
                 );
               })()}
             </div>
           )}
 
-          {/* Jira Incident Info (Moved Down to Sidebar) */}
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-            <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
-              <span className="text-base font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-secondary text-lg">fact_check</span>Jira Incident Info
+          {/* Jira Incident Info */}
+          <div className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-col gap-2">
+            <div className="flex items-center gap-2 mb-1">
+              <ClipboardList className="w-[18px] h-[18px] text-rn-ink" aria-hidden="true" />
+              <h2 className="text-[15px] font-semibold text-rn-ink">Jira Incident Info</h2>
+            </div>
+
+            <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+              <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Key</span>
+              <span className="font-sourcecode text-[12px] font-medium text-rn-primary">
+                {String(ticket.id || '')}
               </span>
             </div>
-            <div className="space-y-3 text-sm font-medium">
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Key</span>
-                <code className="font-mono text-xs font-extrabold text-secondary">{String(ticket.id || '')}</code>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Reporter</span>
-                <span className="text-on-surface font-semibold">
-                  {typeof ticket.reporter === 'object' ? (ticket.reporter?.displayName || 'Manya Vishwakarma') : String(ticket.reporter || 'Manya Vishwakarma')}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Target Org</span>
-                <span className="text-on-surface font-semibold">{ticket?.salesforce_org || 'Connected Salesforce Org'}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Priority</span>
-                <span className="font-bold text-on-surface">{String(ticket.severity || 'Medium')}</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs uppercase font-extrabold text-on-surface-variant">Status</span>
-                <span className="px-2.5 py-0.5 rounded bg-secondary-fixed text-on-secondary-fixed font-extrabold text-xs">
-                  {isResolved ? 'Resolved' : isPendingApproval ? 'Pending Approval' : (ticket.status || 'In Progress')}
-                </span>
-              </div>
+
+            <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+              <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Reporter</span>
+              <span className="text-[13px] font-medium text-rn-ink">
+                {typeof ticket.reporter === 'object'
+                  ? ticket.reporter?.displayName || 'Manya Vishwakarma'
+                  : String(ticket.reporter || 'Manya Vishwakarma')}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+              <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Target Org</span>
+              <span className="text-[13px] font-medium text-rn-ink">
+                {ticket?.salesforce_org || 'Connected Salesforce Org'}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between py-1.5 border-b border-rn-border">
+              <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Priority</span>
+              <span className="text-[13px] font-medium text-rn-ink">
+                {String(ticket.severity || 'Medium')}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between py-1.5">
+              <span className="text-[12px] font-medium text-rn-ink-secondary uppercase">Status</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-rn-primary-container text-rn-on-primary-container border border-rn-primary-border text-[12px] font-medium">
+                <Inbox className="w-3.5 h-3.5" aria-hidden="true" />
+                {isResolved ? 'Resolved' : isPendingApproval ? 'Pending Approval' : ticket.status || 'In Progress'}
+              </span>
             </div>
           </div>
 
-          {/* Jira Requirement Payload (Moved Down to Sidebar) */}
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
-            <span className="text-base font-bold text-on-surface flex items-center gap-2">
-              <span className="material-symbols-outlined text-base text-on-surface-variant">description</span>Jira Requirement Payload
-            </span>
-            <div className="p-4 rounded-lg bg-surface-container-low text-xs font-medium text-on-surface leading-relaxed relative overflow-hidden border border-outline-variant/15">
-              <div className="absolute left-0 top-0 bottom-0 w-1 bg-secondary"></div>
-              "{typeof ticket.summary === 'string' ? ticket.summary : (typeof ticket.title === 'string' ? ticket.title : JSON.stringify(ticket.summary || ''))}"
+          {/* Jira Requirement Payload */}
+          <div className="bg-rn-surface border border-rn-border rounded-[12px] p-4 shadow-sm flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <FileText className="w-[18px] h-[18px] text-rn-ink" aria-hidden="true" />
+              <h2 className="text-[15px] font-semibold text-rn-ink">Jira Requirement Payload</h2>
             </div>
+            <blockquote className="p-4 rounded-lg bg-rn-surface-muted border border-rn-border text-[13px] text-rn-ink leading-[18px]">
+              &quot;
+              {typeof ticket.summary === 'string'
+                ? ticket.summary
+                : typeof ticket.title === 'string'
+                ? ticket.title
+                : JSON.stringify(ticket.summary || '')}
+              &quot;
+            </blockquote>
           </div>
         </div>
       </div>
