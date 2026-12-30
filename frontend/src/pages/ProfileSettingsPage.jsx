@@ -63,7 +63,9 @@ export function ProfileSettingsPage() {
   });
 
   // Connector interaction states
-  const [sfEnvChoice, setSfEnvChoice] = useState('sandbox');
+  // Sandbox logins only work on test.salesforce.com; every other org, Developer Edition included, uses login.
+  const [sfEnvChoice, setSfEnvChoice] = useState('production');
+  const [sfAddress, setSfAddress] = useState('');
   const [testingProvider, setTestingProvider] = useState(null);
   const [redirectingProvider, setRedirectingProvider] = useState(null);
   const [busyConnectionId, setBusyConnectionId] = useState(null);
@@ -109,7 +111,6 @@ export function ProfileSettingsPage() {
         sse_alerts: profRes.preferences?.sse_alerts ?? true,
         default_env: profRes.preferences?.default_env || 'sandbox'
       });
-      setSfEnvChoice(profRes.preferences?.default_env || 'sandbox');
       setConnectors(connRes?.connectors || []);
     } catch (err) {
       showNotice('error', err.message || 'Failed to load profile settings.');
@@ -169,13 +170,14 @@ export function ProfileSettingsPage() {
     try {
       const res =
         provider === 'salesforce'
-          ? await apiService.getSalesforceAuthorizeUrl(sfEnvChoice, connectionId)
+          ? await apiService.getSalesforceAuthorizeUrl(sfEnvChoice, connectionId, connectionId ? '' : sfAddress.trim())
           : await apiService.getJiraAuthorizeUrl(connectionId);
 
       if (res?.authorize_url) {
         window.location.href = res.authorize_url;
       } else {
         showNotice('error', `Authorization URL unavailable for ${provider}.`);
+        setRedirectingProvider(null);
       }
     } catch (err) {
       showNotice('error', err.message || `Could not initiate ${provider} OAuth redirection.`);
@@ -479,7 +481,7 @@ export function ProfileSettingsPage() {
               <Sliders className="w-3.5 h-3.5 text-purple-600" />
               General Workspace Preferences
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200/80 bg-slate-50/50 cursor-pointer">
                 <input
                   type="checkbox"
@@ -504,19 +506,6 @@ export function ProfileSettingsPage() {
                 <span className="font-medium text-slate-700">Email Approval Alerts</span>
               </label>
 
-              <div className="flex items-center justify-between p-2 rounded-xl border border-slate-200/80 bg-slate-50/50">
-                <span className="font-medium text-slate-600 pl-1">Default Env:</span>
-                <select
-                  value={preferences.default_env}
-                  onChange={(e) =>
-                    setPreferences((prev) => ({ ...prev, default_env: e.target.value }))
-                  }
-                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
-                >
-                  <option value="sandbox">Sandbox</option>
-                  <option value="production">Production</option>
-                </select>
-              </div>
             </div>
           </div>
 
@@ -741,16 +730,30 @@ export function ProfileSettingsPage() {
 
                   {/* Salesforce Sandbox / Production selector */}
                   {isSF && (
-                    <div className="flex items-center justify-between gap-2 text-xs px-1">
-                      <span className="text-slate-500 font-medium shrink-0">New org type:</span>
-                      <select
-                        value={sfEnvChoice}
-                        onChange={(e) => setSfEnvChoice(e.target.value)}
-                        className="min-w-0 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
-                      >
-                        <option value="sandbox">Sandbox (test.salesforce.com)</option>
-                        <option value="production">Production (login.salesforce.com)</option>
-                      </select>
+                    <div className="space-y-2">
+                      <label className="flex items-center justify-between gap-2 text-xs px-1">
+                        <span className="text-slate-500 font-medium shrink-0">New org type:</span>
+                        <select
+                          value={sfEnvChoice}
+                          onChange={(e) => setSfEnvChoice(e.target.value)}
+                          className="min-w-0 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+                        >
+                          <option value="production">Production or Developer</option>
+                          <option value="sandbox">Sandbox</option>
+                        </select>
+                      </label>
+                      <label className="block text-xs px-1 space-y-1">
+                        <span className="text-slate-500 font-medium">Org address (optional)</span>
+                        <input
+                          value={sfAddress}
+                          onChange={(e) => setSfAddress(e.target.value)}
+                          placeholder="yourcompany.my.salesforce.com"
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                        />
+                        <span className="block text-[11px] text-slate-500">
+                          Opens that org&apos;s own login page. Use it if the general Salesforce login rejects you.
+                        </span>
+                      </label>
                     </div>
                   )}
                 </div>

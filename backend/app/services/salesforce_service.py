@@ -2,6 +2,7 @@ import logging
 import re
 from typing import Dict, Any, Optional, List
 from app.config import settings
+from app.core.salesforce_hosts import login_host
 from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("salesforce_service")
@@ -189,7 +190,7 @@ class SalesforceService:
         import httpx
         from simple_salesforce import Salesforce
 
-        token_host = "test.salesforce.com" if self.get_policy_environment() == "sandbox" else "login.salesforce.com"
+        token_host = login_host(self.get_policy_environment(), self._runtime_instance_url)
         token_url = f"https://{token_host}/services/oauth2/token"
         connection_id = self._connection_id
         try:

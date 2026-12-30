@@ -24,6 +24,7 @@ from app.config import settings
 from app.core.auth import get_current_user, get_current_tenant_id, require_role
 from app.core.crypto import encrypt_secret, decrypt_secret
 from app.core.pkce import new_pkce_pair
+from app.core.salesforce_hosts import is_sandbox_host, login_host, my_domain_host
 from app.core.tenant_context import is_default_tenant, set_current_tenant
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import PlatformConnection, PlatformOAuthGrant, GitHubInstallation, utc_now
@@ -341,8 +342,9 @@ async def list_platform_connectors(
 @router.get("/salesforce/authorize", response_model=Dict[str, Any])
 async def get_salesforce_authorize_url(
     response: Response,
-    env: str = Query(default="sandbox", description="Target Salesforce org environment: sandbox or production"),
+    env: str = Query(default="production", description="Target Salesforce org environment: sandbox or production"),
     connection_id: Optional[str] = Query(default=None, description="Saved org to sign in to again"),
+    address: Optional[str] = Query(default=None, max_length=300, description="The org's own address, if known"),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
     tenant_id: str = Depends(get_current_tenant_id),
 ):
@@ -355,6 +357,7 @@ async def get_salesforce_authorize_url(
             detail="Salesforce Connected App credentials (SF_CLIENT_ID / SF_CLIENT_SECRET) are not configured on the backend.",
         )
 
+    saved = None
     if connection_id:
         async with AsyncSessionLocal() as session:
             saved = await platform_connection_service.get(session, tenant_id, connection_id)
@@ -363,7 +366,16 @@ async def get_salesforce_authorize_url(
         env = saved.environment
 
     clean_env = "production" if env.lower() in ("prod", "production", "live") else "sandbox"
-    login_host = "test.salesforce.com" if clean_env == "sandbox" else "login.salesforce.com"
+    host = login_host(clean_env, saved.instance_url if saved else None)
+    if not saved and address and address.strip():
+        own_host = my_domain_host(address)
+        if not own_host:
+            raise HTTPException(
+                status_code=400,
+                detail="That is not a Salesforce org address. It looks like yourcompany.my.salesforce.com.",
+            )
+        host = own_host
+        clean_env = "sandbox" if is_sandbox_host(host) else "production"
     state = secrets.token_urlsafe(32)
     verifier, challenge = new_pkce_pair()
     await _store_oauth_state(
@@ -374,6 +386,7 @@ async def get_salesforce_authorize_url(
             "user_id": current_user.get("id") or "usr_admin_01",
             "user_role": current_user.get("role"),
             "env": clean_env,
+            "login_host": host,
             "connection_id": connection_id,
             "verifier": verifier,
         },
@@ -389,7 +402,7 @@ async def get_salesforce_authorize_url(
         "code_challenge_method": "S256",
         "prompt": "login consent",
     }
-    authorize_url = f"https://{login_host}/services/oauth2/authorize?{urlencode(params)}"
+    authorize_url = f"https://{host}/services/oauth2/authorize?{urlencode(params)}"
     _set_connector_state_cookie(response, state)
     return {
         "provider": "salesforce",
@@ -498,7 +511,13 @@ async def salesforce_oauth_callback(
 ):
     """Handles Salesforce OAuth 2.0 redirect callback, validates admin/org pin, and stores encrypted connection."""
     if error:
-        resp = _profile_redirect("salesforce", "error", error_description or error)
+        message = error_description or error
+        if error == "OAUTH_APP_ACCESS_DENIED":
+            message = (
+                "Your Salesforce login worked, but that org does not allow you to use this app. In its Setup, open the "
+                "app's policies and set Permitted Users to 'All users may self-authorize', or add your profile."
+            )
+        resp = _profile_redirect("salesforce", "error", message)
         resp.delete_cookie(CONNECTOR_STATE_COOKIE, path="/")
         return resp
 
@@ -518,7 +537,7 @@ async def salesforce_oauth_callback(
         return _profile_redirect("salesforce", "error", "Missing Salesforce authorization code.")
 
     env_name = state_data.get("env", "sandbox")
-    token_host = "test.salesforce.com" if env_name == "sandbox" else "login.salesforce.com"
+    token_host = state_data.get("login_host") or login_host(env_name)
     token_url = f"https://{token_host}/services/oauth2/token"
 
     try:

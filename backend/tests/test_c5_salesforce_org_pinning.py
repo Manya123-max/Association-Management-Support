@@ -11,11 +11,13 @@ import base64
 import hashlib
 from urllib.parse import urlparse, parse_qs
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 from app.main import app
 from app.core.auth import get_current_user
+from app.core.salesforce_hosts import login_host, my_domain_host
 from app.db.session import SyncSessionLocal, async_engine
 from app.models.db_models import PlatformConnection, Tenant
 from app.config import settings
@@ -79,6 +81,7 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
     org_to_return = {"org_id": "00D00000000ORG1", "instance": "https://org1.sandbox.my.salesforce.com"}
 
     exchanges = []
+    exchange_urls = []
 
     class _FakeHttpxClient:
         def __init__(self, *args, **kwargs):
@@ -92,6 +95,7 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
 
         async def post(self, url, data=None):
             exchanges.append(data)
+            exchange_urls.append(url)
             req = httpx.Request("POST", url)
             return httpx.Response(
                 200,
@@ -201,12 +205,15 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
             assert ok_appr.status_code == 200
 
             # 4. Now ORG2 is saved, and tickets still use ORG1
-            r3 = client.get("/api/v1/connectors/salesforce/authorize?env=production")
+            r3 = client.get("/api/v1/connectors/salesforce/authorize?env=production&address=org2.my.salesforce.com")
             state3 = parse_qs(urlparse(r3.json()["authorize_url"]).query)["state"][0]
             cb3 = client.get(f"/api/v1/connectors/salesforce/callback?code=code3&state={state3}", follow_redirects=False)
             assert cb3.status_code == 302
             assert "status=success" in cb3.headers["location"]
             _check_orgs({"00D00000000ORG1": True, "00D00000000ORG2": False})
+            # Signing in at the org's own address also redeems the code there.
+            assert urlparse(r3.json()["authorize_url"]).netloc == "org2.my.salesforce.com"
+            assert exchange_urls[-1] == "https://org2.my.salesforce.com/services/oauth2/token"
     finally:
         app.dependency_overrides.clear()
         approval_store._pending_plans.clear()
@@ -218,3 +225,67 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
         with SyncSessionLocal() as session:
             session.execute(delete(PlatformConnection).where(PlatformConnection.tenant_id == tenant_id))
             session.commit()
+
+
+def test_salesforce_login_host_and_blocked_app_message(monkeypatch):
+    monkeypatch.setattr(settings, "sf_client_id", "sf_cid")
+    monkeypatch.setattr(settings, "sf_client_secret", "sf_csec")
+    app.dependency_overrides[get_current_user] = lambda: {
+        "id": "usr_admin", "email": "admin@ams.internal", "role": "admin", "tenant_id": "tenant_default"
+    }
+    async_engine.sync_engine.dispose()
+    try:
+        with TestClient(app) as client:
+            for query, host in (
+                ("", "login.salesforce.com"),
+                ("?env=production", "login.salesforce.com"),
+                ("?env=sandbox", "test.salesforce.com"),
+            ):
+                res = client.get(f"/api/v1/connectors/salesforce/authorize{query}")
+                assert urlparse(res.json()["authorize_url"]).netloc == host
+
+            typed = client.get(
+                "/api/v1/connectors/salesforce/authorize",
+                params={"env": "production", "address": "https://acme--uat.sandbox.lightning.force.com/lightning/page/home"},
+            ).json()
+            assert urlparse(typed["authorize_url"]).netloc == "acme--uat.sandbox.my.salesforce.com"
+            assert typed["environment"] == "sandbox"
+            refused = client.get("/api/v1/connectors/salesforce/authorize?address=https://evil.example.com")
+            assert refused.status_code == 400
+
+            blocked = client.get(
+                "/api/v1/connectors/salesforce/callback?error=OAUTH_APP_ACCESS_DENIED&error_description=no&state=s",
+                follow_redirects=False,
+            )
+            message = parse_qs(urlparse(blocked.headers["location"]).query)["message"][0]
+            assert "Permitted Users" in message
+            assert message.endswith("or add your profile.")  # not cut off by the redirect's length limit
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "typed,host",
+    [
+        ("acme.my.salesforce.com", "acme.my.salesforce.com"),
+        (" https://Acme.my.salesforce.com/ ", "acme.my.salesforce.com"),
+        ("acme-dev-ed.trailblaze", "acme-dev-ed.trailblaze.my.salesforce.com"),
+        ("https://acme-dev-ed.trailblaze.lightning.force.com/x?y=1", "acme-dev-ed.trailblaze.my.salesforce.com"),
+        ("acme.my.salesforce-setup.com", "acme.my.salesforce.com"),
+        ("", None),
+        ("login.salesforce.com", None),
+        ("evil.example.com", None),
+        ("acme.my.salesforce.com.evil.com", None),
+        ("evil.com/acme.my.salesforce.com", "evil.com.my.salesforce.com"),  # still a Salesforce host
+        ("acme.my.salesforce.com@evil.com", None),
+        ("acme.my.salesforce.com:8443", None),
+    ],
+)
+def test_only_salesforce_hosts_are_used_for_login(typed, host):
+    assert my_domain_host(typed) == host
+
+
+def test_login_host_uses_the_orgs_own_address_when_known():
+    assert login_host("production", "https://acme.my.salesforce.com") == "acme.my.salesforce.com"
+    assert login_host("production", "https://evil.example.com") == "login.salesforce.com"
+    assert login_host("sandbox", None) == "test.salesforce.com"

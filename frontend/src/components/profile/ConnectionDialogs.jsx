@@ -209,7 +209,7 @@ export function SalesforceOrgDialog({ environment, onSignIn, onClose }) {
           </dl>
           <p className="text-xs text-slate-600">
             {request.approved
-              ? `Approved. Sign in to this org to save it (${environment}).`
+              ? `Approved. Sign in to this org to save it (${environment === 'sandbox' ? 'sandbox' : 'production or developer'} login).`
               : request.can_approve
                 ? 'Approve this only if you recognise the org.'
                 : 'Waiting for a different admin to open this window and approve it.'}
