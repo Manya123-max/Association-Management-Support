@@ -5,8 +5,6 @@ The person's identity is proven by Salesforce, so no password is stored and the 
 to be verified separately. The organization the token came from decides the company: it must be the
 default org of an active company, otherwise anyone with any Salesforce account could sign in.
 """
-import base64
-import hashlib
 import logging
 import secrets
 import threading
@@ -18,6 +16,7 @@ import httpx
 from sqlalchemy import select
 
 from app.config import settings
+from app.core.pkce import new_pkce_pair
 from app.core.tenant_context import DEFAULT_TENANT, system_scope, tenant_scope
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import PlatformConnection, Tenant
@@ -94,10 +93,7 @@ class SalesforceOAuthService:
         if not self.is_configured():
             raise OAuthError("Signing in with Salesforce is not configured on this server.")
 
-        verifier = base64.urlsafe_b64encode(secrets.token_bytes(64)).decode().rstrip("=")
-        challenge = base64.urlsafe_b64encode(
-            hashlib.sha256(verifier.encode()).digest()
-        ).decode().rstrip("=")
+        verifier, challenge = new_pkce_pair()
         state = secrets.token_urlsafe(32)
         login_url = SANDBOX_LOGIN_URL if sandbox else settings.sf_oauth_login_url.rstrip("/")
         self._remember(state, {"verifier": verifier, "next": next_path, "login_url": login_url})

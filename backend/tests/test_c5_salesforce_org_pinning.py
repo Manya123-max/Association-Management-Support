@@ -7,6 +7,8 @@ Regression tests for C5 (Salesforce Connection Admin Restriction & Org ID Pinnin
    which stays the default.
 """
 
+import base64
+import hashlib
 from urllib.parse import urlparse, parse_qs
 import httpx
 from fastapi.testclient import TestClient
@@ -76,6 +78,8 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
 
     org_to_return = {"org_id": "00D00000000ORG1", "instance": "https://org1.sandbox.my.salesforce.com"}
 
+    exchanges = []
+
     class _FakeHttpxClient:
         def __init__(self, *args, **kwargs):
             pass
@@ -87,6 +91,7 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
             return False
 
         async def post(self, url, data=None):
+            exchanges.append(data)
             req = httpx.Request("POST", url)
             return httpx.Response(
                 200,
@@ -145,6 +150,13 @@ def test_salesforce_org_pinning_blocks_unapproved_org_swap_and_allows_approved_s
             cb1 = client.get(f"/api/v1/connectors/salesforce/callback?code=code1&state={state1}", follow_redirects=False)
             assert cb1.status_code == 302
             assert "status=success" in cb1.headers["location"]
+
+            # The code is redeemed with the secret behind the challenge sent to Salesforce (PKCE).
+            sent = parse_qs(urlparse(r1.json()["authorize_url"]).query)
+            digest = hashlib.sha256(exchanges[0]["code_verifier"].encode()).digest()
+            assert sent["code_challenge_method"] == ["S256"]
+            assert sent["code_challenge"] == [base64.urlsafe_b64encode(digest).decode().rstrip("=")]
+            assert exchanges[0]["code_verifier"] not in r1.text
 
             # 2. Attempt swap to ORG2 without approval -> MUST be blocked
             org_to_return["org_id"] = "00D00000000ORG2"

@@ -23,6 +23,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.core.auth import get_current_user, get_current_tenant_id, require_role
 from app.core.crypto import encrypt_secret, decrypt_secret
+from app.core.pkce import new_pkce_pair
 from app.core.tenant_context import is_default_tenant, set_current_tenant
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import PlatformConnection, PlatformOAuthGrant, GitHubInstallation, utc_now
@@ -364,6 +365,7 @@ async def get_salesforce_authorize_url(
     clean_env = "production" if env.lower() in ("prod", "production", "live") else "sandbox"
     login_host = "test.salesforce.com" if clean_env == "sandbox" else "login.salesforce.com"
     state = secrets.token_urlsafe(32)
+    verifier, challenge = new_pkce_pair()
     await _store_oauth_state(
         state,
         {
@@ -373,6 +375,7 @@ async def get_salesforce_authorize_url(
             "user_role": current_user.get("role"),
             "env": clean_env,
             "connection_id": connection_id,
+            "verifier": verifier,
         },
     )
 
@@ -382,6 +385,8 @@ async def get_salesforce_authorize_url(
         "redirect_uri": _sf_redirect_uri(),
         "scope": "api refresh_token id",
         "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
         "prompt": "login consent",
     }
     authorize_url = f"https://{login_host}/services/oauth2/authorize?{urlencode(params)}"
@@ -526,6 +531,7 @@ async def salesforce_oauth_callback(
                     "client_id": settings.sf_client_id.strip(),
                     "client_secret": settings.sf_client_secret.strip(),
                     "redirect_uri": _sf_redirect_uri(),
+                    "code_verifier": state_data["verifier"],
                 },
             )
             if token_res.status_code != 200:

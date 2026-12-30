@@ -5,10 +5,7 @@ GitHub identifies an installation only by a number, and that number opens the ac
 person linking it signs in to GitHub, and only installations on accounts they own are offered: their
 own account, or an organization where they are an active owner.
 """
-import base64
-import hashlib
 import logging
-import secrets
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlencode
 
@@ -16,6 +13,7 @@ import httpx
 from sqlalchemy import select
 
 from app.config import settings
+from app.core.pkce import new_pkce_pair
 from app.core.tenant_context import DEFAULT_TENANT, current_tenant
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import GitHubInstallation
@@ -74,8 +72,7 @@ class GitHubLinkService:
         """Returns the GitHub sign-in address and the PKCE verifier to keep with the state."""
         if not settings.github_user_auth_ready:
             raise GitHubLinkError("GitHub sign-in is not set up on this server. Ask the platform administrator.")
-        verifier = secrets.token_urlsafe(64)
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        verifier, challenge = new_pkce_pair()
         query = urlencode({
             "client_id": settings.github_client_id.strip(),
             "redirect_uri": settings.resolved_github_redirect_uri,
