@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.db_models import Project, Ticket, TicketEvent, WebhookDelivery, utc_now
+from app.services.jira_service import jira_service
+from app.services.jira_site_service import webhook_site
 from app.services.jira_sync_service import jira_sync_service
 
 logger = logging.getLogger("jira_webhook_service")
@@ -83,6 +85,13 @@ class JiraWebhookService:
         p_stmt = select(Project).where(Project.jira_project_key == proj_key)
         p_res = await session.execute(p_stmt)
         proj = p_res.scalar_one_or_none()
+
+        sender = webhook_site(issue_dict)
+        if proj and proj.jira_site and (sender or jira_service.site) != proj.jira_site:
+            # The same issue key on another site is a different ticket.
+            logger.info(f"Ignoring Webhook for '{issue_key}' from {sender}: the project belongs to {proj.jira_site}.")
+            await session.commit()
+            return {"status": "ignored", "delivery_id": delivery_id, "reason": "Sent by a different Jira site."}
 
         if not proj or not proj.enabled:
             logger.info(f"Ignoring Webhook for issue '{issue_key}': Project '{proj_key}' is disabled or unconfigured.")

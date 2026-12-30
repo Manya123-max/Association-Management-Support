@@ -6,8 +6,8 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.models.db_models import Ticket, utc_now
+from app.services.jira_service import jira_service
 
 
 async def upsert_ticket_from_parsed(session: AsyncSession, parsed: Dict[str, Any]) -> None:
@@ -84,7 +84,7 @@ def build_ticket_response(
 
     payload: Dict[str, Any] = {
         "id": ticket_id,
-        "jiraUrl": f"{settings.jira_base_url.rstrip('/')}/browse/{ticket_id}",
+        "jiraUrl": f"{jira_service.web_url}/browse/{ticket_id}",
         "title": title,
         "projectKey": project_key,
         "projectName": project_name,

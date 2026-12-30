@@ -68,4 +68,7 @@ def _main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     raise SystemExit(_main())

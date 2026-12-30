@@ -27,6 +27,7 @@ from app.services.jira_service import jira_service
 from app.services.access_extractor_service import access_extractor_service
 from app.services.guide_verifier import verify_guide
 from app.services.llm_resilience import call_llm, LLMUnavailableError, LLM_UNAVAILABLE_FLAG
+from app.core.tenant_context import PerTenant, current_tenant, is_default_tenant
 
 logger = logging.getLogger("plain_guidance_service")
 logger.setLevel(logging.INFO)
@@ -201,7 +202,8 @@ class PlainGuidanceService:
         if self._historical_cache is not None:
             return self._historical_cache
 
-        if self._fallback_kb_path.exists():
+        # These are past tickets of the first company's clients.
+        if is_default_tenant() and self._fallback_kb_path.exists():
             try:
                 with open(self._fallback_kb_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -1051,7 +1053,7 @@ class PlainGuidanceService:
     def _sanitize_and_validate_links(self, guide: ManualGuideResponse) -> ManualGuideResponse:
         """Validates that all emitted links point to real, verified Salesforce or Jira domains."""
         base_sf = (salesforce_service.instance_url or salesforce_service.base_lightning_url).rstrip("/")
-        base_jira = (getattr(settings, "jira_base_url", "") or "").rstrip("/")
+        base_jira = jira_service.web_url
         prefixes = [p for p in (base_sf, base_jira, "https://login.salesforce.com") if p]
         allowed_prefixes = tuple(dict.fromkeys(prefixes))
 
@@ -1293,12 +1295,13 @@ class PlainGuidanceService:
         self,
         issue_key: str,
         ticket_data: Optional[Dict[str, Any]] = None,
-        tenant_id: str = "tenant_default"
+        tenant_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Assembles facts and generates the plain-language human resolution manual.
         Results are cached by fact hash to avoid redundant LLM invocations.
         """
+        tenant_id = tenant_id or current_tenant()
         clean_key = (issue_key or "").upper().strip()
 
         # 1. Fetch ticket details if missing
@@ -1497,4 +1500,4 @@ class PlainGuidanceService:
         return result_dict
 
 
-plain_guidance_service = PlainGuidanceService()
+plain_guidance_service = PerTenant(PlainGuidanceService)

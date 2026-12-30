@@ -28,6 +28,21 @@ export const githubApi = {
     });
   },
 
+  async startGitHubLink() {
+    return await api('/github/link/start');
+  },
+
+  async getGitHubChoices(selection) {
+    return await api(`/github/link/choices/${encodeURIComponent(selection)}`);
+  },
+
+  async linkGitHubChoice(selection, installationId) {
+    return await api(`/github/link/choices/${encodeURIComponent(selection)}`, {
+      method: 'POST',
+      body: JSON.stringify({ installation_id: installationId })
+    });
+  },
+
   async registerInstallation(payload) {
     return await api('/tenant/installations', {
       method: 'POST',

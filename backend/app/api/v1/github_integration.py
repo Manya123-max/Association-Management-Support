@@ -1,10 +1,24 @@
 import logging
+import secrets
 from typing import Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.db.session import AsyncSessionLocal
 from app.core.auth import get_current_tenant_id, require_role
+from app.core.tenant_context import set_current_tenant
+from app.api.v1.connectors import (
+    CONNECTOR_STATE_COOKIE,
+    _consume_oauth_state,
+    _matches_connector_state_cookie,
+    _read_oauth_state,
+    _set_connector_state_cookie,
+    _store_oauth_state,
+)
+from app.services.github_link_service import GitHubLinkError, github_link_service
 from app.config import settings
 from app.services.github_auth_service import (
     github_auth_service,
@@ -31,6 +45,8 @@ class GitHubStatusResponse(BaseModel):
     app_slug: str
     ams_public_url: str
     setup_url: str
+    user_auth_ready: bool = False
+    may_link_by_number: bool = False
     setup_instructions: Optional[str] = None
 
 
@@ -86,6 +102,8 @@ async def get_github_integration_status(
         app_slug=slug,
         ams_public_url=public_url,
         setup_url=setup_url,
+        user_auth_ready=settings.github_user_auth_ready,
+        may_link_by_number=await github_link_service.may_link_by_number(),
         setup_instructions=instructions
     )
 
@@ -124,6 +142,12 @@ async def list_available_installations(
         logger.warning(f"[AvailableInstallations] Failed to query GitHub: {e}")
         return {"configured": True, "installations": [], "error": str(e)}
 
+    if not await github_link_service.may_link_by_number():
+        # GitHub lists every customer's installation, so a company is shown only what it has linked.
+        async with AsyncSessionLocal() as session:
+            linked = {i.installation_id for i in await tenant_repository_service.list_installations(session, tenant_id)}
+        remote_installations = [r for r in remote_installations if r["installation_id"] in linked]
+
     async with AsyncSessionLocal() as session:
         local_installations = await tenant_repository_service.list_installations(session, tenant_id)
         local_inst_map = {inst.installation_id: inst for inst in local_installations}
@@ -161,17 +185,26 @@ async def github_installation_callback(
     the installation for the authenticated tenant, and automatically synchronizes
     all authorized repositories into the database in one operation.
     """
+    try:
+        await github_link_service.require_may_link(payload.installation_id)
+    except GitHubLinkError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    return await _link_installation(payload.installation_id, tenant_id, current_user)
+
+
+async def _link_installation(installation_id: int, tenant_id: str, current_user: Dict[str, Any]) -> Dict[str, Any]:
+    """Links an installation the caller has already been allowed to link, and reads its repositories."""
     # 1. Fetch remote installation metadata directly from GitHub using App JWT
     try:
-        remote = await github_service.get_installation_remote_details(payload.installation_id)
+        remote = await github_service.get_installation_remote_details(installation_id)
     except Exception as e:
-        logger.error(f"[Callback] Failed to fetch remote installation {payload.installation_id}: {e}")
+        logger.error(f"[Callback] Failed to fetch remote installation {installation_id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to verify installation {payload.installation_id} on GitHub: {str(e)}"
+            detail=f"Failed to verify installation {installation_id} on GitHub: {str(e)}"
         )
 
-    account_login = remote.get("account_login") or f"github-inst-{payload.installation_id}"
+    account_login = remote.get("account_login") or f"github-inst-{installation_id}"
     account_type = remote.get("account_type") or "User"
     permissions = remote.get("permissions") or {}
     events = remote.get("events") or []
@@ -183,7 +216,7 @@ async def github_installation_callback(
             installation = await tenant_repository_service.register_installation(
                 session=session,
                 tenant_id=tenant_id,
-                installation_id=payload.installation_id,
+                installation_id=installation_id,
                 account_login=account_login,
                 account_type=account_type,
                 app_slug=app_slug,
@@ -203,7 +236,7 @@ async def github_installation_callback(
 
         # 3. Automatically synchronize all authorized repositories
         try:
-            synced = await github_service.sync_installation_repositories(session, tenant_id, payload.installation_id)
+            synced = await github_service.sync_installation_repositories(session, tenant_id, installation_id)
         except Exception as e:
             logger.warning(f"[Callback] Installation registered but initial repo sync failed: {e}")
             synced = []
@@ -236,6 +269,113 @@ async def github_installation_callback(
                 for r in synced
             ]
         }
+
+
+@router.get("/link/start", response_model=Dict[str, Any])
+async def start_github_link(
+    response: Response,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator"])),
+):
+    """Begins a GitHub sign-in that shows which installations this person owns."""
+    state = secrets.token_urlsafe(32)
+    try:
+        authorize_url, verifier = github_link_service.authorize_url(state)
+    except GitHubLinkError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    await _store_oauth_state(
+        state, {"provider": "github", "tenant_id": tenant_id, "user_id": current_user["id"], "verifier": verifier}
+    )
+    _set_connector_state_cookie(response, state)
+    return {"authorize_url": authorize_url}
+
+
+def _console_redirect(**params: str) -> RedirectResponse:
+    target = f"{settings.ams_public_url.rstrip('/')}/integrations?{urlencode(params)}"
+    resp = RedirectResponse(url=target, status_code=302)
+    resp.delete_cookie(CONNECTOR_STATE_COOKIE, path="/")
+    return resp
+
+
+@router.get("/link/callback")
+async def finish_github_link(
+    request: Request,
+    code: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    error_description: Optional[str] = Query(default=None),
+):
+    """Where GitHub sends the person back. Keeps what they own for them to choose from."""
+    if not _matches_connector_state_cookie(request, state):
+        return _console_redirect(github_error="This GitHub sign-in was started in another browser. Please try again.")
+    started = await _consume_oauth_state(state or "")
+    if not started or started.get("provider") != "github":
+        return _console_redirect(github_error="This GitHub sign-in has expired. Please try again.")
+    # The company that started the sign-in, from the server's own record of it.
+    set_current_tenant(started["tenant_id"])
+    if not code:
+        return _console_redirect(github_error=(error_description or "GitHub sign-in was cancelled.")[:200])
+    try:
+        found = await github_link_service.owned_installations(code, started["verifier"])
+    except GitHubLinkError as e:
+        return _console_redirect(github_error=str(e))
+    except Exception as e:
+        logger.error(f"[GitHubLink] Sign-in failed: {type(e).__name__}")
+        return _console_redirect(github_error="GitHub could not be reached. Please try again.")
+
+    selection = secrets.token_urlsafe(32)
+    await _store_oauth_state(selection, {
+        "provider": "github_installations",
+        "tenant_id": started["tenant_id"],
+        "user_id": started["user_id"],
+        **found,
+    })
+    return _console_redirect(github_select=selection)
+
+
+async def _verified_choice(selection: str, tenant_id: str, current_user: Dict[str, Any]) -> Dict[str, Any]:
+    found = await _read_oauth_state(selection, consume=False)
+    if (
+        not found
+        or found.get("provider") != "github_installations"
+        or found.get("tenant_id") != tenant_id
+        or found.get("user_id") != current_user["id"]
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This GitHub sign-in has expired. Connect again.")
+    return found
+
+
+@router.get("/link/choices/{selection}", response_model=Dict[str, Any])
+async def list_github_choices(
+    selection: str,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator"])),
+):
+    """The installations a finished GitHub sign-in may link."""
+    found = await _verified_choice(selection, tenant_id, current_user)
+    choices = []
+    for item in found["owned"]:
+        owner = await github_link_service.owner_of(item["installation_id"])
+        choices.append({**item, "linked_here": owner == tenant_id, "linked_elsewhere": bool(owner) and owner != tenant_id})
+    return {
+        "github_login": found["github_login"],
+        "installations": choices,
+        "unconfirmed": found["unconfirmed"],
+        "install_url": f"https://github.com/apps/{settings.github_app_slug.strip()}/installations/new",
+    }
+
+
+@router.post("/link/choices/{selection}", response_model=Dict[str, Any])
+async def link_github_choice(
+    selection: str,
+    payload: GitHubInstallationCallbackRequest,
+    tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Dict[str, Any] = Depends(require_role(["admin", "operator"])),
+):
+    """Links an installation GitHub has confirmed this person owns."""
+    found = await _verified_choice(selection, tenant_id, current_user)
+    if payload.installation_id not in {item["installation_id"] for item in found["owned"]}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="GitHub did not confirm that you own that account.")
+    return await _link_installation(payload.installation_id, tenant_id, current_user)
 
 
 @router.get("/installations")

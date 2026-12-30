@@ -36,6 +36,8 @@ from app.services.prediction_feature_extractor import PredictionFeatureExtractor
 from app.services.effort_gbdt_model import PureNumpyGBDT
 from app.services.playbook_service import playbook_service
 from app.services.plain_guidance_service import plain_guidance_service
+from app.core.tenant_context import PerTenant, current_tenant
+from app.core.company_files import company_path
 
 logger = logging.getLogger("nexusops.prediction_engine")
 
@@ -243,11 +245,15 @@ class PredictionEngineService:
                         gbdt_row = session.get(PredictionModelMetadataRecord, "gbdt_bundle_default")
                         if gbdt_row and isinstance(gbdt_row.model_artifact, dict):
                             self._load_gbdt_artifact(gbdt_row.model_artifact)
+                        else:
+                            # The trained model holds only numeric weights, so every company starts from it.
+                            with open(GBDT_MODEL_FILE, "r", encoding="utf-8") as f:
+                                self._load_gbdt_artifact(json.load(f))
 
                     preds = session.execute(select(PredictionRecord)).scalars().all()
                     models = session.execute(select(PredictionModelMetadataRecord)).scalars().all()
                     outcomes = session.execute(select(PredictionActualOutcomeRecord)).scalars().all()
-                    if not preds and os.path.exists(DEFAULT_PREDICTION_STORE_FILE):
+                    if not preds and os.path.exists(company_path(DEFAULT_PREDICTION_STORE_FILE)):
                         from app.db.json_state_migration import migrate_json_state_to_db
                         migrate_json_state_to_db(predictions_path=DEFAULT_PREDICTION_STORE_FILE)
                         preds = session.execute(select(PredictionRecord)).scalars().all()
@@ -297,9 +303,9 @@ class PredictionEngineService:
                     self._load_gbdt_artifact(art)
             except Exception as e:
                 logger.warning(f"[PredictionEngine] Failed to load GBDT models: {e}")
-        if os.path.exists(PREDICTION_STORE_FILE):
+        if os.path.exists(company_path(PREDICTION_STORE_FILE)):
             try:
-                with open(PREDICTION_STORE_FILE, "r", encoding="utf-8") as f:
+                with open(company_path(PREDICTION_STORE_FILE), "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, dict):
                     self._predictions = data.get("predictions", {})
@@ -409,9 +415,9 @@ class PredictionEngineService:
                 logger.debug(f"[PredictionEngine] PostgreSQL save fallback: {e}")
 
         try:
-            store_dir = os.path.dirname(PREDICTION_STORE_FILE) or DATA_DIR
+            store_dir = os.path.dirname(company_path(PREDICTION_STORE_FILE)) or DATA_DIR
             os.makedirs(store_dir, exist_ok=True)
-            with open(PREDICTION_STORE_FILE, "w", encoding="utf-8") as f:
+            with open(company_path(PREDICTION_STORE_FILE), "w", encoding="utf-8") as f:
                 json.dump(
                     {
                         "predictions": self._predictions,
@@ -431,13 +437,14 @@ class PredictionEngineService:
     @staticmethod
     def build_human_training_corpus(
         datasets: Dict[str, Dict[str, Any]],
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         exclude_dataset_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Builds clean training records ONLY from tickets with verified/reported active human effort.
         Excludes: resolution duration, model predictions, synthetic values, duplicates, and invalid targets.
         """
+        tenant_id = tenant_id or current_tenant()
         records: List[Dict[str, Any]] = []
         seen_keys = set()
 
@@ -894,11 +901,12 @@ class PredictionEngineService:
         tickets: List[Dict[str, Any]],
         all_datasets: Dict[str, Dict[str, Any]],
         agent_benchmark: Dict[str, Any],
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Runs batch predictive evaluation for an uploaded dataset without overwriting actuals.
         """
+        tenant_id = tenant_id or current_tenant()
         human_corpus = self.build_human_training_corpus(all_datasets, tenant_id=tenant_id)
         agent_corpus = self.build_agent_training_corpus(agent_benchmark)
 
@@ -1507,9 +1515,10 @@ class PredictionEngineService:
         target: PredictionTarget,
         actual_value: float,
         provenance: MeasurementSource,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         cohort: str = "Unclassified",
     ) -> PredictionActualOutcome:
+        tenant_id = tenant_id or current_tenant()
         if actual_value <= 0:
             raise ValueError("Actual outcome value must be > 0.")
 
@@ -1558,9 +1567,10 @@ class PredictionEngineService:
 
     def get_accuracy_report(
         self,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        tenant_id = tenant_id or current_tenant()
         filtered = [
             o for o in self._outcomes
             if (tenant_id == "tenant_default" or o.get("tenant_id") == tenant_id)
@@ -1595,11 +1605,12 @@ class PredictionEngineService:
             "recent_outcomes": filtered[-20:],
         }
 
-    def get_dataset_predictions(self, dataset_id: str, tenant_id: str = "tenant_default") -> List[Dict[str, Any]]:
+    def get_dataset_predictions(self, dataset_id: str, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        tenant_id = tenant_id or current_tenant()
         return [
             p for p in self._predictions.get(dataset_id, [])
             if tenant_id == "tenant_default" or p.get("tenant_id", "tenant_default") == tenant_id
         ]
 
 
-prediction_engine_service = PredictionEngineService()
+prediction_engine_service = PerTenant(PredictionEngineService)

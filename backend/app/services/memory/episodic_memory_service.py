@@ -4,6 +4,8 @@ import time
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 from pydantic import BaseModel
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("episodic_memory_service")
 logger.setLevel(logging.INFO)
@@ -31,7 +33,7 @@ class EpisodicMemoryService:
         self._use_db = memory_dir is None
         if memory_dir is None:
             base_dir = Path(__file__).resolve().parent.parent.parent
-            self.memory_dir = base_dir / "data" / "memory"
+            self.memory_dir = base_dir / "data" / "memory" if is_default_tenant() else Path(company_dir("memory"))
         else:
             self.memory_dir = Path(memory_dir)
 
@@ -186,4 +188,4 @@ class EpisodicMemoryService:
             return self._trajectories
         return [t for t in self._trajectories if t.get("project_id", "").lower() == project_id.lower()]
 
-episodic_memory_service = EpisodicMemoryService()
+episodic_memory_service = PerTenant(EpisodicMemoryService)

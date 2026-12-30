@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from typing import Dict, Any, Optional
 from app.config import settings
 from app.core.auth import get_current_user
+from app.core.tenant_context import DEFAULT_TENANT, is_default_tenant, set_current_tenant, system_scope
+from app.services.company_service import company_service
 
 logger = logging.getLogger("jira_webhook")
 logger.setLevel(logging.INFO)
@@ -122,6 +124,8 @@ async def handle_jira_webhook(
             detail="Webhook Configuration Error: JIRA_WEBHOOK_SECRET must be configured in non-development environment."
         )
 
+    # This address and its secret come from .env, so it only receives the first company's tickets.
+    set_current_tenant(DEFAULT_TENANT)
     raw_body = await request.body()
     sig_header = x_hub_signature or x_atlassian_webhook_signature or x_signature
 
@@ -188,7 +192,7 @@ async def handle_jira_webhook(
 
 @router.get("/jira/recent", response_model=Dict[str, Any])
 async def get_recent_webhooks(current_user: Dict[str, Any] = Depends(get_current_user)):
-    events = list(received_webhooks)
+    events = list(received_webhooks) if is_default_tenant() else []
     return {
         "total": len(events),
         "events": events[:20]
@@ -228,6 +232,22 @@ async def handle_github_webhook(
     from app.models.db_models import WebhookDelivery, GitHubInstallation, GitHubRepository
     from app.services.github_auth_service import github_auth_service
     from sqlalchemy import select
+
+    installation_id = (body.get("installation") or {}).get("id")
+    with system_scope():
+        async with AsyncSessionLocal() as session:
+            owner = (
+                await session.execute(
+                    select(GitHubInstallation.tenant_id).where(
+                        GitHubInstallation.installation_id == int(installation_id or 0)
+                    )
+                )
+            ).scalars().first()
+    if installation_id and not owner and len(await company_service.active_ids()) > 1:
+        # With several companies, GitHub does not say whose this is. It is linked from the console instead.
+        logger.info(f"[GitHub Webhook] Ignored '{event_name}' for unlinked installation {installation_id}.")
+        return {"status": "ignored", "reason": "Installation is not linked to a company.", "event": event_name}
+    set_current_tenant(owner or DEFAULT_TENANT)
 
     # Idempotency check using delivery ID
     if x_github_delivery:
@@ -279,7 +299,7 @@ async def handle_github_webhook(
                     rec.account_type = account_type
                 else:
                     rec = GitHubInstallation(
-                        tenant_id="tenant_default",
+                        tenant_id=DEFAULT_TENANT,
                         installation_id=int(inst_id),
                         account_login=account,
                         account_type=account_type,

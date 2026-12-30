@@ -25,7 +25,16 @@ class AgentOrchestrator:
         """
         Entry point for ingesting and processing Jira issues under the Multi-Tier (L1/L2/L3) Coordinator Architecture.
         """
+        from app.db.session import AsyncSessionLocal
         from app.services.agents.coordinator_agent import coordinator_agent
+        from app.services.jira_site_service import ticket_problem
+
+        async with AsyncSessionLocal() as session:
+            problem = await ticket_problem(session, issue_key)
+        if problem:
+            # Returned, not raised: the retry path would comment on the other site's ticket with this key.
+            logger.warning(f"[Orchestrator] {problem}")
+            return {"status": "blocked", "success": False, "issue_key": issue_key.upper().strip(), "message": problem}
         return await coordinator_agent.coordinate_ticket(issue_key)
 
     def _format_plan_for_jira(self, steps: Optional[List[ResolutionStep]]) -> str:

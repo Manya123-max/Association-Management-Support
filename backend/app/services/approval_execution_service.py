@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import desc, select
 
 from app.config import settings
+from app.core.tenant_context import current_tenant
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import ApprovalRequest
 from app.services.approval_emails import completed_email, could_not_complete_email
@@ -152,7 +153,7 @@ class ApprovalExecutionService:
                     is_compatible=verified,
                     evidence=("Assigned successfully." if verified else error_text),
                     ticket_id=ticket_id,
-                    tenant_id=plan.get("tenant_id") or "tenant_default",
+                    tenant_id=current_tenant(),
                 )
         except Exception as e:
             logger.warning(f"[ApprovalExecution] Could not record licence notes for {ticket_id}: {e}")
@@ -186,6 +187,17 @@ class ApprovalExecutionService:
 
         title = staged_plan.get("plan_summary") or clean_key
         requester = await self._requester_for(clean_key, requester_email)
+
+        from app.services.platform_connection_service import binding_problem
+        problem = binding_problem(staged_plan)
+        if problem:
+            # Jira is left alone: the default site may have changed, and the same key there is another ticket.
+            logger.error(f"[ApprovalExecution] {clean_key} was not executed: {problem}")
+            approval_store.mark_execution_result(clean_key, verified=False, exec_result={"error": problem})
+            await self._tell_requester(
+                clean_key, requester, title, False, describe_changes(staged_plan), problem, approval_request_id
+            )
+            return {"executed": False, "verified": False, "reason": problem}
 
         set_execution_context(actor="coordinator", approver=approver_email)
         try:

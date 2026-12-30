@@ -2,6 +2,8 @@ import json
 import logging
 from typing import Dict, Any, Optional, List
 from pathlib import Path
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("project_context_service")
 logger.setLevel(logging.INFO)
@@ -17,7 +19,7 @@ class ProjectContextService:
         if projects_root_dir is None:
             # Default to backend/projects directory relative to backend app
             base_dir = Path(__file__).resolve().parent.parent.parent
-            self.projects_dir = base_dir / "projects"
+            self.projects_dir = base_dir / "projects" if is_default_tenant() else Path(company_dir("projects"))
         else:
             self.projects_dir = Path(projects_root_dir)
 
@@ -190,4 +192,4 @@ class ProjectContextService:
         ]
 
 # Global Singleton Instance
-project_context_service = ProjectContextService()
+project_context_service = PerTenant(ProjectContextService)

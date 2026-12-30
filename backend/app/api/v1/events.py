@@ -7,7 +7,7 @@ from typing import AsyncGenerator
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import StreamingResponse
 from app.core.auth import get_current_user
-from app.config import settings
+from app.core.tenant_context import DEFAULT_TENANT, current_tenant
 from app.db.session import AsyncSessionLocal
 from app.services.project_discovery_service import project_discovery_service
 from app.services.jira_service import jira_service
@@ -24,7 +24,11 @@ subscriber_queues = set()
 
 
 def _push_to_local_queues(data_str: str) -> None:
+    """Delivers an event to people of the current company only."""
+    tenant = current_tenant()
     for q in list(subscriber_queues):
+        if getattr(q, "tenant_id", DEFAULT_TENANT) != tenant:
+            continue
         try:
             q.put_nowait(data_str)
         except asyncio.QueueFull:
@@ -47,7 +51,7 @@ def broadcast_event(event_type: str, payload: dict):
         from app.core.redis_client import get_sync_redis
         client = get_sync_redis()
         if client is not None:
-            pubsub_envelope = json.dumps({**event_obj, "_origin": _PROCESS_ID})
+            pubsub_envelope = json.dumps({**event_obj, "_origin": _PROCESS_ID, "_tenant": current_tenant()})
             client.publish(REDIS_EVENTS_CHANNEL, pubsub_envelope)
     except Exception as e:
         logger.debug(f"Redis Pub/Sub SSE publish skipped: {e}")
@@ -59,7 +63,9 @@ async def sse_event_stream(request: Request):
     Server-Sent Events (SSE) stream endpoint.
     Combines local in-process events with Redis Pub/Sub events from external workers.
     """
-    queue = asyncio.Queue(maxsize=200)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=200)
+    tenant_id = current_tenant()
+    setattr(queue, "tenant_id", tenant_id)
     subscriber_queues.add(queue)
 
     async def _redis_listener():
@@ -79,6 +85,8 @@ async def sse_event_stream(request: Request):
                     try:
                         parsed = json.loads(raw_data)
                         if parsed.get("_origin") == _PROCESS_ID:
+                            continue
+                        if parsed.pop("_tenant", DEFAULT_TENANT) != tenant_id:
                             continue
                         parsed.pop("_origin", None)
                         clean_str = json.dumps(parsed)
@@ -166,8 +174,7 @@ async def get_sync_status():
     except Exception as e:
         logger.warning(f"Database query skipped during sync status check: {e}")
 
-    site_domain = (getattr(settings, "jira_base_url", "") or "").strip()
-    clean_domain = site_domain.replace("https://", "").replace("http://", "").split("/")[0]
+    clean_domain = jira_service.site
 
     return {
         "status": "connected" if is_connected else "unreachable",

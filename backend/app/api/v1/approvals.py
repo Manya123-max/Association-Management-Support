@@ -22,10 +22,12 @@ from app.core.auth import (
     get_current_user_optional,
     require_role,
 )
+from app.core.tenant_context import DEFAULT_TENANT, set_current_tenant
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import ApprovalRecipient, ApprovalRequest
 from app.services.approval_request_service import ApprovalRoutingError, approval_request_service
 from app.services.approver_directory_service import approver_directory_service
+from app.services.company_service import company_service
 from app.services.notification_service import notification_service
 
 logger = logging.getLogger("approvals_api")
@@ -41,6 +43,7 @@ LINK_SESSION_SECONDS = 30 * 60
 class LinkExchangeRequest(BaseModel):
     request_id: str
     token: str
+    company: Optional[str] = None
 
 
 async def _approval_actor(request: Request, request_id: str) -> Tuple[str, str, str]:
@@ -55,6 +58,7 @@ async def _approval_actor(request: Request, request_id: str) -> Tuple[str, str, 
     if scoped:
         claims = decode_scoped_token(scoped, LINK_PURPOSE)
         if claims.get("request_id") == request_id and claims.get("email"):
+            set_current_tenant(claims.get("tenant_id") or DEFAULT_TENANT)
             async with AsyncSessionLocal() as session:
                 approval = await session.get(ApprovalRequest, request_id)
             if not approval:
@@ -70,7 +74,7 @@ async def _approval_actor(request: Request, request_id: str) -> Tuple[str, str, 
             )
         if not user.get("email"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account has no email address.")
-        return user["email"], "console", user.get("tenant_id") or "tenant_default"
+        return user["email"], "console", user["tenant_id"]
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -135,6 +139,11 @@ async def open_request_from_email_link(payload: LinkExchangeRequest, response: R
     deliberate step. The link stays usable until the request is decided or expires, so an
     approver can come back to it, and every use is recorded.
     """
+    # Only says where to look: the token must still match a request in that company.
+    tenant_id = payload.company or DEFAULT_TENANT
+    if tenant_id != DEFAULT_TENANT and tenant_id not in await company_service.active_ids():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This link is not valid.")
+    set_current_tenant(tenant_id)
     token_hash = approval_request_service.hash_link_token(payload.token)
     now = datetime.now(timezone.utc)
 
@@ -177,7 +186,7 @@ async def open_request_from_email_link(payload: LinkExchangeRequest, response: R
 
     response.set_cookie(
         key=LINK_COOKIE,
-        value=create_scoped_token(LINK_PURPOSE, {"request_id": payload.request_id, "email": approver_email}, LINK_SESSION_SECONDS),
+        value=create_scoped_token(LINK_PURPOSE, {"request_id": payload.request_id, "email": approver_email, "tenant_id": tenant_id}, LINK_SESSION_SECONDS),
         max_age=LINK_SESSION_SECONDS,
         httponly=True,
         secure=settings.cookie_is_secure,
@@ -201,6 +210,10 @@ async def record_approval_decision(
 
     approver_email, method, tenant_id = await _approval_actor(request, request_id)
     current_user = await get_current_user_optional(request) or {}
+    if current_user.get("tenant_id") != tenant_id:
+        current_user = {}
+    # Reading the session above may have switched to another company the same person is signed in to.
+    set_current_tenant(tenant_id)
     return await approval_service.record_request_decision_and_unlock(
         request_id=request_id,
         decision=payload.decision,

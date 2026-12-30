@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     github_app_private_key: str = Field(default="", env="GITHUB_APP_PRIVATE_KEY")
     github_app_private_key_path: str = Field(default="", env="GITHUB_APP_PRIVATE_KEY_PATH")
     github_webhook_secret: str = Field(default="", env="GITHUB_WEBHOOK_SECRET")
+    # The GitHub App's own sign-in, used to check who owns an installation before linking it.
+    github_client_id: str = Field(default="", env="GITHUB_CLIENT_ID")
+    github_client_secret: str = Field(default="", env="GITHUB_CLIENT_SECRET")
+    github_redirect_uri: str = Field(default="", env="GITHUB_REDIRECT_URI")
     ams_public_url: str = Field(default="http://localhost:3001", env="AMS_PUBLIC_URL")
     connector_encryption_key: str = Field(default="", env="CONNECTOR_ENCRYPTION_KEY")
     sf_redirect_uri: str = Field(default="", env="SF_REDIRECT_URI")
@@ -316,6 +320,17 @@ class Settings(BaseSettings):
         if configured:
             return configured
         return f"{self.ams_public_url.rstrip('/')}/api/v1/connectors/jira/callback"
+
+    @property
+    def resolved_github_redirect_uri(self) -> str:
+        configured = (self.github_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/github/link/callback"
+
+    @property
+    def github_user_auth_ready(self) -> bool:
+        return bool(self.github_client_id.strip() and self.github_client_secret.strip())
 
     @property
     def salesforce_oauth_ready(self) -> bool:

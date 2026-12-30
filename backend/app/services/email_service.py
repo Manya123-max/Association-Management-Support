@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import EmailOutbox
+from app.core.tenant_context import current_tenant, scoped_key, system_scope
 
 logger = logging.getLogger("email_service")
 
@@ -61,14 +62,18 @@ class EmailService:
         related_type: Optional[str] = None,
         related_id: Optional[str] = None,
         dedupe_key: Optional[str] = None,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Records a message to send. Never raises: failing to queue mail must not fail the caller."""
+        tenant_id = tenant_id or current_tenant()
         address = (to_email or "").strip()
         if not address or "@" not in address:
             logger.warning(f"[Email] Not queueing '{subject}': no usable address.")
             return {"queued": False, "reason": "no_address"}
 
+        if dedupe_key:
+            # Keys are built from ticket ids, which other companies can have too.
+            dedupe_key = scoped_key(dedupe_key)
         configured = settings.email_ready
         try:
             async with AsyncSessionLocal() as session:
@@ -204,7 +209,11 @@ class EmailService:
     async def status_for(self, related_id: str) -> List[Dict[str, Any]]:
         """What was sent, or not, about one thing. Used by the console and by tests."""
         async with AsyncSessionLocal() as session:
-            stmt = select(EmailOutbox).where(EmailOutbox.related_id == related_id).order_by(EmailOutbox.created_at)
+            stmt = (
+                select(EmailOutbox)
+                .where(EmailOutbox.related_id == related_id, EmailOutbox.tenant_id == current_tenant())
+                .order_by(EmailOutbox.created_at)
+            )
             return [
                 {
                     "id": r.id, "to": r.to_email, "subject": r.subject, "status": r.status,
@@ -221,7 +230,8 @@ class EmailService:
         await asyncio.sleep(5)
         while True:
             try:
-                await self.send_pending()
+                with system_scope():
+                    await self.send_pending()
             except asyncio.CancelledError:
                 logger.info("[Email] Delivery worker cancelled.")
                 break

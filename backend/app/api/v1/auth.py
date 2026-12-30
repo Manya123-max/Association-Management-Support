@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.core.auth import create_access_token, get_current_tenant_id, get_current_user, require_role
+from app.core.tenant_context import set_current_tenant
 from app.services.identity.password import WeakPasswordError
 from app.services.identity.salesforce_oauth_service import OAuthError, salesforce_oauth_service
 from app.services.identity.user_service import AuthError, RegistrationError, user_service
@@ -118,9 +119,9 @@ async def change_password(
 # ---------------------------------------------------------------- Sign in with Salesforce
 
 @router.get("/salesforce/start")
-async def start_salesforce_sign_in(next: str = Query(default="/")):
+async def start_salesforce_sign_in(next: str = Query(default="/"), sandbox: bool = Query(default=False)):
     try:
-        auth_url = salesforce_oauth_service.build_authorize_url(next_path=next)
+        auth_url = salesforce_oauth_service.build_authorize_url(next_path=next, sandbox=sandbox)
         state = parse_qs(urlparse(auth_url).query).get("state", [""])[0]
         resp = RedirectResponse(auth_url, status_code=302)
         if state:
@@ -162,11 +163,14 @@ async def complete_salesforce_sign_in(
 
     try:
         identity, next_path = await salesforce_oauth_service.complete(code, state)
+        tenant_id = await user_service.company_for_salesforce(identity)
+        set_current_tenant(tenant_id)
         user, _created = await user_service.upsert_from_salesforce(
             salesforce_user_id=identity["salesforce_user_id"],
             organization_id=identity["organization_id"],
             email=identity["email"],
             full_name=identity.get("full_name"),
+            tenant_id=tenant_id,
             details={"username": identity.get("username")},
         )
     except (OAuthError, AuthError, RegistrationError) as e:
@@ -217,12 +221,13 @@ async def create_user(
 async def set_user_role(
     user_id: str,
     payload: Dict[str, Any] = Body(...),
+    tenant_id: str = Depends(get_current_tenant_id),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
 ):
     if user_id == current_user.get("id"):
         raise HTTPException(status_code=400, detail="You cannot change your own role.")
     try:
-        return await user_service.set_role_override(user_id, payload.get("role_override"))
+        return await user_service.set_role_override(user_id, payload.get("role_override"), tenant_id=tenant_id)
     except (RegistrationError, AuthError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -231,12 +236,13 @@ async def set_user_role(
 async def set_user_active(
     user_id: str,
     payload: Dict[str, Any] = Body(...),
+    tenant_id: str = Depends(get_current_tenant_id),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
 ):
     if user_id == current_user.get("id"):
         raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
     try:
-        return await user_service.set_active(user_id, bool(payload.get("is_active", True)))
+        return await user_service.set_active(user_id, bool(payload.get("is_active", True)), tenant_id=tenant_id)
     except AuthError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -244,10 +250,11 @@ async def set_user_active(
 @router.post("/users/{user_id}/resync-role", response_model=Dict[str, Any])
 async def resync_user_role(
     user_id: str,
+    tenant_id: str = Depends(get_current_tenant_id),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
 ):
     """Re-reads the connected Salesforce org and Jira account and updates this person's role."""
     try:
-        return await user_service.resync_role(user_id)
+        return await user_service.resync_role(user_id, tenant_id=tenant_id)
     except AuthError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

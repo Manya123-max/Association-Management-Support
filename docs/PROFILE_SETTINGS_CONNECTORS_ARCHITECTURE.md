@@ -118,6 +118,23 @@ Add two tables to PostgreSQL:
 | `POST /{provider}/test` | `get_current_user` | Executes live connectivity check (`salesforce_service.test_connection()`, `jira_service.test_connection()`, or GitHub App check) and updates `last_verified_at` and `status`. |
 | `DELETE /{provider}` | `require_role(["admin", "approver"])` | Revokes/marks connection `disconnected` and wipes stored encrypted tokens for the tenant. |
 
+#### C. Several orgs and sites per workspace
+A workspace can save several Salesforce orgs and Jira sites. **Only the default one per provider processes tickets**; with no default, the `.env` credentials are used. Routing each ticket to its own org is not built yet.
+
+| Method & Path | Auth | Purpose |
+| :--- | :--- | :--- |
+| `GET /{provider}/authorize?connection_id=` | as above | Signs in to a saved org or site again. Signing in to a different one changes nothing. |
+| `GET`, `POST /jira/sites/{selection}` | operator, approver, admin | Lists and saves the sites of a finished Atlassian sign-in. Used when the account can reach more than one site. |
+| `GET /salesforce/org-request`, `POST /salesforce/request-org-change`, `POST /salesforce/approve-org-change` | admin | A second admin must approve each Salesforce org after the first. Approval adds the org; it does not replace the default. |
+| `POST /{provider}/default` | admin for Salesforce; approver, admin for Jira | Chooses what tickets use (`connection_id: null` means `.env`). Refused while a ticket is being processed. |
+| `POST /connections/{id}/test`, `PATCH`, `DELETE /connections/{id}` | see `connectors.py` | Checks, renames or disconnects one saved connection. |
+
+- The first connection saved for a provider becomes the default. Later ones do not.
+- `platform_oauth_grants` holds one token pair per Atlassian account, because the sites of one sign-in share it and the refresh token changes on every use.
+- Each process reloads the defaults every 20 seconds and before each queued ticket, and renews the Jira token 10 minutes before it expires (`platform_connection_service.py`).
+- A plan records the org and site it was prepared for, and cannot be approved or run while a different one is the default.
+- Each project records the Jira site it came from (`projects.jira_site`). Only the projects of the site in use are synced, listed or processed; the others keep their tickets (`jira_site_service.py`). A project whose key is already taken by another site is not imported.
+
 ### 3.4 Runtime Connector Resolution & Config (`config.py`, `salesforce_service.py`, `jira_service.py`, `main.py`)
 - Add env variables to `backend/app/config.py`:
   - `CONNECTOR_ENCRYPTION_KEY`

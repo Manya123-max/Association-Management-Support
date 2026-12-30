@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.core.tenant_context import is_default_tenant
 from app.db.session import SyncSessionLocal
 from app.models.db_models import (
     AgentRunStateRecord,
@@ -80,6 +81,10 @@ def migrate_json_state_to_db(
         "episodic_trajectories": 0,
         "undo_logs": 0,
     }
+
+    if not is_default_tenant():
+        # These files were written before there were other companies, so they are the first company's data.
+        return counts
 
     default_approvals = approvals_path if approvals_path is not None else os.path.join(DATA_DIR, "approval_store.json")
     default_runs = agent_runs_path if agent_runs_path is not None else os.path.join(DATA_DIR, "agent_runs.json")

@@ -8,6 +8,8 @@ import time
 import uuid
 import logging
 from typing import Dict, Any, List, Optional
+from app.core.company_files import company_path
+from app.core.tenant_context import PerTenant
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +19,30 @@ NOTIFICATIONS_FILE = DEFAULT_NOTIFICATIONS_FILE
 OLD_NOTIFICATIONS_FILE = os.path.join(os.path.dirname(__file__), "notifications.json")
 MAX_NOTIFICATIONS = 200
 
-_notifications: List[Dict[str, Any]] = []
+
+class _NotificationState:
+    def __init__(self) -> None:
+        self.items: List[Dict[str, Any]] = []
+        self.loaded = False
+
+
+_states = PerTenant(_NotificationState)
+
+
+def _state() -> _NotificationState:
+    """The current company's notifications, read from storage the first time they are needed."""
+    state = _states._pt_current()
+    if not state.loaded:
+        state.loaded = True
+        _load_from_disk()
+    return state
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_notifications":
+        return _state().items
+    raise AttributeError(name)
+
 
 _KNOWN_NOTIF_KEYS = {
     "id", "ticketId", "ticket_id", "type", "notif_type", "title", "message",
@@ -57,7 +82,6 @@ def _row_to_notif_dict(row) -> Dict[str, Any]:
 
 
 def _load_from_disk():
-    global _notifications
     if NOTIFICATIONS_FILE == DEFAULT_NOTIFICATIONS_FILE:
         try:
             from sqlalchemy import select, desc
@@ -68,30 +92,30 @@ def _load_from_disk():
                 rows = session.execute(
                     select(AppNotificationRecord).order_by(desc(AppNotificationRecord.created_at_ts)).limit(MAX_NOTIFICATIONS)
                 ).scalars().all()
-                if not rows and (os.path.exists(DEFAULT_NOTIFICATIONS_FILE) or os.path.exists(OLD_NOTIFICATIONS_FILE)):
-                    legacy = DEFAULT_NOTIFICATIONS_FILE if os.path.exists(DEFAULT_NOTIFICATIONS_FILE) else OLD_NOTIFICATIONS_FILE
+                if not rows and (os.path.exists(company_path(DEFAULT_NOTIFICATIONS_FILE)) or os.path.exists(company_path(OLD_NOTIFICATIONS_FILE))):
+                    legacy = company_path(DEFAULT_NOTIFICATIONS_FILE) if os.path.exists(company_path(DEFAULT_NOTIFICATIONS_FILE)) else company_path(OLD_NOTIFICATIONS_FILE)
                     from app.db.json_state_migration import migrate_json_state_to_db
                     migrate_json_state_to_db(notifications_path=legacy)
                     rows = session.execute(
                         select(AppNotificationRecord).order_by(desc(AppNotificationRecord.created_at_ts)).limit(MAX_NOTIFICATIONS)
                     ).scalars().all()
-                _notifications = [_row_to_notif_dict(r) for r in rows]
+                _state().items = [_row_to_notif_dict(r) for r in rows]
                 return
         except Exception as e:
             logger.debug(f"PostgreSQL notification load fallback: {e}")
 
     os.makedirs(DATA_DIR, exist_ok=True)
-    target_file = NOTIFICATIONS_FILE if os.path.exists(NOTIFICATIONS_FILE) else OLD_NOTIFICATIONS_FILE
+    target_file = company_path(NOTIFICATIONS_FILE) if os.path.exists(company_path(NOTIFICATIONS_FILE)) else company_path(OLD_NOTIFICATIONS_FILE)
     if os.path.exists(target_file):
         try:
             with open(target_file, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
                 if isinstance(loaded, list):
-                    _notifications = loaded
-                    logger.info(f"Loaded {len(_notifications)} notifications from disk")
+                    _state().items = loaded
+                    logger.info(f"Loaded {len(_state().items)} notifications from disk")
         except Exception as e:
             logger.warning(f"Could not load notifications from disk ({e}). Initializing clean state.")
-            _notifications = []
+            _state().items = []
 
 
 def _save_to_disk():
@@ -103,7 +127,7 @@ def _save_to_disk():
 
             with SyncSessionLocal() as session:
                 keep_ids = []
-                for n in _notifications[:MAX_NOTIFICATIONS]:
+                for n in _state().items[:MAX_NOTIFICATIONS]:
                     nid = str(n.get("id") or f"notif-{uuid.uuid4().hex[:10]}")
                     keep_ids.append(nid)
                     rec = session.get(AppNotificationRecord, nid)
@@ -158,13 +182,13 @@ def _save_to_disk():
             logger.debug(f"PostgreSQL notification save fallback: {e}")
 
     os.makedirs(DATA_DIR, exist_ok=True)
-    tmp_file = f"{NOTIFICATIONS_FILE}.tmp.{os.getpid()}"
+    tmp_file = f"{company_path(NOTIFICATIONS_FILE)}.tmp.{os.getpid()}"
     try:
         with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(_notifications, f, indent=2)
+            json.dump(_state().items, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_file, NOTIFICATIONS_FILE)
+        os.replace(tmp_file, company_path(NOTIFICATIONS_FILE))
     except Exception as e:
         logger.warning(f"Could not save notifications to disk: {e}")
         if os.path.exists(tmp_file):
@@ -174,8 +198,6 @@ def _save_to_disk():
                 logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/notification_service.py', 173, _exc)
 
 
-# Initialize on import
-_load_from_disk()
 
 
 class NotificationService:
@@ -197,12 +219,11 @@ class NotificationService:
         action_url: Optional[str] = None
     ) -> Dict[str, Any]:
         """Creates and persists a new operational notification."""
-        global _notifications
         now = time.time()
         notif_id = f"notif-{notif_type}-{ticket_id}-{int(now)}"
 
         # Avoid immediate duplicate notifications for the same ticket, type and addressee
-        for existing in _notifications[:10]:
+        for existing in _state().items[:10]:
             if (existing.get("ticketId") == ticket_id and existing.get("type") == notif_type
                     and (existing.get("recipientEmail") or None) == (recipient_email or None)):
                 return existing
@@ -232,9 +253,9 @@ class NotificationService:
             "actionUrl": action_url
         }
 
-        _notifications.insert(0, notif)
-        while len(_notifications) > MAX_NOTIFICATIONS:
-            _notifications.pop()
+        _state().items.insert(0, notif)
+        while len(_state().items) > MAX_NOTIFICATIONS:
+            _state().items.pop()
         _save_to_disk()
         return notif
 
@@ -250,13 +271,13 @@ class NotificationService:
     def get_for_recipient(self, email: str, limit: int = 50) -> List[Dict[str, Any]]:
         """Notices addressed to one person, plus the unaddressed console-wide ones."""
         _load_from_disk()
-        items = [n for n in _notifications if self._visible_to_recipient(n, email)]
+        items = [n for n in _state().items if self._visible_to_recipient(n, email)]
         return items[:limit]
 
     def get_notifications(self, limit: int = 50, unread_only: bool = False, recipient_email: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns notifications ordered newest first, optionally filtered by recipient."""
         _load_from_disk()
-        items = _notifications
+        items = _state().items
         if recipient_email is not None:
             items = [n for n in items if self._visible_to_recipient(n, recipient_email)]
         if unread_only:
@@ -265,7 +286,7 @@ class NotificationService:
 
     def mark_as_read(self, notif_id: str, recipient_email: Optional[str] = None) -> bool:
         """Marks a notification as read if visible to the caller."""
-        for n in _notifications:
+        for n in _state().items:
             if n.get("id") == notif_id:
                 if recipient_email is not None and not self._visible_to_recipient(n, recipient_email):
                     return False
@@ -277,7 +298,7 @@ class NotificationService:
     def mark_all_read(self, recipient_email: Optional[str] = None) -> int:
         """Marks notifications visible to the caller as read."""
         count = 0
-        for n in _notifications:
+        for n in _state().items:
             if recipient_email is not None and not self._visible_to_recipient(n, recipient_email):
                 continue
             if n.get("unread"):
@@ -292,19 +313,18 @@ class NotificationService:
         _load_from_disk()
         return sum(
             1
-            for n in _notifications
+            for n in _state().items
             if n.get("unread")
             and (recipient_email is None or self._visible_to_recipient(n, recipient_email))
         )
 
     def resolve_ticket_notifications(self, ticket_id: str) -> None:
         """Removes or updates approval-required notifications for a ticket once resolved."""
-        global _notifications
         clean_id = (ticket_id or "").strip().upper()
         if not clean_id:
             return
         modified = False
-        for n in _notifications:
+        for n in _state().items:
             if n.get("ticketId", "").upper() == clean_id or n.get("ticket_id", "").upper() == clean_id:
                 if n.get("type") in ("approval-required", "approval_required") or n.get("notif_type") in ("approval-required", "approval_required"):
                     n["type"] = "auto-resolved"
@@ -318,37 +338,34 @@ class NotificationService:
 
     def clear_ticket_notifications(self, ticket_id: str) -> None:
         """Removes all notifications associated with a deleted Jira ticket."""
-        global _notifications
         clean_id = (ticket_id or "").strip().upper()
         if not clean_id:
             return
         _load_from_disk()
-        initial_len = len(_notifications)
-        _notifications = [
-            n for n in _notifications
+        initial_len = len(_state().items)
+        _state().items = [
+            n for n in _state().items
             if n.get("ticketId", "").upper() != clean_id and n.get("ticket_id", "").upper() != clean_id
         ]
-        if len(_notifications) != initial_len:
+        if len(_state().items) != initial_len:
             _save_to_disk()
 
     def sync_live_jira_notifications(self, valid_ticket_keys: set) -> None:
         """Purges notifications for tickets that no longer exist in live Jira."""
-        global _notifications
         if not valid_ticket_keys:
             return
         uppercase_valid = {k.upper() for k in valid_ticket_keys}
-        initial_len = len(_notifications)
-        _notifications = [
-            n for n in _notifications
+        initial_len = len(_state().items)
+        _state().items = [
+            n for n in _state().items
             if (n.get("ticketId", "").upper() in uppercase_valid or n.get("ticket_id", "").upper() in uppercase_valid or (time.time() - n.get("timestamp", 0) < 86400 * 7))
         ]
-        if len(_notifications) != initial_len:
+        if len(_state().items) != initial_len:
             _save_to_disk()
 
     def clear_all_notifications(self) -> None:
         """Clears all notifications from memory and disk."""
-        global _notifications
-        _notifications = []
+        _state().items = []
         _save_to_disk()
 
 

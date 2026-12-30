@@ -2,6 +2,7 @@ import logging
 import re
 from typing import Dict, Any, Optional, List
 from app.config import settings
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("salesforce_service")
 logger.setLevel(logging.INFO)
@@ -19,8 +20,17 @@ class SalesforceNotConnected(RuntimeError):
     """Raised when Salesforce API connection is unavailable and mock mode is disabled."""
     pass
 
+class _NoEnv:
+    """Stands in for the settings where the .env login must not be used."""
+
+    def __getattr__(self, name: str) -> str:
+        return ""
+
+
 class SalesforceService:
-    def __init__(self):
+    def __init__(self, use_env: bool = True):
+        # Only the first company may fall back to the .env login.
+        self._env: Any = settings if use_env else _NoEnv()
         self.sf = None
         self._connected = False
         self._last_oauth_error: Dict = {}   # Stores the real Salesforce error from the last failed token request
@@ -29,6 +39,8 @@ class SalesforceService:
         self._runtime_refresh_token: Optional[str] = None
         self._runtime_env: Optional[str] = None
         self._runtime_tenant_id: str = "tenant_default"
+        self._connection_id: Optional[str] = None
+        self._connection_key: Optional[str] = None
         self._org_is_sandbox: Optional[bool] = None
         self._org_id: Optional[str] = None
 
@@ -106,7 +118,7 @@ class SalesforceService:
         if self._runtime_env in ("sandbox", "production"):
             return self._runtime_env
 
-        if self.is_configured() and (settings.sf_domain or "").strip().lower() == "test":
+        if self.is_configured() and (self._env.sf_domain or "").strip().lower() == "test":
             return "sandbox"
 
         return "production"
@@ -118,13 +130,18 @@ class SalesforceService:
         refresh_token: Optional[str] = None,
         env: Optional[str] = None,
         tenant_id: str = "tenant_default",
+        connection_id: Optional[str] = None,
+        connection_key: Optional[str] = None,
     ) -> bool:
         """Bind active OAuth Web Server session credentials for Salesforce API calls."""
         from simple_salesforce import Salesforce
         self._runtime_instance_url = instance_url
         self._runtime_access_token = access_token
-        if refresh_token:
-            self._runtime_refresh_token = refresh_token
+        # Always replaced, so one org's refresh token or id is never used for another.
+        self._runtime_refresh_token = refresh_token
+        self._org_id = None
+        self._connection_id = connection_id
+        self._connection_key = connection_key
         clean_env = (env or "").strip().lower()
         self._runtime_env = clean_env if clean_env in ("sandbox", "production") else None
         if clean_env == "sandbox" or ".sandbox." in (instance_url or "").lower():
@@ -151,8 +168,15 @@ class SalesforceService:
         self._runtime_env = None
         self._org_is_sandbox = None
         self._org_id = None
+        self._connection_id = None
+        self._connection_key = None
         self.sf = None
         self._connected = False
+
+    @property
+    def connection_key(self) -> Optional[str]:
+        """Identifies the saved org in use, or None for the .env credentials."""
+        return self._connection_key
 
     def refresh_runtime_oauth(self) -> bool:
         """
@@ -167,6 +191,7 @@ class SalesforceService:
 
         token_host = "test.salesforce.com" if self.get_policy_environment() == "sandbox" else "login.salesforce.com"
         token_url = f"https://{token_host}/services/oauth2/token"
+        connection_id = self._connection_id
         try:
             with httpx.Client(timeout=12.0) as client:
                 res = client.post(
@@ -187,6 +212,9 @@ class SalesforceService:
             new_instance = body.get("instance_url") or self._runtime_instance_url
             if not new_token or not new_instance:
                 return False
+            if self._connection_id != connection_id:
+                logger.warning("Salesforce default org changed during a token refresh; the old org's token was dropped.")
+                return False
 
             self._runtime_access_token = new_token
             self._runtime_instance_url = new_instance
@@ -196,17 +224,12 @@ class SalesforceService:
 
             # Persist encrypted refreshed token to Postgres
             try:
-                from sqlalchemy import select
                 from app.db.session import SyncSessionLocal
                 from app.models.db_models import PlatformConnection, utc_now
                 from app.core.crypto import encrypt_secret
 
                 with SyncSessionLocal() as session:
-                    stmt = select(PlatformConnection).where(
-                        PlatformConnection.tenant_id == self._runtime_tenant_id,
-                        PlatformConnection.provider == "salesforce",
-                    )
-                    conn = session.execute(stmt).scalar_one_or_none()
+                    conn = session.get(PlatformConnection, connection_id) if connection_id else None
                     if conn:
                         conn.encrypted_access_token = encrypt_secret(new_token)
                         conn.instance_url = new_instance
@@ -225,16 +248,16 @@ class SalesforceService:
     def is_configured(self) -> bool:
         """Check if Salesforce credentials are configured."""
         has_runtime = bool(self._runtime_instance_url and self._runtime_access_token)
-        has_client = bool(settings.sf_client_id and settings.sf_client_secret)
-        has_user_pass = bool(settings.sf_username and settings.sf_password)
+        has_client = bool(self._env.sf_client_id and self._env.sf_client_secret)
+        has_user_pass = bool(self._env.sf_username and self._env.sf_password)
         return has_runtime or has_client or has_user_pass
 
     @property
     def base_lightning_url(self) -> str:
         if self.sf and hasattr(self.sf, "sf_instance") and self.sf.sf_instance:
             domain = self.sf.sf_instance
-        elif settings.sf_domain:
-            domain = settings.sf_domain.replace("https://", "").strip("/")
+        elif self._env.sf_domain:
+            domain = self._env.sf_domain.replace("https://", "").strip("/")
         else:
             domain = "login.salesforce.com"
         return f"https://{domain}"
@@ -246,10 +269,10 @@ class SalesforceService:
     def _build_token_endpoints(self) -> list:
         """Build the list of OAuth token endpoints to try, in priority order."""
         endpoints = []
-        if settings.sf_domain and "salesforce.com" in settings.sf_domain:
-            clean_domain = settings.sf_domain.replace("https://", "").strip("/")
+        if self._env.sf_domain and "salesforce.com" in self._env.sf_domain:
+            clean_domain = self._env.sf_domain.replace("https://", "").strip("/")
             endpoints.append(f"https://{clean_domain}/services/oauth2/token")
-        domain_host = "test.salesforce.com" if settings.sf_domain == "test" else "login.salesforce.com"
+        domain_host = "test.salesforce.com" if self._env.sf_domain == "test" else "login.salesforce.com"
         endpoints.append(f"https://{domain_host}/services/oauth2/token")
         return endpoints
 
@@ -265,7 +288,7 @@ class SalesforceService:
             import json; print(json.dumps(salesforce_service.diagnose_oauth(), indent=2))
             "
         """
-        if not settings.sf_client_id or not settings.sf_client_secret:
+        if not self._env.sf_client_id or not self._env.sf_client_secret:
             return {
                 "diagnosis": "missing_credentials",
                 "detail": "SF_CLIENT_ID and SF_CLIENT_SECRET are not set in backend/.env"
@@ -282,8 +305,8 @@ class SalesforceService:
                         token_url,
                         data={
                             "grant_type": "client_credentials",
-                            "client_id": settings.sf_client_id.strip(),
-                            "client_secret": settings.sf_client_secret.strip()
+                            "client_id": self._env.sf_client_id.strip(),
+                            "client_secret": self._env.sf_client_secret.strip()
                         }
                     )
                     body = res.json()
@@ -423,11 +446,11 @@ class SalesforceService:
                 return True
 
             # ── Method 1: OAuth 2.0 Client Credentials Flow ──────────────────────────
-            if settings.sf_client_id and settings.sf_client_secret:
+            if self._env.sf_client_id and self._env.sf_client_secret:
                 payload = {
                     "grant_type": "client_credentials",
-                    "client_id": settings.sf_client_id.strip(),
-                    "client_secret": settings.sf_client_secret.strip()
+                    "client_id": self._env.sf_client_id.strip(),
+                    "client_secret": self._env.sf_client_secret.strip()
                 }
 
                 with httpx.Client(timeout=10.0) as client:
@@ -465,18 +488,18 @@ class SalesforceService:
                         )
 
             # ── Method 2: Username/Password Flow (explicit fallback only) ─────────────
-            if settings.sf_username and settings.sf_password:
+            if self._env.sf_username and self._env.sf_password:
                 kwargs = {
-                    "username": settings.sf_username.strip(),
-                    "password": settings.sf_password.strip(),
-                    "domain": settings.sf_domain or "login",
+                    "username": self._env.sf_username.strip(),
+                    "password": self._env.sf_password.strip(),
+                    "domain": self._env.sf_domain or "login",
                     "version": "60.0"
                 }
-                if settings.sf_security_token:
-                    kwargs["security_token"] = settings.sf_security_token.strip()
-                if settings.sf_client_id and settings.sf_client_secret:
-                    kwargs["consumer_key"] = settings.sf_client_id.strip()
-                    kwargs["consumer_secret"] = settings.sf_client_secret.strip()
+                if self._env.sf_security_token:
+                    kwargs["security_token"] = self._env.sf_security_token.strip()
+                if self._env.sf_client_id and self._env.sf_client_secret:
+                    kwargs["consumer_key"] = self._env.sf_client_id.strip()
+                    kwargs["consumer_secret"] = self._env.sf_client_secret.strip()
 
                 self.sf = Salesforce(**kwargs)
                 self._connected = True
@@ -1714,7 +1737,7 @@ class SalesforceService:
             username = email
         else:
             default_domain = "example.com"
-            for candidate in (getattr(settings, "sf_username", ""), getattr(settings, "jira_user_email", "")):
+            for candidate in (self._env.sf_username, self._env.jira_user_email):
                 if candidate and "@" in candidate:
                     default_domain = candidate.split("@", 1)[1].strip()
                     break
@@ -2122,4 +2145,4 @@ class SalesforceService:
             "message": f"Successfully updated password for user {target_name}."
         }
 
-salesforce_service = SalesforceService()
+salesforce_service = PerTenant(lambda: SalesforceService(use_env=is_default_tenant()))

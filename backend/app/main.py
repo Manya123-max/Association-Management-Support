@@ -19,10 +19,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import settings
 from app.core.monitoring import configure_logging, monitoring_service
-from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, profile, connectors, approvals, auth
+from app.api.v1 import webhooks, jira, tickets, agents, salesforce, notifications, mcp, events, analytics, tenant_repositories, github_integration, code_execution, engineering_plans, code_implementation, effort_analysis, profile, connectors, approvals, auth, companies
+from app.core.tenant_context import DEFAULT_TENANT, set_current_tenant
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 from app.services.email_service import email_service
+from app.services.platform_connection_service import platform_connection_service
 
 configure_logging("cms-backend")
 logger = logging.getLogger("nexusops")
@@ -83,6 +85,8 @@ async def _check_redis_health() -> dict:
 async def lifespan(app: FastAPI):
     # Startup validation
     settings.validate_secrets()
+    # Startup work and the background loops begin as the first company; each loop then sets its own.
+    set_current_tenant(DEFAULT_TENANT)
     if str(settings.environment).lower() != "development" and not settings.jira_webhook_secret:
         logger.error("[Startup Security Error] JIRA_WEBHOOK_SECRET must be configured in non-development environment.")
         raise RuntimeError("Startup Blocked: JIRA_WEBHOOK_SECRET is empty in non-development environment.")
@@ -100,7 +104,7 @@ async def lifespan(app: FastAPI):
             async with AsyncSessionLocal() as session:
                 await tenant_repository_service.ensure_default_tenant(session)
             await asyncio.to_thread(migrate_json_state_to_db)
-            await connectors.restore_active_runtime_connectors("tenant_default")
+            await platform_connection_service.start()
         except Exception as e:
             logger.error(
                 "[Database] Startup aborted: PostgreSQL connectivity or schema verification failed: %s",
@@ -116,10 +120,13 @@ async def lifespan(app: FastAPI):
         job_queue_service.start_worker()
     if embedded_workers_enabled and (not getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.start()
+    if "pytest" not in sys.modules:
+        platform_connection_service.start_sync()
     if embedded_workers_enabled:
         # Delivery depends only on a mail server being configured.
         email_service.start_worker()
     yield
+    platform_connection_service.stop_sync()
     if embedded_workers_enabled and (not getattr(settings, "is_mock_allowed", False)):
         autonomous_scheduler.stop()
     if embedded_workers_enabled:
@@ -360,6 +367,7 @@ app.include_router(effort_analysis.router, prefix="/api/v1")
 app.include_router(profile.router, prefix="/api/v1")
 app.include_router(connectors.router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
+app.include_router(companies.router, prefix="/api/v1")
 app.include_router(approvals.router, prefix="/api/v1")
 
 @app.get("/health", tags=["Health"])

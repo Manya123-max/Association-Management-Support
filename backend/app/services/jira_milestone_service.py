@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 
 from app.services.jira_service import jira_service
 from app.services.policy import set_execution_context
+from app.core.tenant_context import PerTenant
 
 logger = logging.getLogger("nexusops.jira_milestones")
 
@@ -277,4 +278,4 @@ class JiraMilestoneService:
         return f"ℹ️ **[AMS Code Engineering] Milestone Update: {milestone}**\n• {ts}"
 
 
-jira_milestone_service = JiraMilestoneService()
+jira_milestone_service = PerTenant(JiraMilestoneService)

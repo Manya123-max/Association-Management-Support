@@ -14,6 +14,7 @@ import {
   Settings,
   Menu,
   CheckCircle2,
+  Building2,
   X
 } from 'lucide-react';
 import { useTickets } from '../../hooks/useTickets';
@@ -134,6 +135,7 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
       title: 'ADMIN',
       items: [
         { to: '/users', label: 'Accounts', icon: UserCog, adminOnly: true },
+        { to: '/companies', label: 'Companies', icon: Building2, platformOnly: true },
         { to: '/integrations', label: 'Integrations', icon: Plug },
         { to: '/profile', label: 'Settings', icon: Settings }
       ]
@@ -209,7 +211,9 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
         <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto p-2 flex flex-col gap-4">
           {navSections.map((section) => {
             const visibleItems = section.items.filter(
-              (item) => !item.adminOnly || user?.role === 'admin'
+              (item) =>
+                (!item.adminOnly || user?.role === 'admin') &&
+                (!item.platformOnly || user?.is_platform_admin)
             );
             if (!visibleItems.length) return null;
 
@@ -292,6 +296,9 @@ export function Sidebar({ isOpen = true, onToggle, onClose }) {
             <div className="min-w-0 flex-1">
               <p className="text-[13px] font-medium text-rn-ink truncate">{displayName}</p>
               <p className="text-[12px] text-rn-ink-secondary truncate capitalize">{displayRole}</p>
+              {user?.company_name && !user.is_platform_admin && (
+                <p className="text-[11px] font-medium text-rn-primary truncate">{user.company_name}</p>
+              )}
             </div>
           </NavLink>
 

@@ -11,6 +11,7 @@ import uuid
 from typing import Dict, Any, List, Optional
 
 from app.services.jira_service import jira_service
+from app.core.tenant_context import PerTenant, is_default_tenant, scoped_key, tenant_scope
 
 logger = logging.getLogger("autonomous_scheduler")
 logger.setLevel(logging.INFO)
@@ -20,10 +21,12 @@ SCHEDULER_LOCK_KEY = "ams:lock:scheduler"
 
 
 class AutonomousSchedulerService:
+    # One background loop per process serves every company; the settings below are per company.
+    _task: Optional[asyncio.Task] = None
+
     def __init__(self):
         self.enabled: bool = False
         self.poll_interval_seconds: int = 30  # Responsive: 30 seconds for near real-time background processing
-        self._task: Optional[asyncio.Task] = None
         self._is_processing: bool = False
         self.last_run_timestamp: Optional[float] = None
         self.total_processed_count: int = 0
@@ -54,13 +57,14 @@ class AutonomousSchedulerService:
     async def _configured_project_keys(self) -> List[str]:
         """Resolve all configured Jira project keys (config + active DB projects)."""
         from app.config import settings
-        keys: List[str] = list(settings.jira_project_keys_list or [])
+        keys: List[str] = list(settings.jira_project_keys_list or []) if is_default_tenant() else []
         try:
             from app.db.session import AsyncSessionLocal
             from app.models.db_models import Project
+            from app.services.jira_site_service import on_current_site
             from sqlalchemy import select
             async with AsyncSessionLocal() as session:
-                rows = (await session.execute(select(Project.jira_project_key).where(Project.enabled == True))).scalars().all()
+                rows = (await session.execute(select(Project.jira_project_key).where(Project.enabled == True, on_current_site()))).scalars().all()
                 for pk in rows:
                     clean = str(pk or "").strip().upper()
                     if clean and clean not in keys:
@@ -70,7 +74,7 @@ class AutonomousSchedulerService:
 
         if not keys and getattr(jira_service, "project_key", None):
             keys.append(str(jira_service.project_key).strip().upper())
-        return keys or ["KAN"]
+        return keys or (["KAN"] if is_default_tenant() else [])
 
     async def _acquire_scheduler_lock(self, ttl_seconds: int = 120) -> Optional[str]:
         """Acquire a Redis distributed lock so only one worker replica schedules a batch at once."""
@@ -80,7 +84,7 @@ class AutonomousSchedulerService:
             client = await get_async_redis()
             if client is None:
                 return token  # Single-process fallback when Redis is unavailable
-            acquired = await client.set(SCHEDULER_LOCK_KEY, token, nx=True, ex=ttl_seconds)
+            acquired = await client.set(scoped_key(SCHEDULER_LOCK_KEY), token, nx=True, ex=ttl_seconds)
             return token if acquired else None
         except Exception as e:
             logger.debug(f"[Autonomous Queue] Redis lock check fallback: {e}")
@@ -94,9 +98,9 @@ class AutonomousSchedulerService:
             client = await get_async_redis()
             if client is None:
                 return
-            current = await client.get(SCHEDULER_LOCK_KEY)
+            current = await client.get(scoped_key(SCHEDULER_LOCK_KEY))
             if current == token:
-                await client.delete(SCHEDULER_LOCK_KEY)
+                await client.delete(scoped_key(SCHEDULER_LOCK_KEY))
         except Exception as e:
             logger.debug(f"[Autonomous Queue] Redis lock release note: {e}")
 
@@ -124,6 +128,8 @@ class AutonomousSchedulerService:
             from app.services.job_queue_service import job_queue_service
 
             project_keys = await self._configured_project_keys()
+            if not project_keys:
+                return {"processed_count": 0, "timestamp": time.time(), "results": []}
             if len(project_keys) == 1:
                 project_clause = f"project = {project_keys[0]}"
             else:
@@ -244,9 +250,15 @@ class AutonomousSchedulerService:
 
         while True:
             try:
-                if self.enabled:
-                    logger.info("[Autonomous Scheduler] Periodic cycle executing...")
-                    await self.process_queue_once()
+                from app.services.company_service import company_service
+                for tenant_id in await company_service.active_ids():
+                    with tenant_scope(tenant_id):
+                        if autonomous_scheduler.enabled:
+                            logger.info(f"[Autonomous Scheduler] Periodic cycle executing for {tenant_id}...")
+                            try:
+                                await autonomous_scheduler.process_queue_once()
+                            except Exception as e:
+                                logger.error(f"[Autonomous Scheduler] Cycle failed for {tenant_id}: {e}")
             except asyncio.CancelledError:
                 logger.info("Autonomous Scheduler loop cancelled.")
                 break
@@ -258,7 +270,7 @@ class AutonomousSchedulerService:
     def start(self):
         """Launches the background asyncio task if not already started."""
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._scheduler_loop())
+            type(self)._task = asyncio.create_task(self._scheduler_loop())
             logger.info("Autonomous Scheduler background task registered.")
 
     def stop(self):
@@ -268,4 +280,4 @@ class AutonomousSchedulerService:
             logger.info("Autonomous Scheduler background task cancelled.")
 
 
-autonomous_scheduler = AutonomousSchedulerService()
+autonomous_scheduler = PerTenant(AutonomousSchedulerService)

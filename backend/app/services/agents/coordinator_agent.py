@@ -987,7 +987,7 @@ class CoordinatorAgent:
         if classification.specialist_agent == "CodeEngineeringAgent":
             try:
                 from app.services.agents.code_engineering_agent import code_engineering_agent
-                from app.services.tenant_repository_service import DEFAULT_TENANT_ID
+                from app.core.tenant_context import current_tenant
 
                 desc_raw = raw_fields.get("description", "") or ticket.get("description", "")
                 desc_text = jira_service.parse_adf_text(desc_raw) if isinstance(desc_raw, (dict, list)) else str(desc_raw or "")
@@ -1005,7 +1005,7 @@ class CoordinatorAgent:
                 }
                 analysis = await code_engineering_agent.analyze_ticket(
                     ticket_context=ticket_context,
-                    tenant_id=DEFAULT_TENANT_ID
+                    tenant_id=current_tenant()
                 )
                 code_eng_result = analysis.model_dump() if hasattr(analysis, "model_dump") else analysis.dict()
 
@@ -1015,7 +1015,7 @@ class CoordinatorAgent:
                         from app.services.code_engineering.engineering_planner_service import engineering_planner_service
                         eng_plan = await engineering_planner_service.generate_plan(
                             ticket_id=issue_key,
-                            tenant_id=DEFAULT_TENANT_ID,
+                            tenant_id=current_tenant(),
                             ticket_context=ticket_context
                         )
                         code_eng_result["engineering_plan_id"] = eng_plan.metadata.plan_id

@@ -37,4 +37,7 @@ def inspect_org_duplicates():
         print(f"SObject: {obj:<22} | Total in Org: {total:<5} | Unique Names: {len(unique_names):<5} | Duplicates: {total - len(unique_names)}")
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     inspect_org_duplicates()

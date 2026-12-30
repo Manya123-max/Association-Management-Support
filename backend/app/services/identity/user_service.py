@@ -13,14 +13,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.core.tenant_context import DEFAULT_TENANT, system_scope, tenant_scope
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import Tenant, User, UserIdentity
 from app.services.identity.password import hash_password, validate_password, verify_password
 from app.services.identity.role_sync_service import role_sync_service
 
 logger = logging.getLogger("identity.users")
-
-DEFAULT_TENANT = "tenant_default"
 
 
 class AuthError(Exception):
@@ -121,9 +120,10 @@ class UserService:
     def normalise_email(email: str) -> str:
         return (email or "").strip().lower()
 
-    def check_email_allowed(self, email: str) -> None:
+    def check_email_allowed(self, email: str, tenant_id: str = DEFAULT_TENANT) -> None:
         allowed = settings.allowed_email_domains_list
-        if not allowed:
+        # The server's list names the first company's domains. Others are vouched for by their own administrators.
+        if not allowed or tenant_id != DEFAULT_TENANT:
             return
         domain = self.normalise_email(email).rpartition("@")[2]
         if domain not in allowed:
@@ -136,7 +136,34 @@ class UserService:
         session.add(Tenant(id=tenant_id, name="Default Organization", slug=tenant_id.replace("tenant_", "") or "default"))
         await session.flush()
 
+    async def check_can_register(self, email: str, password: str) -> None:
+        """Raises before anything is created if an account with these details would be refused."""
+        low = self.normalise_email(email)
+        if "@" not in low:
+            raise RegistrationError("Please provide a valid email address.")
+        validate_password(password, low)
+        with system_scope():
+            async with AsyncSessionLocal() as session:
+                if (await session.execute(select(User.id).where(func.lower(User.email) == low))).first():
+                    raise RegistrationError("An account already exists for that email address.")
+
+    @staticmethod
+    async def _own_user(session, user_id: str, tenant_id: str) -> User:
+        """An account, only if it belongs to the given company."""
+        user = await session.get(User, user_id)
+        if not user or user.tenant_id != tenant_id:
+            raise AuthError("Account not found.")
+        return user
+
     # ------------------------------------------------------------------ reads
+
+    async def get_with_company(self, user_id: str) -> Tuple[Optional[User], Optional[Tenant]]:
+        """An account and its company. Used before the company is known."""
+        with system_scope():
+            async with AsyncSessionLocal() as session:
+                user = await session.get(User, user_id)
+                tenant = await session.get(Tenant, user.tenant_id) if user else None
+                return user, tenant
 
     async def get_by_email(self, email: str, tenant_id: str = DEFAULT_TENANT) -> Optional[User]:
         low = self.normalise_email(email)
@@ -193,15 +220,21 @@ class UserService:
         low = self.normalise_email(email)
         if "@" not in low:
             raise RegistrationError("Please provide a valid email address.")
-        self.check_email_allowed(low)
+        self.check_email_allowed(low, tenant_id)
         if password is not None:
             validate_password(password, low)
 
+        with tenant_scope(tenant_id):
+            return await self._create_user(
+                low, tenant_id, password, full_name, email_verified, invited_by, role_override, must_change_password
+            )
+
+    async def _create_user(
+        self, low, tenant_id, password, full_name, email_verified, invited_by, role_override, must_change_password
+    ) -> Dict[str, Any]:
         async with AsyncSessionLocal() as session:
             await self._ensure_tenant(session, tenant_id)
-            existing = (await session.execute(
-                select(User).where(func.lower(User.email) == low, User.tenant_id == tenant_id)
-            )).scalars().first()
+            existing = (await session.execute(select(User).where(func.lower(User.email) == low))).scalars().first()
             if existing:
                 raise RegistrationError("An account already exists for that email address.")
 
@@ -235,11 +268,9 @@ class UserService:
             user.session_version = (user.session_version or 1) + 1  # sign out everywhere
             await session.commit()
 
-    async def set_active(self, user_id: str, is_active: bool) -> Dict[str, Any]:
+    async def set_active(self, user_id: str, is_active: bool, *, tenant_id: str) -> Dict[str, Any]:
         async with AsyncSessionLocal() as session:
-            user = await session.get(User, user_id)
-            if not user:
-                raise AuthError("Account not found.")
+            user = await self._own_user(session, user_id, tenant_id)
             user.is_active = is_active
             if not is_active:
                 user.session_version = (user.session_version or 1) + 1
@@ -247,24 +278,20 @@ class UserService:
             await session.refresh(user)
             return self.to_public(user)
 
-    async def set_role_override(self, user_id: str, role: Optional[str]) -> Dict[str, Any]:
+    async def set_role_override(self, user_id: str, role: Optional[str], *, tenant_id: str) -> Dict[str, Any]:
         allowed = {None, "viewer", "operator", "approver", "admin"}
         if role not in allowed:
             raise RegistrationError(f"Role must be one of {sorted(r for r in allowed if r)}.")
         async with AsyncSessionLocal() as session:
-            user = await session.get(User, user_id)
-            if not user:
-                raise AuthError("Account not found.")
+            user = await self._own_user(session, user_id, tenant_id)
             user.role_override = role
             await session.commit()
             await session.refresh(user)
             return self.to_public(user)
 
-    async def resync_role(self, user_id: str) -> Dict[str, Any]:
+    async def resync_role(self, user_id: str, *, tenant_id: str) -> Dict[str, Any]:
         async with AsyncSessionLocal() as session:
-            user = await session.get(User, user_id)
-            if not user:
-                raise AuthError("Account not found.")
+            user = await self._own_user(session, user_id, tenant_id)
             await role_sync_service.sync_user(user)
             await session.commit()
             await session.refresh(user)
@@ -272,21 +299,34 @@ class UserService:
 
     # ------------------------------------------------------------------ sign in
 
-    async def authenticate(self, email: str, password: str, tenant_id: str = DEFAULT_TENANT) -> User:
+    async def authenticate(self, email: str, password: str) -> User:
+        """Checks a password. The address decides the company, since it belongs to only one."""
         low = self.normalise_email(email)
-        throttle_key = f"{tenant_id}:{low}"
+        throttle_key = f"{DEFAULT_TENANT}:{low}"
         self.throttle.check(throttle_key)
 
+        with system_scope():
+            async with AsyncSessionLocal() as session:
+                row = (await session.execute(
+                    select(User.tenant_id, Tenant.is_active)
+                    .join(Tenant, Tenant.id == User.tenant_id)
+                    .where(func.lower(User.email) == low)
+                )).first()
+        tenant_id, company_active = row or (DEFAULT_TENANT, True)
+
+        # The role is worked out from this company's own Salesforce and Jira.
+        with tenant_scope(tenant_id):
+            return await self._authenticate(low, password, throttle_key, company_active)
+
+    async def _authenticate(self, low: str, password: str, throttle_key: str, company_active: bool) -> User:
         async with AsyncSessionLocal() as session:
-            user = (await session.execute(
-                select(User).where(func.lower(User.email) == low, User.tenant_id == tenant_id)
-            )).scalars().first()
+            user = (await session.execute(select(User).where(func.lower(User.email) == low))).scalars().first()
 
             if not user or not user.password_hash or not verify_password(password, user.password_hash):
                 self.throttle.record_failure(throttle_key)
                 # Deliberately the same message in every failure case.
                 raise AuthError("Invalid email or password.")
-            if not user.is_active:
+            if not user.is_active or not company_active:
                 self.throttle.record_failure(throttle_key)
                 raise AuthError("Invalid email or password.")
 
@@ -298,6 +338,25 @@ class UserService:
             return user
 
     # ------------------------------------------------------------------ external identities
+
+    async def company_for_salesforce(self, identity: Dict[str, Any]) -> str:
+        """
+        Which company a person proven by Salesforce signs in to.
+
+        `companies` are the ones whose default org they came from. An account in any other company is
+        never considered, because an org's administrator can put any address on a user there.
+        """
+        companies = identity["companies"]
+        if len(companies) == 1:
+            return companies[0]
+        low = self.normalise_email(identity.get("email") or "")
+        with system_scope():
+            async with AsyncSessionLocal() as session:
+                stmt = select(User.tenant_id).where(func.lower(User.email) == low, User.tenant_id.in_(companies))
+                tenant_id = (await session.execute(stmt)).scalars().first()
+        if not tenant_id:
+            raise AuthError("This Salesforce account is not registered on the console. Ask an administrator to invite you.")
+        return tenant_id
 
     async def upsert_from_salesforce(
         self,
@@ -317,7 +376,7 @@ class UserService:
         low = self.normalise_email(email)
         if "@" not in low:
             raise AuthError("Salesforce did not return a usable email address for this user.")
-        self.check_email_allowed(low)
+        self.check_email_allowed(low, tenant_id)
 
         async with AsyncSessionLocal() as session:
             await self._ensure_tenant(session, tenant_id)
@@ -328,16 +387,21 @@ class UserService:
                 )
             )).scalars().first()
 
-            user = await session.get(User, identity.user_id) if identity else None
+            # A sandbox keeps the user ids of the org it was copied from, so the id counts only with its org.
+            known_here = bool(identity) and (identity.provider_org_id or "")[:15] == organization_id[:15]
+            user = await session.get(User, identity.user_id) if known_here else None
+            if user and user.tenant_id != tenant_id:
+                raise AuthError("This Salesforce account is not registered on the console.")
             created = False
 
             if not user:
-                user = (await session.execute(
-                    select(User).where(func.lower(User.email) == low, User.tenant_id == tenant_id)
-                )).scalars().first()
+                user = (await session.execute(select(User).where(func.lower(User.email) == low))).scalars().first()
+                if user and user.tenant_id != tenant_id:
+                    raise AuthError("This Salesforce account is not registered on the console.")
 
             if not user:
-                if not settings.auth_allow_self_signup and await self._has_any_user(session, tenant_id):
+                open_signup = settings.auth_allow_self_signup and tenant_id == DEFAULT_TENANT
+                if not open_signup and await self._has_any_user(session, tenant_id):
                     raise AuthError(
                         "This Salesforce account is not registered on the console. "
                         "Ask an administrator to invite you."
@@ -354,6 +418,10 @@ class UserService:
             if not user.is_active:
                 raise AuthError("This account has been deactivated.")
 
+            if identity and not known_here:
+                if identity.user_id != user.id:
+                    raise AuthError("This Salesforce account is already linked to another person.")
+                identity.provider_org_id = organization_id
             if not identity:
                 session.add(UserIdentity(
                     user_id=user.id,

@@ -3,15 +3,20 @@ import base64
 import time
 import logging
 from typing import Dict, Any, List, Optional
+from urllib.parse import urlparse
 import httpx
 from app.config import settings
 from app.models.ticket import JiraIssueCreateRequest
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("jira_service")
 logger.setLevel(logging.INFO)
 
 class JiraService:
-    def __init__(self):
+    def __init__(self, use_env: bool = True):
+        # Only the first company may fall back to the .env login.
+        self._use_env = use_env
         self._search_cache: Dict[str, Dict[str, Any]] = {}
         self._issue_cache: Dict[str, Dict[str, Any]] = {}
         self._cache_ttl_search = 30.0  # 30s TTL for searches
@@ -22,6 +27,9 @@ class JiraService:
         self._override_refresh_token: Optional[str] = None
         self._override_auth_type: str = "basic"
         self._override_tenant_id: str = "tenant_default"
+        self._connection_id: Optional[str] = None
+        self._connection_key: Optional[str] = None
+        self._site_url: Optional[str] = None
 
     def set_runtime_credentials(
         self,
@@ -31,15 +39,21 @@ class JiraService:
         auth_type: str = "basic",
         refresh_token: Optional[str] = None,
         tenant_id: str = "tenant_default",
+        connection_id: Optional[str] = None,
+        connection_key: Optional[str] = None,
+        site_url: Optional[str] = None,
     ) -> None:
         """Configure dynamic Jira Cloud credentials (API token or OAuth2 bearer) from PlatformConnection."""
         self._override_base_url = base_url.rstrip("/") if base_url else None
         self._override_token = token
         self._override_email = email
         self._override_auth_type = auth_type or "basic"
-        if refresh_token:
-            self._override_refresh_token = refresh_token
+        # Always replaced, so one site's refresh token is never used for another.
+        self._override_refresh_token = refresh_token
         self._override_tenant_id = tenant_id or "tenant_default"
+        self._connection_id = connection_id
+        self._connection_key = connection_key
+        self._site_url = site_url
         self.invalidate_cache()
 
     def clear_runtime_credentials(self) -> None:
@@ -49,12 +63,34 @@ class JiraService:
         self._override_email = None
         self._override_refresh_token = None
         self._override_auth_type = "basic"
+        self._connection_id = None
+        self._connection_key = None
+        self._site_url = None
         self.invalidate_cache()
+
+    @property
+    def site(self) -> str:
+        """
+        Host of the Jira site in use, the same however it is reached.
+
+        OAuth calls go through Atlassian's gateway, whose host is shared by every site, so a
+        connection without a known site address is identified by its cloud id.
+        """
+        host = urlparse(self._site_url or self.base_url).netloc.lower()
+        return self._connection_key or "" if host == "api.atlassian.com" else host
+
+    @property
+    def connection_key(self) -> Optional[str]:
+        """Identifies the saved site in use, or None for the .env credentials."""
+        return self._connection_key
 
     async def refresh_oauth_token(self) -> bool:
         """
-        Renews an expired Atlassian 3LO OAuth access token using refresh_token
-        and updates the encrypted credential row in platform_connections.
+        Renews the Atlassian OAuth access token and saves the new pair.
+
+        The refresh token changes on every use and is shared by all sites of one sign-in and by the
+        API and worker processes. The stored row is locked while renewing, and a pair that another
+        process has already renewed is picked up instead of being spent twice.
         """
         if (
             self._override_auth_type != "bearer"
@@ -64,56 +100,91 @@ class JiraService:
         ):
             return False
 
+        connection_id = self._connection_id
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                res = await client.post(
-                    "https://auth.atlassian.com/oauth/token",
-                    json={
-                        "grant_type": "refresh_token",
-                        "client_id": settings.atlassian_client_id.strip(),
-                        "client_secret": settings.atlassian_client_secret.strip(),
-                        "refresh_token": self._override_refresh_token,
-                    },
+            if not connection_id:
+                status, body = await self._request_new_tokens(self._override_refresh_token)
+                return status == 200 and self._adopt_tokens(connection_id, body, self._override_refresh_token)
+
+            from datetime import timedelta
+            from sqlalchemy import select
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import PlatformConnection, PlatformOAuthGrant, utc_now
+            from app.core.crypto import decrypt_secret, encrypt_secret
+
+            async with AsyncSessionLocal() as session:
+                conn = await session.get(PlatformConnection, connection_id)
+                if conn is None:
+                    status, body = await self._request_new_tokens(self._override_refresh_token)
+                    return status == 200 and self._adopt_tokens(connection_id, body, self._override_refresh_token)
+
+                model, holder_id = (
+                    (PlatformOAuthGrant, conn.oauth_grant_id) if conn.oauth_grant_id else (PlatformConnection, conn.id)
                 )
-            if res.status_code != 200:
-                logger.warning(f"Jira OAuth refresh failed (HTTP {res.status_code}): {res.text}")
-                return False
-
-            body = res.json()
-            new_access = body.get("access_token")
-            new_refresh = body.get("refresh_token") or self._override_refresh_token
-            if not new_access:
-                return False
-
-            self._override_token = new_access
-            self._override_refresh_token = new_refresh
-
-            try:
-                from sqlalchemy import select
-                from app.db.session import AsyncSessionLocal
-                from app.models.db_models import PlatformConnection, utc_now
-                from app.core.crypto import encrypt_secret
-
-                async with AsyncSessionLocal() as session:
-                    stmt = select(PlatformConnection).where(
-                        PlatformConnection.tenant_id == self._override_tenant_id,
-                        PlatformConnection.provider == "jira",
+                holder = (
+                    await session.execute(
+                        select(model)
+                        .where(model.id == holder_id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
                     )
-                    row = (await session.execute(stmt)).scalar_one_or_none()
-                    if row:
-                        row.encrypted_access_token = encrypt_secret(new_access)
-                        row.encrypted_refresh_token = encrypt_secret(new_refresh)
-                        row.last_verified_at = utc_now()
-                        row.updated_at = utc_now()
-                        await session.commit()
-            except Exception as db_err:
-                logger.warning(f"Jira token refreshed in memory, DB update skipped: {db_err}")
+                ).scalar_one()
+
+                stored_access = decrypt_secret(holder.encrypted_access_token)
+                stored_refresh = decrypt_secret(holder.encrypted_refresh_token)
+                still_valid = holder.token_expires_at and holder.token_expires_at > utc_now() + timedelta(minutes=1)
+                if stored_access and stored_access != self._override_token and still_valid:
+                    return self._adopt_tokens(
+                        connection_id, {"access_token": stored_access, "refresh_token": stored_refresh}, stored_refresh
+                    )
+
+                used_refresh = stored_refresh or self._override_refresh_token
+                status, body = await self._request_new_tokens(used_refresh)
+                if status in (400, 401, 403):
+                    conn.status = "error"
+                    conn.last_error = "Atlassian sign-in expired. Reconnect this site."
+                    conn.updated_at = utc_now()
+                    await session.commit()
+                    return False
+                if status != 200 or not body.get("access_token"):
+                    return False
+
+                holder.encrypted_access_token = encrypt_secret(body["access_token"])
+                holder.encrypted_refresh_token = encrypt_secret(body.get("refresh_token") or used_refresh)
+                holder.token_expires_at = utc_now() + timedelta(seconds=int(body.get("expires_in") or 3600))
+                holder.updated_at = utc_now()
+                conn.last_verified_at = utc_now()
+                await session.commit()
 
             logger.info("Successfully refreshed Jira Atlassian OAuth access token.")
-            return True
+            return self._adopt_tokens(connection_id, body, used_refresh)
         except Exception as e:
             logger.error(f"Jira OAuth refresh exception: {e}")
             return False
+
+    async def _request_new_tokens(self, refresh_token: str) -> tuple:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            res = await client.post(
+                "https://auth.atlassian.com/oauth/token",
+                json={
+                    "grant_type": "refresh_token",
+                    "client_id": settings.atlassian_client_id.strip(),
+                    "client_secret": settings.atlassian_client_secret.strip(),
+                    "refresh_token": refresh_token,
+                },
+            )
+        if res.status_code != 200:
+            logger.warning(f"Jira OAuth refresh failed (HTTP {res.status_code}): {res.text}")
+            return res.status_code, {}
+        return 200, res.json()
+
+    def _adopt_tokens(self, connection_id: Optional[str], body: Dict[str, Any], used_refresh: Optional[str]) -> bool:
+        """Uses renewed tokens, unless the default site changed while they were being fetched."""
+        if not body.get("access_token") or self._connection_id != connection_id:
+            return False
+        self._override_token = body["access_token"]
+        self._override_refresh_token = body.get("refresh_token") or used_refresh
+        return True
 
     def invalidate_cache(self, issue_key: Optional[str] = None):
         """Flushes cached searches and specific/all issue details."""
@@ -124,27 +195,48 @@ class JiraService:
             self._issue_cache.clear()
         logger.info(f"Invalidated Jira cache for key: {issue_key or 'ALL'}")
 
+    def _env(self, name: str) -> str:
+        return (getattr(settings, name, "") or "") if self._use_env else ""
+
+    @staticmethod
+    def _saved_project_keys() -> List[str]:
+        """Enabled projects found on this company's own site."""
+        from sqlalchemy import select
+        from app.db.session import SyncSessionLocal
+        from app.models.db_models import Project
+        from app.services.jira_site_service import on_current_site
+
+        with SyncSessionLocal() as session:
+            stmt = select(Project.jira_project_key).where(Project.enabled.is_(True), on_current_site())
+            return sorted(session.execute(stmt).scalars().all())
+
+    @property
+    def web_url(self) -> str:
+        """Address people open in a browser, without a trailing slash. Empty when no site is known."""
+        site = self.site
+        return f"https://{site}" if "." in site else ""
+
     @property
     def base_url(self) -> str:
-        return (self._override_base_url or settings.jira_base_url).rstrip("/")
+        return (self._override_base_url or self._env("jira_base_url")).rstrip("/")
 
     @property
     def user_email(self) -> str:
-        return self._override_email or settings.jira_user_email
+        return self._override_email or self._env("jira_user_email")
 
     @property
     def api_token(self) -> str:
-        return self._override_token or settings.jira_api_token
+        return self._override_token or self._env("jira_api_token")
 
     @property
     def project_key(self) -> str:
         """The single project new issues are created in."""
-        return settings.jira_default_project_key
+        return self._env("jira_default_project_key") or next(iter(self._saved_project_keys()), "")
 
     @property
     def search_project_keys(self) -> List[str]:
         """The projects the ticket queue searches."""
-        return settings.jira_project_keys_list
+        return list(settings.jira_project_keys_list) if self._use_env else self._saved_project_keys()
 
     def _get_headers(self) -> Dict[str, str]:
         """Construct auth header using either OAuth2 Bearer or Basic email + API token."""
@@ -1204,9 +1296,9 @@ class JiraService:
             return {"success": False, "error": f"Failed to download attachment bytes from {target.get('content_url')}"}
 
         # Save to temp file for parser
-        tmp_dir = os.path.join(settings.base_dir, "data", "temp_attachments") if hasattr(settings, "base_dir") else "data/temp_attachments"
+        tmp_dir = company_dir("temp_attachments")
         os.makedirs(tmp_dir, exist_ok=True)
-        tmp_path = os.path.join(tmp_dir, target["filename"])
+        tmp_path = os.path.join(tmp_dir, os.path.basename(target["filename"]))
 
         with open(tmp_path, "wb") as f:
             f.write(content_bytes)
@@ -1280,5 +1372,4 @@ class JiraService:
             logger.warning(f"JQL subtask query failed for {clean_key}: {search_err}")
             return []
 
-jira_service = JiraService()
-
+jira_service = PerTenant(lambda: JiraService(use_env=is_default_tenant()))

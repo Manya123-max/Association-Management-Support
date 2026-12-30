@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from sqlalchemy import select, update, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.db_models import (
     Tenant,
@@ -114,6 +115,12 @@ class TenantRepositoryService:
             else:
                 raise TenantNotFoundError(f"Tenant '{tenant_id}' does not exist.")
 
+        others = select(GitHubInstallation.id).where(
+            GitHubInstallation.installation_id == installation_id, GitHubInstallation.tenant_id != tenant_id
+        )
+        if (await session.execute(others)).first():
+            raise CrossTenantAccessError("This GitHub installation is already linked to another company.")
+
         # Check if already registered for this tenant
         stmt = select(GitHubInstallation).where(
             GitHubInstallation.tenant_id == tenant_id,
@@ -157,7 +164,7 @@ class TenantRepositoryService:
         stmt = select(GitHubInstallation).where(
             GitHubInstallation.tenant_id == tenant_id,
             GitHubInstallation.is_active == True
-        ).order_by(GitHubInstallation.created_at.desc())
+        ).options(selectinload(GitHubInstallation.repositories)).order_by(GitHubInstallation.created_at.desc())
         return list((await session.execute(stmt)).scalars().all())
 
     async def register_repository(

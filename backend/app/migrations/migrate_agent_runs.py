@@ -155,5 +155,8 @@ def run_migration():
     }
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     res = run_migration()
     print("Migration Result:", res)

@@ -110,7 +110,7 @@ def test_deactivated_account_cannot_sign_in():
     email = _email()
     try:
         created = run(user_service.create_user(email, password="CorrectHorse42Battery"))
-        run(user_service.set_active(created["id"], False))
+        run(user_service.set_active(created["id"], False, tenant_id="tenant_default"))
         with pytest.raises(AuthError):
             run(user_service.authenticate(email, "CorrectHorse42Battery"))
     finally:

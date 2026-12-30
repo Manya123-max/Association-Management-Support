@@ -94,7 +94,7 @@ def format_pull_request_body(
     commit_sha: Optional[str] = None
 ) -> str:
     """Formats standardized, comprehensive PR description satisfying all 8 Phase 6 requirements."""
-    jira_base = (settings.jira_base_url or "").rstrip("/")
+    jira_base = jira_service.web_url
     jira_url = f"{jira_base}/browse/{ticket_id}" if jira_base else f"/browse/{ticket_id}"
     root_cause = plan.get("root_cause") or "Identified software defect or feature enhancement."
     relevant_files = plan.get("modified_files") or plan.get("relevant_files") or []
@@ -154,7 +154,7 @@ async def stage_code_plan(
     """
     _require_sandbox_execution_enabled()
     async with AsyncSessionLocal() as session:
-        clean_key = (payload.jira_project_key or settings.jira_default_project_key).upper().strip()
+        clean_key = (payload.jira_project_key or jira_service.project_key).upper().strip()
         # Resolve repository
         stmt = (
             select(GitHubRepository)

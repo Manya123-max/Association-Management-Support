@@ -112,6 +112,12 @@ export function LoginPage() {
                 <Cloud className="w-4 h-4 text-blue-600" />
                 Sign in with Salesforce
               </a>
+              <a
+                href={apiService.salesforceSignInUrl(nextPath, true)}
+                className="block text-center text-[11px] font-semibold text-purple-700 hover:text-purple-900"
+              >
+                Use a Salesforce sandbox instead
+              </a>
             </>
           )}
 

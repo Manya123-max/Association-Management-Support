@@ -26,6 +26,7 @@ const ApprovalsPage = lazyNamed(() => import('./pages/ApprovalsPage'), 'Approval
 const LoginPage = lazyNamed(() => import('./pages/LoginPage'), 'LoginPage');
 const ChangePasswordPage = lazyNamed(() => import('./pages/ChangePasswordPage'), 'ChangePasswordPage');
 const ApprovalReviewPage = lazyNamed(() => import('./pages/ApprovalReviewPage'), 'ApprovalReviewPage');
+const CompaniesPage = lazyNamed(() => import('./pages/CompaniesPage'), 'CompaniesPage');
 const ConsoleUsersPage = lazyNamed(() => import('./pages/ConsoleUsersPage'), 'ConsoleUsersPage');
 
 function PageFallback() {
@@ -114,6 +115,14 @@ export function App() {
                 <Route path="/integrations" element={<GitHubIntegrationPage />} />
                 <Route path="/effort-benchmark" element={<EffortBenchmarkPage />} />
                 <Route path="/approvals" element={<ApprovalsPage />} />
+                        <Route
+                          path="/companies"
+                          element={
+                            <RequireRole roles={['admin']}>
+                              <CompaniesPage />
+                            </RequireRole>
+                          }
+                        />
                         <Route
                           path="/users"
                           element={

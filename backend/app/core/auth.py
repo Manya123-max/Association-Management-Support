@@ -7,6 +7,7 @@ from typing import Dict, Any, List, Optional
 from fastapi import Request, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.config import settings
+from app.core.tenant_context import DEFAULT_TENANT, set_current_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
 
     try:
         from app.services.identity.user_service import user_service
-        user = await user_service.get_by_id(user_id) if user_id else None
+        user, company = await user_service.get_with_company(user_id) if user_id else (None, None)
     except Exception as e:  # database unavailable
         logger.error("Could not load the signed-in account: %s", e)
         raise HTTPException(status_code=503, detail="Sign-in cannot be verified right now. Please try again.")
@@ -78,6 +79,8 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Your session is no longer valid. Please sign in again.")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="This account has been deactivated.")
+    if company is None or not company.is_active:
+        raise HTTPException(status_code=403, detail="Your company's access is paused. Contact the platform administrator.")
     if int(payload.get("sv", 0)) != int(user.session_version or 1):
         raise HTTPException(status_code=401, detail="Your session has ended. Please sign in again.")
 
@@ -87,6 +90,8 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
         "email": user.email,
         "role": user.role,
         "tenant_id": user.tenant_id,
+        "company_name": company.name,
+        "is_platform_admin": user.role == "admin" and user.tenant_id == DEFAULT_TENANT,
         "must_change_password": bool(user.must_change_password),
     }
 
@@ -173,11 +178,13 @@ async def get_current_user(
             "username": "admin_user",
             "email": "admin@company.com",
             "role": "admin",
-            "tenant_id": "tenant_default",
+            "tenant_id": DEFAULT_TENANT,
             "must_change_password": False,
         }
 
     if user_info is not None:
+        # Everything after this, including the database, works only on this person's company.
+        set_current_tenant(user_info["tenant_id"])
         if user_info.get("must_change_password"):
             req_path = ((request.url.path if getattr(request, "url", None) else "") or "").rstrip("/")
             if req_path not in {"/api/v1/auth/me", "/api/v1/auth/change-password", "/api/v1/auth/logout"}:
