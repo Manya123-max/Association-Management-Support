@@ -2,13 +2,8 @@ from fastapi import APIRouter, HTTPException, Body, Depends
 from typing import Dict, Any, List
 from app.core.auth import get_current_user, require_role
 from app.services.agents import (
-    agent_orchestrator,
-    nexus_ai_engine,
-    sfdc_sync_agent,
-    log_sanitizer_agent,
-    infra_cert_agent
+    agent_orchestrator
 )
-from app.services.jira_service import jira_service
 from app.services import agent_run_store as run_store
 
 router = APIRouter(prefix="/agents", tags=["Multi-Agent Orchestration Engine"], dependencies=[Depends(get_current_user)])

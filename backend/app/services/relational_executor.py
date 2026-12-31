@@ -1,9 +1,6 @@
 import logging
-import json
-import os
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from app.services.salesforce_service import salesforce_service
-from app.services.salesforce_metadata_service import salesforce_metadata_service
 from app.services.relational_verifier import relational_verifier
 
 logger = logging.getLogger("relational_executor")

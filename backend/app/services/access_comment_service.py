@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from datetime import datetime, timezone
 
 logger = logging.getLogger("access_comment_service")
@@ -15,7 +15,7 @@ class AccessCommentService:
 
     def format_plan_comment(self, plan: Dict[str, Any]) -> str:
         ticket = plan.get("ticket_key")
-        env = plan.get("env", "sandbox").upper()
+        env = str(plan.get("env") or "production").upper()
         tier = plan.get("tier", 1)
         req_approval = plan.get("requires_approval", False)
         reasons = plan.get("approval_reasons", [])
@@ -52,8 +52,8 @@ class AccessCommentService:
         reasons_text = "\n".join([f"- {r}" for r in reasons]) if reasons else ""
 
         comment = (
-            f"⚠️ **NexusOps AI Agent — Action Required (Needs Info)**\n\n"
-            f"The AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n"
+            "⚠️ **NexusOps AI Agent — Action Required (Needs Info)**\n\n"
+            "The AI Agent could not process this ticket autonomously due to missing or ambiguous parameters:\n\n"
             + (f"**Missing Required Fields**:\n{missing_text}\n\n" if missing_text else "")
             + (f"**Details / Ambiguities**:\n{reasons_text}\n\n" if reasons_text else "")
             + "Please update the ticket summary/description or custom fields with the missing details. **Zero writes have been performed.**"

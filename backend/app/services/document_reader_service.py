@@ -1,11 +1,12 @@
 import os
 import glob
 import re
-import io
 import json
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 import pandas as pd
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("document_reader_service")
 logger.setLevel(logging.INFO)
@@ -32,6 +33,9 @@ class DocumentReaderService:
             os.path.join(self.workspace_root, "uploads"),
             self.workspace_root
         ]
+        if not is_default_tenant():
+            # The folders above hold the first company's spreadsheets and exports.
+            self.search_dirs = [company_dir("uploads")]
 
     def find_attached_documents(self, issue_key: str, text_context: str = "") -> List[Dict[str, Any]]:
         """
@@ -93,8 +97,8 @@ class DocumentReaderService:
                                     content = f.read(5000)
                                     if clean_key in content.upper():
                                         is_match = True
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/document_reader_service.py', 95, _exc)
 
                         if is_match:
                             seen_paths.add(filepath)
@@ -340,4 +344,4 @@ class DocumentReaderService:
             "owner_email": owner_email
         }
 
-document_reader_service = DocumentReaderService()
+document_reader_service = PerTenant(DocumentReaderService)

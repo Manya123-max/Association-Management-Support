@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.db.session import Base, SYNC_DATABASE_URL
 import app.models.db_models # Load models
 
-config.set_main_option("sqlalchemy.url", SYNC_DATABASE_URL)
+config.set_main_option("sqlalchemy.url", config.attributes.get("database_url") or SYNC_DATABASE_URL)
 target_metadata = Base.metadata
 
 # other values from the config, defined by the needs of env.py,
@@ -67,9 +67,15 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
+    # Set by app/db/migrate.py to run the migrations again for one company's own tables.
+    company_schema = config.attributes.get("company_schema")
+
     with connectable.connect() as connection:
+        if company_schema:
+            connection.exec_driver_sql(f'SET search_path TO "{company_schema}", public')
+            connection.commit()
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection, target_metadata=target_metadata, version_table_schema=company_schema
         )
 
         with context.begin_transaction():

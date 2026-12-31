@@ -3,19 +3,188 @@ import base64
 import time
 import logging
 from typing import Dict, Any, List, Optional
+from urllib.parse import urlparse
 import httpx
 from app.config import settings
-from app.models.ticket import JiraIssueCreateRequest, JiraIssueUpdateRequest, NormalizedTicket
+from app.models.ticket import JiraIssueCreateRequest
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("jira_service")
 logger.setLevel(logging.INFO)
 
 class JiraService:
-    def __init__(self):
+    def __init__(self, use_env: bool = True):
+        # Only the first company may fall back to the .env login.
+        self._use_env = use_env
         self._search_cache: Dict[str, Dict[str, Any]] = {}
         self._issue_cache: Dict[str, Dict[str, Any]] = {}
         self._cache_ttl_search = 30.0  # 30s TTL for searches
         self._cache_ttl_issue = 45.0   # 45s TTL for issue detail
+        self._override_base_url: Optional[str] = None
+        self._override_email: Optional[str] = None
+        self._override_token: Optional[str] = None
+        self._override_refresh_token: Optional[str] = None
+        self._override_auth_type: str = "basic"
+        self._override_tenant_id: str = "tenant_default"
+        self._connection_id: Optional[str] = None
+        self._connection_key: Optional[str] = None
+        self._site_url: Optional[str] = None
+
+    def set_runtime_credentials(
+        self,
+        base_url: str,
+        token: str,
+        email: Optional[str] = None,
+        auth_type: str = "basic",
+        refresh_token: Optional[str] = None,
+        tenant_id: str = "tenant_default",
+        connection_id: Optional[str] = None,
+        connection_key: Optional[str] = None,
+        site_url: Optional[str] = None,
+    ) -> None:
+        """Configure dynamic Jira Cloud credentials (API token or OAuth2 bearer) from PlatformConnection."""
+        self._override_base_url = base_url.rstrip("/") if base_url else None
+        self._override_token = token
+        self._override_email = email
+        self._override_auth_type = auth_type or "basic"
+        # Always replaced, so one site's refresh token is never used for another.
+        self._override_refresh_token = refresh_token
+        self._override_tenant_id = tenant_id or "tenant_default"
+        self._connection_id = connection_id
+        self._connection_key = connection_key
+        self._site_url = site_url
+        self.invalidate_cache()
+
+    def clear_runtime_credentials(self) -> None:
+        """Clear runtime Jira credential overrides and fall back to .env settings."""
+        self._override_base_url = None
+        self._override_token = None
+        self._override_email = None
+        self._override_refresh_token = None
+        self._override_auth_type = "basic"
+        self._connection_id = None
+        self._connection_key = None
+        self._site_url = None
+        self.invalidate_cache()
+
+    @property
+    def site(self) -> str:
+        """
+        Host of the Jira site in use, the same however it is reached.
+
+        OAuth calls go through Atlassian's gateway, whose host is shared by every site, so a
+        connection without a known site address is identified by its cloud id.
+        """
+        host = urlparse(self._site_url or self.base_url).netloc.lower()
+        return self._connection_key or "" if host == "api.atlassian.com" else host
+
+    @property
+    def connection_key(self) -> Optional[str]:
+        """Identifies the saved site in use, or None for the .env credentials."""
+        return self._connection_key
+
+    async def refresh_oauth_token(self) -> bool:
+        """
+        Renews the Atlassian OAuth access token and saves the new pair.
+
+        The refresh token changes on every use and is shared by all sites of one sign-in and by the
+        API and worker processes. The stored row is locked while renewing, and a pair that another
+        process has already renewed is picked up instead of being spent twice.
+        """
+        if (
+            self._override_auth_type != "bearer"
+            or not self._override_refresh_token
+            or not getattr(settings, "atlassian_client_id", "")
+            or not getattr(settings, "atlassian_client_secret", "")
+        ):
+            return False
+
+        connection_id = self._connection_id
+        try:
+            if not connection_id:
+                status, body = await self._request_new_tokens(self._override_refresh_token)
+                return status == 200 and self._adopt_tokens(connection_id, body, self._override_refresh_token)
+
+            from datetime import timedelta
+            from sqlalchemy import select
+            from app.db.session import AsyncSessionLocal
+            from app.models.db_models import PlatformConnection, PlatformOAuthGrant, utc_now
+            from app.core.crypto import decrypt_secret, encrypt_secret
+
+            async with AsyncSessionLocal() as session:
+                conn = await session.get(PlatformConnection, connection_id)
+                if conn is None:
+                    status, body = await self._request_new_tokens(self._override_refresh_token)
+                    return status == 200 and self._adopt_tokens(connection_id, body, self._override_refresh_token)
+
+                model, holder_id = (
+                    (PlatformOAuthGrant, conn.oauth_grant_id) if conn.oauth_grant_id else (PlatformConnection, conn.id)
+                )
+                holder = (
+                    await session.execute(
+                        select(model)
+                        .where(model.id == holder_id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one()
+
+                stored_access = decrypt_secret(holder.encrypted_access_token)
+                stored_refresh = decrypt_secret(holder.encrypted_refresh_token)
+                still_valid = holder.token_expires_at and holder.token_expires_at > utc_now() + timedelta(minutes=1)
+                if stored_access and stored_access != self._override_token and still_valid:
+                    return self._adopt_tokens(
+                        connection_id, {"access_token": stored_access, "refresh_token": stored_refresh}, stored_refresh
+                    )
+
+                used_refresh = stored_refresh or self._override_refresh_token
+                status, body = await self._request_new_tokens(used_refresh)
+                if status in (400, 401, 403):
+                    conn.status = "error"
+                    conn.last_error = "Atlassian sign-in expired. Reconnect this site."
+                    conn.updated_at = utc_now()
+                    await session.commit()
+                    return False
+                if status != 200 or not body.get("access_token"):
+                    return False
+
+                holder.encrypted_access_token = encrypt_secret(body["access_token"])
+                holder.encrypted_refresh_token = encrypt_secret(body.get("refresh_token") or used_refresh)
+                holder.token_expires_at = utc_now() + timedelta(seconds=int(body.get("expires_in") or 3600))
+                holder.updated_at = utc_now()
+                conn.last_verified_at = utc_now()
+                await session.commit()
+
+            logger.info("Successfully refreshed Jira Atlassian OAuth access token.")
+            return self._adopt_tokens(connection_id, body, used_refresh)
+        except Exception as e:
+            logger.error(f"Jira OAuth refresh exception: {e}")
+            return False
+
+    async def _request_new_tokens(self, refresh_token: str) -> tuple:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            res = await client.post(
+                "https://auth.atlassian.com/oauth/token",
+                json={
+                    "grant_type": "refresh_token",
+                    "client_id": settings.atlassian_client_id.strip(),
+                    "client_secret": settings.atlassian_client_secret.strip(),
+                    "refresh_token": refresh_token,
+                },
+            )
+        if res.status_code != 200:
+            logger.warning(f"Jira OAuth refresh failed (HTTP {res.status_code}): {res.text}")
+            return res.status_code, {}
+        return 200, res.json()
+
+    def _adopt_tokens(self, connection_id: Optional[str], body: Dict[str, Any], used_refresh: Optional[str]) -> bool:
+        """Uses renewed tokens, unless the default site changed while they were being fetched."""
+        if not body.get("access_token") or self._connection_id != connection_id:
+            return False
+        self._override_token = body["access_token"]
+        self._override_refresh_token = body.get("refresh_token") or used_refresh
+        return True
 
     def invalidate_cache(self, issue_key: Optional[str] = None):
         """Flushes cached searches and specific/all issue details."""
@@ -26,24 +195,57 @@ class JiraService:
             self._issue_cache.clear()
         logger.info(f"Invalidated Jira cache for key: {issue_key or 'ALL'}")
 
+    def _env(self, name: str) -> str:
+        return (getattr(settings, name, "") or "") if self._use_env else ""
+
+    @staticmethod
+    def _saved_project_keys() -> List[str]:
+        """Enabled projects found on this company's own site."""
+        from sqlalchemy import select
+        from app.db.session import SyncSessionLocal
+        from app.models.db_models import Project
+        from app.services.jira_site_service import on_current_site
+
+        with SyncSessionLocal() as session:
+            stmt = select(Project.jira_project_key).where(Project.enabled.is_(True), on_current_site())
+            return sorted(session.execute(stmt).scalars().all())
+
+    @property
+    def web_url(self) -> str:
+        """Address people open in a browser, without a trailing slash. Empty when no site is known."""
+        site = self.site
+        return f"https://{site}" if "." in site else ""
+
     @property
     def base_url(self) -> str:
-        return settings.jira_base_url.rstrip("/")
+        return (self._override_base_url or self._env("jira_base_url")).rstrip("/")
 
     @property
     def user_email(self) -> str:
-        return settings.jira_user_email
+        return self._override_email or self._env("jira_user_email")
 
     @property
     def api_token(self) -> str:
-        return settings.jira_api_token
+        return self._override_token or self._env("jira_api_token")
 
     @property
     def project_key(self) -> str:
-        return settings.jira_project_key
-        
+        """The single project new issues are created in."""
+        return self._env("jira_default_project_key") or next(iter(self._saved_project_keys()), "")
+
+    @property
+    def search_project_keys(self) -> List[str]:
+        """The projects the ticket queue searches."""
+        return list(settings.jira_project_keys_list) if self._use_env else self._saved_project_keys()
+
     def _get_headers(self) -> Dict[str, str]:
-        """Construct basic auth header using email and API token."""
+        """Construct auth header using either OAuth2 Bearer or Basic email + API token."""
+        if self._override_token and self._override_auth_type == "bearer":
+            return {
+                "Authorization": f"Bearer {self._override_token}",
+                "Accept": "application/json",
+                "Content-Type": "application/json"
+            }
         if not self.api_token:
             auth_str = "demo_mode:demo_token"
         else:
@@ -121,11 +323,14 @@ class JiraService:
                 "connected": False,
                 "project_key": self.project_key
             }
-        
+
         url = f"{self.base_url}/rest/api/3/myself"
         async with httpx.AsyncClient(timeout=10.0) as client:
             try:
                 response = await client.get(url, headers=self._get_headers())
+                if response.status_code == 401 and self._override_auth_type == "bearer":
+                    if await self.refresh_oauth_token():
+                        response = await client.get(url, headers=self._get_headers())
                 if response.status_code == 200:
                     data = response.json()
                     return {
@@ -236,14 +441,111 @@ class JiraService:
                 }
                 return fallback_data
 
-    async def search_issues(self, jql: Optional[str] = None, max_results: int = 100, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        """Search issues using JQL query across all projects with 30s TTL caching."""
+    def _normalize_jql(self, jql: Optional[str] = None) -> str:
         clean_jql = str(jql).strip() if jql else ""
         if not clean_jql:
-            jql = "project IS NOT NULL ORDER BY created DESC"
-        elif clean_jql.upper().startswith("ORDER BY"):
-            jql = f"project IS NOT NULL {clean_jql}"
+            keys = self.search_project_keys
+            if keys:
+                p_in = ", ".join(f"'{k}'" for k in keys)
+                return f"project in ({p_in}) ORDER BY created DESC"
+            return "created >= -365d ORDER BY created DESC"
+        if clean_jql.upper().startswith("ORDER BY"):
+            keys = self.search_project_keys
+            if keys:
+                p_in = ", ".join(f"'{k}'" for k in keys)
+                return f"project in ({p_in}) {clean_jql}"
+            return f"created >= -365d {clean_jql}"
+        return clean_jql
 
+    def _merge_past_agent_runs(self, issues: List[Dict[str, Any]]) -> None:
+        """Merge past agent_run_store runs into fetched Jira issue payloads."""
+        try:
+            from app.services.agent_run_store import agent_run_store
+            past_runs = agent_run_store.get_all_runs()
+            existing_keys = {iss.get("key", "").upper() for iss in issues if iss.get("key")}
+
+            for run in past_runs:
+                tid = (run.get("ticket_id") or "").strip().upper()
+                if not tid or tid not in existing_keys:
+                    continue
+
+                for iss in issues:
+                    if iss.get("key", "").upper() == tid:
+                        if run.get("status") == "completed":
+                            iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
+                            comments = iss.setdefault("fields", {}).setdefault("comment", {}).setdefault("comments", [])
+                            sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
+                            sf_url = run.get("salesforce_url") or ""
+                            tool_used = run.get("tool_used") or "Autonomous Execution"
+                            summary_comment = (
+                                f"✅ **AI Agent Resolution**\n"
+                                f"Executed `{tool_used}` successfully.\n"
+                                f"Salesforce Case ID: {sf_id}\n{sf_url}"
+                            )
+                            if not any(sf_id in str(c.get("body", "")) for c in comments):
+                                comments.append({"body": summary_comment})
+        except Exception as err:
+            logger.warning(f"Could not merge agent_run_store runs into Jira search results: {err}")
+
+    async def search_all_issues(
+        self,
+        jql: Optional[str] = None,
+        page_size: int = 100,
+        force_refresh: bool = False,
+        max_pages: int = 200,
+    ) -> List[Dict[str, Any]]:
+        """
+        Page through all matching Jira issues via /rest/api/3/search/jql using nextPageToken.
+        Raises on unconfigured Jira (outside mock mode) or HTTP/transport failure so callers
+        never confuse a failed sync with an empty project.
+        """
+        jql = self._normalize_jql(jql)
+        bounded_page_size = max(1, min(int(page_size or 100), 100))
+
+        if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot execute JQL search: '{jql}'.")
+            return await self.search_issues(jql=jql, max_results=bounded_page_size, force_refresh=force_refresh)
+
+        url = f"{self.base_url}/rest/api/3/search/jql"
+        all_issues: List[Dict[str, Any]] = []
+        seen_tokens = set()
+        next_page_token: Optional[str] = None
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for _ in range(max_pages):
+                payload: Dict[str, Any] = {
+                    "jql": jql,
+                    "maxResults": bounded_page_size,
+                    "fields": ["*all"],
+                }
+                if next_page_token:
+                    payload["nextPageToken"] = next_page_token
+
+                response = await client.post(url, headers=self._get_headers(), json=payload)
+                response.raise_for_status()
+                data = response.json()
+                page_issues = data.get("issues", []) or []
+                all_issues.extend(page_issues)
+
+                now = time.time()
+                for iss in page_issues:
+                    if iss.get("key"):
+                        self._issue_cache[iss["key"].upper()] = {"timestamp": now, "data": iss}
+
+                next_token = data.get("nextPageToken")
+                is_last = data.get("isLast")
+                if is_last is True or not next_token or next_token in seen_tokens or not page_issues:
+                    break
+                seen_tokens.add(next_token)
+                next_page_token = next_token
+
+        self._merge_past_agent_runs(all_issues)
+        return all_issues
+
+    async def search_issues(self, jql: Optional[str] = None, max_results: int = 100, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """Search issues using JQL query across all projects with 30s TTL caching."""
+        jql = self._normalize_jql(jql)
 
         cache_key = f"{jql}_{max_results}"
         now = time.time()
@@ -290,44 +592,19 @@ class JiraService:
                 for iss in issues:
                     if iss.get("key"):
                         self._issue_cache[iss["key"].upper()] = {"timestamp": now, "data": iss}
-                
-                # Merge past agent_run_store runs for existing live Jira issues
-                try:
-                    from app.services.agent_run_store import agent_run_store
-                    past_runs = agent_run_store.get_all_runs()
-                    existing_keys = {iss.get("key", "").upper() for iss in issues if iss.get("key")}
-                    
-                    for run in past_runs:
-                        tid = (run.get("ticket_id") or "").strip().upper()
-                        if not tid or tid not in existing_keys:
-                            continue
-                        
-                        for iss in issues:
-                            if iss.get("key", "").upper() == tid:
-                                if run.get("status") == "completed":
-                                    iss.setdefault("fields", {})["status"] = {"name": "Resolved"}
-                                    comments = iss.get("fields", {}).setdefault("comment", {}).setdefault("comments", [])
-                                    sf_id = run.get("salesforce_id") or "SFDC-Live-Connected"
-                                    sf_url = run.get("salesforce_url") or ""
-                                    tool_used = run.get("tool_used") or "Autonomous Execution"
-                                    summary_comment = (
-                                        f"✅ **AI Agent Resolution**\n"
-                                        f"Executed `{tool_used}` successfully.\n"
-                                        f"Salesforce Case ID: {sf_id}\n{sf_url}"
-                                    )
-                                    if not any(sf_id in str(c.get("body", "")) for c in comments):
-                                        comments.append({"body": summary_comment})
-                except Exception as err:
-                    logger.warning(f"Could not merge agent_run_store runs into Jira search results: {err}")
 
+                self._merge_past_agent_runs(issues)
                 return issues
             except Exception as e:
                 logger.error(f"JQL search failed for query '{jql}': {e}.")
                 if not settings.is_mock_allowed:
                     raise RuntimeError(f"Jira search failed for query '{jql}': {e}. Mock fallback disabled.")
                 try:
-                    fallback_params = {"jql": "project IS NOT NULL ORDER BY created DESC", "maxResults": max_results, "fields": "*all"}
-                    fallback_res = await client.get(url, headers=self._get_headers(), params=fallback_params)
+                    keys = self.search_project_keys
+                    p_in = ", ".join(f"'{k}'" for k in keys)
+                    fallback_jql = f"project in ({p_in}) ORDER BY created DESC" if keys else "created >= -365d ORDER BY created DESC"
+                    fallback_payload = {"jql": fallback_jql, "maxResults": max_results, "fields": ["*all"]}
+                    fallback_res = await client.post(url, headers=self._get_headers(), json=fallback_payload)
                     fallback_res.raise_for_status()
                     issues = fallback_res.json().get("issues", [])
                     self._search_cache[cache_key] = {"timestamp": now, "data": issues}
@@ -354,11 +631,11 @@ class JiraService:
 
         url = f"{self.base_url}/rest/api/3/issue"
 
-        # 1. Sanitize project_key (default to KAN if invalid or unknown)
-        raw_key = (getattr(request, "project_key", None) or self.project_key or "KAN")
+        # 1. Sanitize project_key (use requested project_key or fall back to settings.jira_project_key)
+        raw_key = (getattr(request, "project_key", None) or self.project_key)
         target_project_key = raw_key.split(",")[0].strip().upper()
-        if not target_project_key or target_project_key not in ["KAN", "DEEP", "NRUC"]:
-            target_project_key = "KAN"
+        if not target_project_key:
+            target_project_key = self.project_key.strip().upper()
 
         # 2. Sanitize issue_type (Jira standard types: Task, Bug, Story)
         raw_type = (request.issue_type or "Task").capitalize()
@@ -709,6 +986,45 @@ class JiraService:
             "content": content_blocks
         }
 
+    async def add_comment_with_mentions(
+        self,
+        issue_key: str,
+        comment_text: str,
+        account_ids: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """
+        Adds a comment that @mentions the given Jira accounts, so Atlassian notifies those people
+        through their own notification settings. Falls back to a plain comment if mentions fail.
+        """
+        ids = [a for a in (account_ids or []) if a]
+        if not ids:
+            return await self.add_comment(issue_key, comment_text)
+
+        self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})
+        self.invalidate_cache(issue_key)
+        if not self.is_configured():
+            if not settings.is_mock_allowed:
+                raise RuntimeError(f"Jira API unconfigured and mock mode disabled. Cannot add comment to {issue_key}.")
+            return {"id": "comment-mention-101", "body": comment_text, "mentioned": ids, "status": "Added (Mock Mode)"}
+
+        mention_paragraph = {"type": "paragraph", "content": []}
+        for account_id in ids:
+            mention_paragraph["content"].append({"type": "mention", "attrs": {"id": account_id}})
+            mention_paragraph["content"].append({"type": "text", "text": " "})
+
+        body = self.markdown_to_adf(comment_text)
+        body["content"] = [mention_paragraph] + list(body.get("content") or [])
+
+        url = f"{self.base_url}/rest/api/3/issue/{issue_key}/comment"
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            try:
+                res = await client.post(url, headers=self._get_headers(), json={"body": body})
+                res.raise_for_status()
+                return res.json()
+            except Exception as e:
+                logger.warning(f"Could not add mention comment to {issue_key}: {e}. Falling back to plain comment.")
+        return await self.add_comment(issue_key, comment_text)
+
     async def add_comment(self, issue_key: str, comment_text: str) -> Dict[str, Any]:
         """Add a comment to an existing Jira issue and invalidate cache."""
         self._guard("jira_add_comment", {"issue_key": issue_key, "comment_text": comment_text})
@@ -728,6 +1044,15 @@ class JiraService:
                 response.raise_for_status()
                 return response.json()
             except Exception as e:
+                existing_comment = await self._find_existing_comment(client, issue_key, comment_text)
+                if existing_comment:
+                    logger.info(f"Comment on {issue_key} already persisted before error/timeout; returning existing comment {existing_comment.get('id')}.")
+                    return existing_comment
+
+                if isinstance(e, httpx.TimeoutException) or "timeout" in str(e).lower() or "timed out" in str(e).lower():
+                    logger.error(f"Timeout adding comment to Jira issue {issue_key} and no existing match confirmed; aborting retry to prevent duplicate: {e}")
+                    return {"id": "comment-timeout-unverified", "body": comment_text, "status": "Error", "error": str(e)}
+
                 logger.warning(f"Could not add ADF comment to Jira issue {issue_key}: {e}. Retrying with plain text fallback...")
                 fallback_payload = {
                     "body": {
@@ -749,14 +1074,52 @@ class JiraService:
                     logger.error(f"Fallback comment also failed for {issue_key}: {fb_err}")
                     return {"id": "comment-logged", "body": comment_text, "status": "Logged"}
 
+    @staticmethod
+    def _extract_comment_plain_text(comment_obj: Dict[str, Any]) -> str:
+        body = comment_obj.get("body")
+        if isinstance(body, str):
+            return body
+        if not isinstance(body, dict):
+            return ""
+        parts: List[str] = []
+
+        def _walk(node: Any) -> None:
+            if isinstance(node, dict):
+                if "text" in node and isinstance(node["text"], str):
+                    parts.append(node["text"])
+                for child in node.get("content") or []:
+                    _walk(child)
+            elif isinstance(node, list):
+                for item in node:
+                    _walk(item)
+
+        _walk(body)
+        return "".join(parts)
+
+    async def _find_existing_comment(self, client: httpx.AsyncClient, issue_key: str, comment_text: str) -> Optional[Dict[str, Any]]:
+        """Query existing Jira comments to prevent duplicate posts after a timeout or ambiguous error."""
+        try:
+            url = f"{self.base_url}/rest/api/3/issue/{issue_key}/comment"
+            res = await client.get(url, headers=self._get_headers())
+            if res.status_code != 200:
+                return None
+            comments = (res.json() or {}).get("comments") or []
+            needle = " ".join(str(comment_text or "").split()).strip()
+            if not needle:
+                return None
+            probe = needle[:120]
+            for c in reversed(comments):
+                existing = " ".join(self._extract_comment_plain_text(c).split()).strip()
+                if existing and (existing == needle or probe in existing):
+                    return c
+        except Exception as check_err:
+            logger.debug(f"Could not verify existing comments on {issue_key}: {check_err}")
+        return None
+
     def _guard(self, tool: str, args: Dict[str, Any]):
         """Internal service-level policy guard enforcing centralized governance on Jira transitions."""
         from app.services.policy import policy_engine
         policy_engine.guard(tool, args)
-
-    async def update_status(self, issue_key: str, status_name: str) -> Dict[str, Any]:
-        """Alias for transition_issue with service-level policy guard check."""
-        return await self.transition_issue(issue_key, status_name)
 
     async def transition_issue(self, issue_key: str, target_status: str) -> Dict[str, Any]:
         """Transition issue status (e.g. 'In Progress', 'Done', 'Resolved') and invalidate cache."""
@@ -776,9 +1139,9 @@ class JiraService:
                 res = await client.get(trans_url, headers=self._get_headers())
                 res.raise_for_status()
                 transitions = res.json().get("transitions", [])
-                
+
                 matching = [t for t in transitions if t.get("name", "").strip().lower() == target_status.strip().lower()]
-                
+
                 # Step 1b: If exact match not found, check workflow alias fallbacks
                 if not matching:
                     aliases = {
@@ -811,10 +1174,10 @@ class JiraService:
 
                 if not matching:
                     raise ValueError(f"Transition '{target_status}' not available for issue {issue_key}. Available: {[t.get('name') for t in transitions]}")
-                
+
                 transition_id = matching[0]["id"]
                 applied_status = matching[0].get("name", target_status)
-                
+
                 # Step 2: Post the selected transition
                 post_payload = {"transition": {"id": transition_id}}
                 post_res = await client.post(trans_url, headers=self._get_headers(), json=post_payload)
@@ -893,7 +1256,7 @@ class JiraService:
         jira_issue = await self.get_issue(clean_key)
         fields = jira_issue.get("fields", {}) if isinstance(jira_issue, dict) else {}
         attachments = fields.get("attachment", [])
-        
+
         result = []
         for att in attachments:
             result.append({
@@ -918,7 +1281,7 @@ class JiraService:
 
         attachments = await self.list_attachments(issue_key)
         target = next((a for a in attachments if str(a["id"]) == str(attachment_id) or a["filename"] == attachment_id), None)
-        
+
         if not target and attachments:
             target = attachments[0]
 
@@ -933,16 +1296,16 @@ class JiraService:
             return {"success": False, "error": f"Failed to download attachment bytes from {target.get('content_url')}"}
 
         # Save to temp file for parser
-        tmp_dir = os.path.join(settings.base_dir, "data", "temp_attachments") if hasattr(settings, "base_dir") else "data/temp_attachments"
+        tmp_dir = company_dir("temp_attachments")
         os.makedirs(tmp_dir, exist_ok=True)
-        tmp_path = os.path.join(tmp_dir, target["filename"])
+        tmp_path = os.path.join(tmp_dir, os.path.basename(target["filename"]))
 
         with open(tmp_path, "wb") as f:
             f.write(content_bytes)
 
         # Parse text using document reader service
         raw_text = document_reader_service.read_document_text(tmp_path)
-        
+
         # Sanitize PII / tokens via Log Sanitizer
         sanitized = log_sanitizer_agent.sanitize_text_regex(raw_text or f"[Metadata for file {target['filename']} size: {target['size_bytes']} bytes]")
         truncated = sanitized[:max_chars]
@@ -1009,5 +1372,4 @@ class JiraService:
             logger.warning(f"JQL subtask query failed for {clean_key}: {search_err}")
             return []
 
-jira_service = JiraService()
-
+jira_service = PerTenant(lambda: JiraService(use_env=is_default_tenant()))

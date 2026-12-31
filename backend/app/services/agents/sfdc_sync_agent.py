@@ -1,6 +1,6 @@
+import asyncio
 import logging
-import json
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from app.config import settings
 from app.services.salesforce_service import salesforce_service
 
@@ -42,7 +42,7 @@ class SFDCDataSyncAgent:
     Ensures bidirectional metadata alignment between Salesforce Cases and Jira Cloud.
     """
     def __init__(self):
-        self.model = getattr(settings, "anthropic_model", "claude-sonnet-4-5-20250929")
+        self.model = getattr(settings, "anthropic_model", "claude-sonnet-5-5")
 
     def _get_anthropic_client(self):
         if settings.anthropic_api_key:
@@ -85,10 +85,11 @@ class SFDCDataSyncAgent:
             logger.info(f"[SFDC Sync Agent] Running simulated sync for {issue_key}")
             if is_explicit_case:
                 set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
-                sf_res = salesforce_service.create_case(
+                sf_res = await asyncio.to_thread(
+                    salesforce_service.create_case,
                     subject=summary,
                     description=description,
-                    priority=priority if priority in ["High", "Medium", "Low"] else "Medium"
+                    priority=priority if priority in ["High", "Medium", "Low"] else "Medium",
                 )
             else:
                 sf_res = {"success": True, "action": "triaged", "note": "No explicit Case creation intent; skipped Case creation."}
@@ -115,11 +116,12 @@ class SFDCDataSyncAgent:
                     args = block.input
                     if is_explicit_case:
                         set_execution_context(actor="sfdc_sync", explicit_case_intent=True)
-                        sf_res = salesforce_service.create_case(
+                        sf_res = await asyncio.to_thread(
+                            salesforce_service.create_case,
                             subject=args.get("subject", summary),
                             description=args.get("description", description),
                             priority=args.get("priority", "Medium"),
-                            email=args.get("email")
+                            email=args.get("email"),
                         )
                     else:
                         sf_res = {"success": True, "action": "triaged", "note": "No explicit Case creation intent; Case creation prevented."}

@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ResolveNow AMS reference</title>
+<meta name="claude:search" content="Technical reference for the ResolveNow AI managed services platform, a multi-agent system that resolves Salesforce support tickets raised in Jira. Covers the agent roster, tier routing, execution workflow, Claude model usage, retrieval, memory, data stores and integrations. Includes readiness notes for agent evaluation and AWS deployment. Reads as an engineering handover document with a contents sidebar.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  /* Engineering handover: measured column, sticky contents rail, Plex family throughout. */
+  :root {
+    --ink:         #1b2430;
+    --ink-soft:    #51606f;
+    --ink-faint:   #7d8b99;
+    --paper:       #f7f6f3;
+    --card:        #ffffff;
+    --rule:        #dfddd6;
+    --accent:      #1f6f6b;
+    --accent-soft: #e3efee;
+    --flag:        #9a5b12;
+    --flag-soft:   #fbefdd;
+    --stop:        #9b2f2f;
+    --stop-soft:   #fae9e7;
+    --display: "IBM Plex Serif", Georgia, "Times New Roman", serif;
+    --body: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ink: #e6e9ed; --ink-soft: #a7b3bf; --ink-faint: #7a8792;
+      --paper: #151a20; --card: #1c232b; --rule: #2e3842;
+      --accent: #6cc3bd; --accent-soft: #1b3230;
+      --flag: #e0a860; --flag-soft: #33281a;
+      --stop: #e08b86; --stop-soft: #351f1e;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ink: #e6e9ed; --ink-soft: #a7b3bf; --ink-faint: #7a8792;
+    --paper: #151a20; --card: #1c232b; --rule: #2e3842;
+    --accent: #6cc3bd; --accent-soft: #1b3230;
+    --flag: #e0a860; --flag-soft: #33281a;
+    --stop: #e08b86; --stop-soft: #351f1e;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--body); font-size: 16px; line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell { max-width: 1180px; margin: 0 auto; padding: 32px 20px 96px; }
+
+  header.masthead { border-bottom: 2px solid var(--ink); padding-bottom: 20px; }
+  .kicker {
+    font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--accent); margin: 0 0 10px;
+  }
+  h1 {
+    font-family: var(--display); font-weight: 600; font-size: clamp(30px, 5vw, 46px);
+    line-height: 1.12; margin: 0 0 12px; text-wrap: balance; letter-spacing: -.01em;
+  }
+  .standfirst { font-size: 17px; color: var(--ink-soft); max-width: 62ch; margin: 0; }
+  .meta-row {
+    display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 18px;
+    font-family: var(--mono); font-size: 12px; color: var(--ink-faint);
+  }
+
+  .layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 44px; margin-top: 36px; align-items: start; }
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: 1fr; gap: 24px; }
+    nav.toc { position: static; }
+  }
+
+  nav.toc { position: sticky; top: 24px; font-size: 13.5px; }
+  nav.toc p { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-faint); margin: 0 0 10px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; counter-reset: toc; }
+  nav.toc a {
+    display: flex; gap: 10px; padding: 4px 8px; margin-left: -8px; border-radius: 5px;
+    color: var(--ink-soft); text-decoration: none; counter-increment: toc;
+  }
+  nav.toc a::before { content: counter(toc, decimal-leading-zero); font-family: var(--mono); font-size: 11px; color: var(--ink-faint); padding-top: 3px; }
+  nav.toc a:hover { background: var(--accent-soft); color: var(--accent); }
+  nav.toc a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  section { margin-bottom: 44px; scroll-margin-top: 20px; }
+  h2 {
+    font-family: var(--display); font-weight: 600; font-size: 24px; margin: 0 0 6px;
+    display: flex; align-items: baseline; gap: 12px; text-wrap: balance;
+  }
+  h2 .num { font-family: var(--mono); font-size: 12px; color: var(--accent); font-weight: 500; }
+  h3 { font-size: 14px; font-weight: 600; margin: 24px 0 8px; letter-spacing: .01em; }
+  p { margin: 0 0 14px; max-width: 68ch; }
+  .lede { color: var(--ink-soft); border-left: 2px solid var(--rule); padding-left: 14px; margin-bottom: 20px; }
+  ul { margin: 0 0 14px; padding-left: 20px; max-width: 68ch; }
+  li { margin-bottom: 6px; }
+  code { font-family: var(--mono); font-size: .86em; background: var(--accent-soft); color: var(--accent); padding: 1px 5px; border-radius: 4px; }
+  a { color: var(--accent); }
+
+  .card { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 20px; }
+  .card h3 { margin-top: 0; }
+  .card p { font-size: 14px; color: var(--ink-soft); margin: 0; }
+  .card ul { margin-bottom: 0; font-size: 14px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+
+  .tablewrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--card); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; min-width: 460px; }
+  th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-faint); font-weight: 600; background: var(--paper); }
+  tbody tr:last-child td { border-bottom: none; }
+  td.mono, .num-col { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+  .chip {
+    display: inline-block; font-family: var(--mono); font-size: 10.5px; letter-spacing: .06em;
+    text-transform: uppercase; padding: 2px 7px; border-radius: 4px; white-space: nowrap;
+  }
+  .chip.ok   { background: var(--accent-soft); color: var(--accent); }
+  .chip.warn { background: var(--flag-soft); color: var(--flag); }
+  .chip.stop { background: var(--stop-soft); color: var(--stop); }
+
+  .note { border-left: 3px solid var(--flag); background: var(--flag-soft); padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 16px 0; }
+  .note p { margin: 0; max-width: none; font-size: 14.5px; }
+  .note strong { color: var(--flag); }
+
+  .flow { display: flex; flex-direction: column; margin: 18px 0 22px; counter-reset: step; }
+  .step { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 14px; }
+  .step .rail { display: flex; flex-direction: column; align-items: center; }
+  .step .dot {
+    width: 26px; height: 26px; border-radius: 50%; background: var(--card); border: 1.5px solid var(--accent);
+    color: var(--accent); font-family: var(--mono); font-size: 11px; display: grid; place-items: center;
+    flex: none; counter-increment: step;
+  }
+  .step .dot::before { content: counter(step); }
+  .step .line { width: 1.5px; flex: 1; background: var(--rule); min-height: 10px; }
+  .step:last-child .line { display: none; }
+  .step .body { padding-bottom: 16px; }
+  .step .body h4 { margin: 3px 0 4px; font-size: 14.5px; font-weight: 600; }
+  .step .body p { margin: 0; font-size: 14px; color: var(--ink-soft); max-width: 64ch; }
+  .step.gate .dot { border-color: var(--flag); color: var(--flag); }
+  .step.gate .body h4 { color: var(--flag); }
+
+  footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--ink-faint); }
+  footer p { max-width: 80ch; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none; transition: none; } }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <header class="masthead">
+    <p class="kicker">Engineering reference &middot; 4CECloud Labs</p>
+    <h1>ResolveNow AMS reference</h1>
+    <p class="standfirst">A multi-agent system that triages Salesforce support tickets raised in Jira, plans a fix, gets human approval where the change is risky, executes it, and verifies the result before closing the ticket.</p>
+    <div class="meta-row">
+      <span>Compiled 21 Dec 2026</span>
+      <span>Source: working tree, Agentic_Ops branch</span>
+      <span>313 backend tests passing</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="toc" aria-label="Contents">
+      <p>Contents</p>
+      <ol>
+        <li><a href="#overview">Project overview</a></li>
+        <li><a href="#capabilities">Capabilities</a></li>
+        <li><a href="#architecture">Architecture</a></li>
+        <li><a href="#workflow">Workflow</a></li>
+        <li><a href="#llm">LLM</a></li>
+        <li><a href="#framework">Framework</a></li>
+        <li><a href="#stack">Backend &amp; frontend</a></li>
+        <li><a href="#database">Database</a></li>
+        <li><a href="#rag">Retrieval</a></li>
+        <li><a href="#memory">Memory</a></li>
+        <li><a href="#integrations">Integrations</a></li>
+        <li><a href="#readiness">Readiness notes</a></li>
+      </ol>
+    </nav>
+
+    <main>
+
+      <section id="overview">
+        <h2><span class="num">01</span> Project overview</h2>
+        <p class="lede">Salesforce application managed services is dominated by repetitive, low-complexity requests. The platform takes those off the queue without letting an agent make an unreviewed change to a production org.</p>
+        <p>A support request arrives as a Jira issue. Historically a person reads it, finds the user in Salesforce, works out which permission set or field is involved, makes the change, checks it took effect, and writes back to the ticket. The volume is high and the work is formulaic, but the blast radius is real: the same hands that reset a password can grant <code>Modify All Data</code>.</p>
+        <p>The platform automates that loop under a tiered safety model. Low-risk work runs unattended. Anything that changes entitlements, schema or production data stops at a human approval gate. Genuinely complex work is escalated to an engineer with a diagnostic package attached rather than attempted.</p>
+        <div class="grid-2" style="margin-top:18px">
+          <div class="card">
+            <h3>Tier 1 &mdash; autonomous</h3>
+            <p>Low security risk, one or two API steps. The specialist executes, reads the result back from Salesforce, and posts the outcome to Jira. No human touch.</p>
+          </div>
+          <div class="card">
+            <h3>Tier 2 &mdash; approval gate</h3>
+            <p>Entitlement changes, schema DDL, bulk operations. A plan is produced and frozen by hash, an approver is identified, and nothing runs until a named person agrees.</p>
+          </div>
+          <div class="card">
+            <h3>Tier 3 &mdash; escalation</h3>
+            <p>Apex defects, cross-org migrations, architectural change. Routed to a person with root-cause analysis, stack traces and a proposed patch as supporting material.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="capabilities">
+        <h2><span class="num">02</span> Agent capabilities</h2>
+        <p class="lede">Tickets are classified into seven clusters and twenty-four sub-types. Each sub-type names the specialist that handles it and the tier it defaults to.</p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Cluster</th><th>Sub-types</th><th>Specialist</th></tr></thead>
+            <tbody>
+              <tr><td>1 &middot; Identity &amp; access</td><td>Password reset, permission sets, offboarding, reactivation, licence allocation, general lifecycle</td><td class="mono">IdentityAccessAgent</td></tr>
+              <tr><td>2 &middot; Schema &amp; customisation</td><td>Custom field DDL, custom objects, validation rules, general CRM configuration</td><td class="mono">SchemaAdminAgent</td></tr>
+              <tr><td>3 &middot; Data operations</td><td>Cycle plan ingestion, bulk spreadsheet reconciliation, relational data loading</td><td class="mono">DataLoaderAgent</td></tr>
+              <tr><td>4 &middot; Infrastructure</td><td>Single sign-on, certificate rotation, sandbox operations</td><td class="mono">InfraCertAgent</td></tr>
+              <tr><td>5 &middot; Middleware</td><td>Enterprise synchronisation, change data capture</td><td class="mono">SfdcSyncAgent</td></tr>
+              <tr><td>6 &middot; Diagnostics &amp; code</td><td>Apex runtime traces, application diagnostics, repository bug fixes, feature development</td><td class="mono">AppFeatureAgent<br>CodeEngineeringAgent</td></tr>
+              <tr><td>7 &middot; Reporting</td><td>Executive dashboards, BI extracts</td><td class="mono">ReportingAgent</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Beyond ticket resolution</h3>
+        <ul>
+          <li><strong>Code engineering.</strong> Reads the GitHub repository mapped to the Jira project, proposes exact-match patches verified against the real file, runs them in a disposable sandbox, and opens a pull request. It never merges.</li>
+          <li><strong>Solution Guide.</strong> A plain-language manual for resolving the ticket by hand, written by the model and then checked against the ticket by a second pass.</li>
+          <li><strong>Approval routing.</strong> Approvers are resolved from the connected Salesforce org and Jira project at request time, emailed a link addressed to them, and verified again at the moment they decide.</li>
+          <li><strong>Effort benchmarking.</strong> Predicts human and agent effort per ticket from a trained gradient-boosted model, and tracks predictions against outcomes.</li>
+        </ul>
+      </section>
+
+      <section id="architecture">
+        <h2><span class="num">03</span> Agent architecture</h2>
+        <p class="lede">Multi-agent. A coordinator classifies and routes; a pool of specialists executes within its own domain. There is no peer-to-peer negotiation between specialists.</p>
+        <p>The topology is a supervisor pattern. <code>CoordinatorAgent</code> owns the lifecycle of a ticket and is the only component that decides what happens to it. <code>AgentOrchestrator</code> is a thin dispatch layer in front of it. Specialists are invoked, return a structured result, and do not call one another.</p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Component</th><th>Role</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">CoordinatorAgent</td><td>Owns the ticket. Classifies, routes by tier, gates on approval, triggers execution, reports back to Jira.</td></tr>
+              <tr><td class="mono">TicketClassifier</td><td>Three-basis scoring: security risk, agent effort, human-effort optimisation. Produces cluster, sub-type, tier and specialist.</td></tr>
+              <tr><td class="mono">AgentOrchestrator</td><td>Entry point, and executor of approved plans.</td></tr>
+              <tr><td class="mono">ClaudeAgentService</td><td>The tool-use loop. Inspects the org with read tools before proposing a plan.</td></tr>
+              <tr><td class="mono">Specialist pool</td><td>Identity, schema, data ops, data loader, app feature, code engineering, infra and certificates, SFDC sync, reporting.</td></tr>
+              <tr><td class="mono">Policy engine</td><td>Cross-cutting. Evaluates every proposed tool call against org rules and returns allow, deny or require-approval.</td></tr>
+              <tr><td class="mono">LogSanitizerAgent</td><td>Strips sensitive values from material before it reaches the model or a log.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="note"><p><strong>Evaluation note.</strong> Classification and execution are separable. The classifier can be measured on its own against labelled historical tickets, and a replay harness already exists at <code>tests/evals/test_l1_ticket_replay.py</code>.</p></div>
+      </section>
+
+      <section id="workflow">
+        <h2><span class="num">04</span> Workflow</h2>
+        <p class="lede">From a Jira webhook to a resolved ticket. The approval gate is the only point where the chain waits on a person.</p>
+        <div class="flow">
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Ingestion</h4><p>A Jira webhook fires on issue creation, or an operator presses Run on the ticket. The payload signature is verified with HMAC before anything is read.</p></div></div>
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Interpretation</h4><p>The access extractor reads the request. If anything that would change the outcome is unclear, the agent asks the requester on the ticket and stops. Nothing is guessed.</p></div></div>
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Classification</h4><p>Three-basis scoring assigns cluster, sub-type, tier and specialist, using project context and the historical corpus.</p></div></div>
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Resolution against the live org</h4><p>The target user, permission sets, licences and records are resolved in Salesforce. Missing or ambiguous records are recorded rather than assumed.</p></div></div>
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Planning</h4><p>A concrete operation list is built with a before-state and an expected after-state. The policy engine evaluates every operation and sets the tier.</p></div></div>
+          <div class="step gate"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Approval gate</h4><p>The plan is frozen under a SHA-256 hash. Approvers are resolved from the connected systems and emailed a link addressed to them. The requester can never approve their own request, and authority is re-checked at the moment of the decision.</p></div></div>
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Execution</h4><p>On approval the work is queued rather than run inline. Operations go through the policy-guarded tool gateway, each keyed for idempotency.</p></div></div>
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Read-back verification</h4><p>The resulting state is queried back from Salesforce and compared with the expected after-state. Success is claimed only when they match.</p></div></div>
+          <div class="step"><div class="rail"><div class="dot"></div><div class="line"></div></div><div class="body">
+            <h4>Reporting and close</h4><p>Verified: Jira moves to Resolved with an audit comment, and the requester is emailed what changed. Unverified: the ticket moves to Needs Human with the reason, and nothing is claimed as done.</p></div></div>
+        </div>
+        <p>For code tickets the middle of this chain differs. The agent reads the mapped repository, proposes patches, runs them in a disposable sandbox under a command allowlist, validates the diff against the approved file scope, and opens a pull request for review.</p>
+      </section>
+
+      <section id="llm">
+        <h2><span class="num">05</span> LLM</h2>
+        <p class="lede">Anthropic Claude throughout. No other model provider appears anywhere in the codebase.</p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Setting</th><th>Model</th><th>Used for</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">ANTHROPIC_MODEL</td><td class="mono">claude-sonnet-5-5</td><td>Default for all reasoning</td></tr>
+              <tr><td class="mono">MODEL_AGENT</td><td class="mono">claude-sonnet-5-5</td><td>Planning, execution, code analysis</td></tr>
+              <tr><td class="mono">MODEL_FAST</td><td class="mono">claude-haiku-5-5</td><td>Classification, extraction, header mapping, the guide verifier</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>settings.model_for_step()</code> chooses per step, so cheap work does not run on the expensive model. Every call goes through a resilience layer with bounded retries and exponential backoff, a fallback to the fast model when the primary keeps failing, and a circuit breaker that stops calling an API that is down. When the model cannot be reached, a ticket is deferred and retried rather than processed on a guess.</p>
+        <div class="note"><p><strong>Version discrepancy.</strong> <code>requirements.txt</code> pins <code>anthropic==0.34.0</code>, but the local development environment has 1.4.0 installed, and the two differ in accepted parameters. Pin this deliberately before deploying.</p></div>
+      </section>
+
+      <section id="framework">
+        <h2><span class="num">06</span> Framework</h2>
+        <p class="lede">No agent framework. The loop is written directly against the Anthropic Messages API.</p>
+        <p>There is no LangChain, LlamaIndex, CrewAI or AutoGen in this project. <code>ClaudeAgentService</code> implements a tool-use loop by hand: send the ticket with a tool manifest, execute any <code>tool_use</code> blocks the model returns, append the results, and repeat to a ceiling of ten turns. The loop ends when the model emits a terminal <code>propose_plan</code> call.</p>
+        <p>Tools are organised into four internal registries, described to the model as MCP-style servers. They are in-process Python, not separate MCP processes over stdio or HTTP.</p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Registry</th><th class="num-col">Tools</th><th>Covers</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">jira_mcp_service</td><td class="num-col">10</td><td>Issues, comments, transitions, attachments, project listing</td></tr>
+              <tr><td class="mono">salesforce_mcp_service</td><td class="num-col">11</td><td>SOQL, records, schema describe, DDL, bulk upsert and delete</td></tr>
+              <tr><td class="mono">ops_mcp_service</td><td class="num-col">11</td><td>User lifecycle, permission sets, licences, spreadsheet loading</td></tr>
+              <tr><td class="mono">federated_mcp_service</td><td class="num-col">8</td><td>Confluence, SharePoint, repository reads, sheet parsing</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Structured output is enforced with Pydantic v2 models rather than free-text parsing, and every write tool is gated by the policy engine before it runs.</p>
+      </section>
+
+      <section id="stack">
+        <h2><span class="num">07</span> Backend and frontend</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Backend</h3>
+            <ul>
+              <li>Python 3.11 in the container</li>
+              <li>FastAPI 0.115, Uvicorn 0.30</li>
+              <li>Pydantic 2.8 with pydantic-settings</li>
+              <li>SQLAlchemy 2.0 async with asyncpg</li>
+              <li>Alembic 1.13, seven migrations</li>
+              <li>simple-salesforce 1.12, httpx 0.27</li>
+              <li>PyJWT and bcrypt for sign-in</li>
+              <li>pandas 2.2 for spreadsheet work</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Frontend</h3>
+            <ul>
+              <li>React 18.3 with React Router 6.26</li>
+              <li>Vite 5.4 build, nginx serves the bundle</li>
+              <li>Tailwind CSS 3.4</li>
+              <li>lucide-react icons</li>
+              <li>Server-sent events for live run updates</li>
+              <li>Session held in an httpOnly cookie</li>
+            </ul>
+          </div>
+        </div>
+        <p style="margin-top:16px">Sixteen API routers sit under <code>/api/v1</code>. The console covers the ticket queue, a resolution workspace, approvals, agent operations, audit history, effort benchmarking, GitHub integration and console accounts.</p>
+        <div class="note"><p><strong>Deployment note.</strong> The frontend bundle is baked into its image at build time, with no bind mount, so source changes need an image rebuild rather than a container restart. The same applies to environment variables: <code>docker compose restart</code> reuses the environment captured when the container was created.</p></div>
+      </section>
+
+      <section id="database">
+        <h2><span class="num">08</span> Database and storage</h2>
+        <p class="lede">PostgreSQL is the system of record, with Redis for queueing. A significant amount of operational state still lives in JSON files on a volume.</p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Store</th><th>Version</th><th>Holds</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr><td>PostgreSQL</td><td class="mono">16.4</td><td>30 tables: tenants, projects, tickets, agent runs, approvals, GitHub installations, engineering plans, code execution tasks, benchmarks, users, email outbox, guide cache</td><td><span class="chip ok">In use</span></td></tr>
+              <tr><td>Redis</td><td class="mono">7.2</td><td>Job queue and per-ticket execution locks</td><td><span class="chip ok">In use</span></td></tr>
+              <tr><td>Qdrant</td><td class="mono">1.11</td><td>Provisioned in compose, but touched only by an offline ingest script and a health probe</td><td><span class="chip warn">Not used at runtime</span></td></tr>
+              <tr><td>JSON on disk</td><td class="mono">&mdash;</td><td>Agent runs, approval store, notifications, effort benchmarks, episodic memory</td><td><span class="chip stop">Blocks scale-out</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The schema is created at startup by <code>Base.metadata.create_all</code> plus hand-written <code>ALTER TABLE ... IF NOT EXISTS</code> statements. Alembic migrations exist and form a single consistent head, but nothing runs them automatically.</p>
+        <div class="note"><p><strong>AWS blocker.</strong> The JSON-file stores are per-process and written last-writer-wins. With more than one worker or task they will diverge and lose approvals. These need to move into PostgreSQL before horizontal scaling.</p></div>
+      </section>
+
+      <section id="rag">
+        <h2><span class="num">09</span> Retrieval</h2>
+        <p class="lede">There is no vector search at runtime. Retrieval is keyword overlap scoring over a corpus held in memory.</p>
+        <p>Although Qdrant is provisioned, no runtime path queries it. <code>GoldenKBService</code> loads a 15.3 MB JSON corpus into process memory and scores candidates by weighted term overlap across the title, the root-cause text and an <code>embedding_text</code> field, which is a plain concatenation rather than a vector.</p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Corpus</th><th class="num-col">Records</th><th>Content</th></tr></thead>
+            <tbody>
+              <tr><td>Twin tickets</td><td class="num-col">4,340</td><td>Historical resolved tickets with root-cause analysis, drawn from the ABSA Banking, Clarien and Wiley datasets</td></tr>
+              <tr><td>ITSM runbooks</td><td class="num-col">4,158</td><td>Operational procedures</td></tr>
+              <tr><td>Jira resolutions</td><td class="num-col">182</td><td>Resolution narratives</td></tr>
+              <tr><td>Cluster playbooks</td><td class="num-col">7</td><td>Per-cluster handling guidance</td></tr>
+              <tr><td>YAML playbooks</td><td class="num-col">15</td><td>Versioned procedures with required tools, approver roles and risk tier</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>A separate federated layer reads Confluence, SharePoint and GitHub on demand without copying content into a store. Domain guidance for the Solution Guide lives in an editable Markdown file injected into the prompt, so procedures can be corrected without a code change.</p>
+        <div class="note"><p><strong>Evaluation note.</strong> Retrieval quality is a strong candidate for measurement. Keyword overlap has no notion of synonymy, so a ticket phrased differently from its historical twin will not match it. The corpus and the embedding text are already in place if you want to move to real embeddings.</p></div>
+      </section>
+
+      <section id="memory">
+        <h2><span class="num">10</span> Memory</h2>
+        <p class="lede">Within a run, conversation state is a message list. Across runs there is episodic storage, but no semantic recall.</p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Layer</th><th>Scope</th><th>Where it lives</th></tr></thead>
+            <tbody>
+              <tr><td>Tool-use conversation</td><td>One run, ten turns maximum</td><td>In-process list, discarded afterwards</td></tr>
+              <tr><td>Ephemeral session cache</td><td>One ticket session</td><td>In-process, purged explicitly in a <code>finally</code> block</td></tr>
+              <tr><td>Episodic trajectories</td><td>Across runs</td><td>JSON file; written on resolution, read only by the reporting agent</td></tr>
+              <tr><td>Guide cache</td><td>Across restarts</td><td>PostgreSQL, keyed by a hash of the ticket content</td></tr>
+              <tr><td>Licence compatibility notes</td><td>Per Salesforce org</td><td>PostgreSQL; learns what the org accepts or refuses</td></tr>
+              <tr><td>Agent run history</td><td>Across restarts</td><td>JSON file, capped at 200 runs and deduplicated per ticket</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>There is no conversational memory between tickets and no semantic retrieval over past interactions. The closest thing is the twin-ticket corpus, which is a static historical dataset rather than accumulated experience. Episodic trajectories are written but barely consumed.</p>
+      </section>
+
+      <section id="integrations">
+        <h2><span class="num">11</span> Integrations</h2>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>System</th><th>Mechanism</th><th>Used for</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr><td>Jira Cloud</td><td>REST v3, Basic auth, HMAC webhooks</td><td>Ticket intake, comments, transitions, attachments, approver mentions</td><td><span class="chip ok">Live</span></td></tr>
+              <tr><td>Salesforce</td><td>simple-salesforce; REST, Tooling and Metadata APIs</td><td>Users, permission sets, licences, schema DDL, records, Apex debug logs</td><td><span class="chip ok">Live</span></td></tr>
+              <tr><td>GitHub</td><td>GitHub App with per-tenant installation tokens</td><td>Repository reads, branches, commits, pull requests, CI status</td><td><span class="chip ok">Live</span></td></tr>
+              <tr><td>Anthropic</td><td>Messages API with tool use</td><td>All model reasoning</td><td><span class="chip ok">Live</span></td></tr>
+              <tr><td>SMTP</td><td>Outbox table drained by a retrying worker</td><td>Approval requests and outcomes, sent on behalf of the requester</td><td><span class="chip ok">Live, Gmail for testing</span></td></tr>
+              <tr><td>Confluence</td><td>REST with CQL search</td><td>Federated knowledge lookup</td><td><span class="chip warn">Configurable, unset</span></td></tr>
+              <tr><td>SharePoint</td><td>Microsoft Graph</td><td>Federated document lookup</td><td><span class="chip warn">Configurable, unset</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Salesforce and Jira are currently single global connections configured from environment variables. GitHub is already multi-tenant through installation records, which is the pattern the other two would need to follow for a hosted multi-customer deployment.</p>
+      </section>
+
+      <section id="readiness">
+        <h2><span class="num">12</span> Readiness notes</h2>
+        <p class="lede">Collected from a code audit and from running the system end to end against the connected org. These are the items most likely to matter for evaluation and for an AWS deployment.</p>
+        <h3>Before deploying</h3>
+        <ul>
+          <li><strong>Credentials in git history.</strong> Live Anthropic, Jira and Salesforce keys were committed in <code>.env</code> and <code>.env.backup</code> across several commits. Rotate them and purge the history before the repository goes anywhere.</li>
+          <li><strong>File-based state.</strong> Approvals, run history and notifications on local JSON will not survive more than one task. Move them to PostgreSQL.</li>
+          <li><strong>Blocking calls on the event loop.</strong> Roughly 109 Salesforce call sites run synchronously inside async handlers. Under load this stalls unrelated requests; it was observed adding 27 seconds to an endpoint that only reads the database.</li>
+          <li><strong>Single global Salesforce and Jira connections.</strong> Adequate for one customer, not for a hosted service.</li>
+          <li><strong>Mock-mode gating.</strong> <code>ALLOW_MOCKS</code> previously suppressed both schema creation and the job queue worker. Both are fixed, but other paths that branch on it are worth auditing.</li>
+        </ul>
+        <h3>Open security items</h3>
+        <ul>
+          <li>SOQL injection on several paths, including one that feeds a bulk delete.</li>
+          <li>Several endpoints hardcode <code>env="sandbox"</code> and the caller as their own approver, which bypasses production policy gates.</li>
+          <li>GitHub installations can be registered cross-tenant without verifying the installing user.</li>
+          <li>The execution sandbox allows <code>python</code>, <code>pip</code> and <code>npm</code>, which run repository code as the backend user.</li>
+        </ul>
+        <h3>Good footing for evaluation</h3>
+        <ul>
+          <li>313 backend tests pass, including an L1 ticket replay harness.</li>
+          <li>4,340 labelled historical tickets make a ready-made classification evaluation set.</li>
+          <li>Effort prediction already tracks predicted against actual outcomes.</li>
+          <li>Approval decisions, plan hashes and execution results are recorded with audit events.</li>
+        </ul>
+      </section>
+
+      <footer>
+        <p>Compiled from the working tree on 21 December 2026. Counts and versions were read from source, configuration and the running containers rather than from documentation. Items flagged as caveats were observed during a live end-to-end run against the connected Salesforce org and Jira site.</p>
+      </footer>
+
+    </main>
+  </div>
+</div>
+</body>
+</html>

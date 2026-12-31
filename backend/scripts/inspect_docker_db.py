@@ -16,4 +16,7 @@ async def main():
             print("Sample Ticket Keys:", [t.id for t in tix[:5]])
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     asyncio.run(main())

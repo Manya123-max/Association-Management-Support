@@ -1,8 +1,9 @@
-import os
 import json
 import logging
 from typing import Dict, Any, Optional, List
 from pathlib import Path
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("project_context_service")
 logger.setLevel(logging.INFO)
@@ -18,7 +19,7 @@ class ProjectContextService:
         if projects_root_dir is None:
             # Default to backend/projects directory relative to backend app
             base_dir = Path(__file__).resolve().parent.parent.parent
-            self.projects_dir = base_dir / "projects"
+            self.projects_dir = base_dir / "projects" if is_default_tenant() else Path(company_dir("projects"))
         else:
             self.projects_dir = Path(projects_root_dir)
 
@@ -55,7 +56,7 @@ class ProjectContextService:
 
     def resolve_project_id(self, key_or_id: str) -> str:
         """
-        Resolves a Jira issue key (e.g. 'KAN-104' -> 'KAN') 
+        Resolves a Jira issue key (e.g. 'KAN-104' -> 'KAN')
         or project key to a valid project_id/jira_project_key.
         """
         if not key_or_id:
@@ -87,7 +88,7 @@ class ProjectContextService:
             from app.db.session import SyncSessionLocal
             from app.models.db_models import ProjectConfig
             from sqlalchemy import select
-            
+
             with SyncSessionLocal() as session:
                 stmt = select(ProjectConfig).where(
                     (ProjectConfig.jira_project_key == clean_key) | (ProjectConfig.jira_project_key == project_id)
@@ -105,8 +106,8 @@ class ProjectContextService:
                             sf_url = salesforce_service.base_lightning_url
                         elif salesforce_service.base_url:
                             sf_url = salesforce_service.base_url
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/project_context_service.py', 107, _exc)
 
                     config = {
                         "project_id": project_id,
@@ -135,8 +136,8 @@ class ProjectContextService:
                 sf_url = salesforce_service.base_lightning_url
             elif salesforce_service.base_url:
                 sf_url = salesforce_service.base_url
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/project_context_service.py', 137, _exc)
 
         config = dict(self._projects_cache.get(project_id, {}))
         if not config:
@@ -148,7 +149,7 @@ class ProjectContextService:
                     "org_id": getattr(salesforce_service, 'org_id', 'SFDC_LIVE_ORG'),
                     "instance_url": sf_url,
                     "api_version": "59.0",
-                    "sandbox_mode": True
+                    "sandbox_mode": False
                 },
                 "security_policies": {"password_min_length": 8, "require_approval_for_ddl": True},
                 "licenses": {"total_user_licenses": 50, "allocated_user_licenses": 35},
@@ -191,4 +192,4 @@ class ProjectContextService:
         ]
 
 # Global Singleton Instance
-project_context_service = ProjectContextService()
+project_context_service = PerTenant(ProjectContextService)

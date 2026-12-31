@@ -1,0 +1,33 @@
+{
+    email {$ACME_EMAIL:admin@example.com}
+}
+
+{$AMS_DOMAIN:localhost} {
+    encode gzip zstd
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # Proxy API and live Server-Sent Events (/api/v1/events/stream) without response buffering
+    handle /api/* {
+        reverse_proxy cms-backend:8000 {
+            flush_interval -1
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            transport http {
+                read_timeout 86400s
+                write_timeout 86400s
+            }
+        }
+    }
+
+    # Everything else serves the built React console via internal nginx
+    handle {
+        reverse_proxy cms-frontend:80
+    }
+}

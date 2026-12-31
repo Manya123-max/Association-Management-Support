@@ -6,11 +6,10 @@ Deterministically assembles multi-store operational guidance:
 - Agent Execution Telemetry (autonomous duration estimates)
 - Similar Historical Tickets Reference
 """
-import os
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import numpy as np
 
 from app.models.playbook_models import (
@@ -22,6 +21,7 @@ from app.models.playbook_models import (
 )
 from app.services.playbook_service import playbook_service
 from app.services.jira_service import jira_service
+from app.core.tenant_context import PerTenant, current_tenant, is_default_tenant
 
 logger = logging.getLogger("resolution_guidance_service")
 logger.setLevel(logging.INFO)
@@ -43,7 +43,8 @@ class ResolutionGuidanceService:
         if self._historical_cache is not None:
             return self._historical_cache
 
-        if self._fallback_kb_path.exists():
+        # These are past tickets of the first company's clients.
+        if is_default_tenant() and self._fallback_kb_path.exists():
             try:
                 with open(self._fallback_kb_path, "r", encoding="utf-8") as f:
                     self._historical_cache = json.load(f)
@@ -64,7 +65,7 @@ class ResolutionGuidanceService:
         """
         data = self._get_historical_data()
         jira_tickets = data.get("jira_resolution_kb", [])
-        
+
         turnaround_values = []
         matching_tickets = []
         cat_lower = (task_category or "").lower()
@@ -207,6 +208,42 @@ class ResolutionGuidanceService:
             )
         )
 
+        # Optional Apex Code Context & Diagnosis (if enabled and relevant)
+        apex_context_dict = None
+        apex_diagnosis_dict = None
+        from app.config import settings
+        apex_res = None
+
+        if getattr(settings, "apex_code_intelligence_enabled", False):
+            try:
+                from app.services.code_engineering import apex_code_context_service
+                apex_res = await apex_code_context_service.investigate_ticket(
+                    ticket_id=clean_key,
+                    ticket_context=ticket_data or {"summary": summary, "description": description, "task_category": task_category}
+                )
+                apex_context_dict = apex_res.model_dump()
+            except Exception as e:
+                logger.info(f"Could not assemble Apex code context for guidance: {e}")
+
+        if getattr(settings, "apex_diagnosis_enabled", False):
+            try:
+                from app.services.code_engineering import apex_diagnosis_engine
+                diagnosis_res = await apex_diagnosis_engine.diagnose_ticket(
+                    ticket_id=clean_key,
+                    ticket_context=ticket_data or {"summary": summary, "description": description, "task_category": task_category},
+                    tenant_id=current_tenant(),
+                    analysis_result=apex_res,
+                    historical_context={"similar_tickets": stats.get("similar", [])},
+                    include_runtime=getattr(settings, "salesforce_runtime_intelligence_enabled", False)
+                )
+                apex_diagnosis_dict = diagnosis_res.model_dump()
+                if diagnosis_res.diagnosis_status == "completed" and diagnosis_res.primary_hypothesis and not playbook_matched:
+                    explanation = f"Apex Diagnosis: {diagnosis_res.problem_interpretation} (Primary cause: {diagnosis_res.primary_hypothesis.title})"
+                    if diagnosis_res.diagnostic_plan:
+                        steps = [f"{s.step}. {s.action}" for s in diagnosis_res.diagnostic_plan]
+            except Exception as e:
+                logger.info(f"Could not assemble Apex diagnosis for guidance: {e}")
+
         return ResolutionGuidanceResponse(
             ticket_key=clean_key,
             project_key=project_key,
@@ -221,9 +258,10 @@ class ResolutionGuidanceService:
             approver_roles=approver_roles,
             timing_estimation=timing,
             similar_tickets=similar_refs,
-            confidence_score=0.95 if playbook_matched else 0.70
+            confidence_score=0.95 if playbook_matched else 0.70,
+            apex_code_context=apex_context_dict,
+            apex_diagnosis=apex_diagnosis_dict
         )
 
 
-resolution_guidance_service = ResolutionGuidanceService()
-
+resolution_guidance_service = PerTenant(ResolutionGuidanceService)

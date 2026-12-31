@@ -1,33 +1,264 @@
 import logging
+import re
 from typing import Dict, Any, Optional, List
 from app.config import settings
+from app.core.salesforce_hosts import login_host
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("salesforce_service")
 logger.setLevel(logging.INFO)
+
+
+def _escape_soql_literal(val: str) -> str:
+    """Escape a string literal for safe SOQL single-quoted interpolation."""
+    if val is None:
+        return ""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", str(val))
+    return cleaned.replace("\\", "\\\\").replace("'", "\\'")
 
 
 class SalesforceNotConnected(RuntimeError):
     """Raised when Salesforce API connection is unavailable and mock mode is disabled."""
     pass
 
+class _NoEnv:
+    """Stands in for the settings where the .env login must not be used."""
+
+    def __getattr__(self, name: str) -> str:
+        return ""
+
+
 class SalesforceService:
-    def __init__(self):
+    def __init__(self, use_env: bool = True):
+        # Only the first company may fall back to the .env login.
+        self._env: Any = settings if use_env else _NoEnv()
         self.sf = None
         self._connected = False
         self._last_oauth_error: Dict = {}   # Stores the real Salesforce error from the last failed token request
+        self._runtime_instance_url: Optional[str] = None
+        self._runtime_access_token: Optional[str] = None
+        self._runtime_refresh_token: Optional[str] = None
+        self._runtime_env: Optional[str] = None
+        self._runtime_tenant_id: str = "tenant_default"
+        self._connection_id: Optional[str] = None
+        self._connection_key: Optional[str] = None
+        self._org_is_sandbox: Optional[bool] = None
+        self._org_id: Optional[str] = None
+
+    @staticmethod
+    def _is_timeout_or_network_error(err: Exception) -> bool:
+        if isinstance(err, TimeoutError):
+            return True
+        msg = str(err or "").lower()
+        return any(tok in msg for tok in ("timeout", "timed out", "readtimeout", "connecttimeout", "connection aborted", "remote end closed"))
+
+    def _record_exists_after_write_error(
+        self,
+        obj_api: str,
+        clean_rec: Dict[str, Any],
+        raw_rec: Dict[str, Any],
+        upsert_field: Optional[str] = None,
+    ) -> Optional[tuple]:
+        """Check Salesforce current state before retrying a write (especially after timeout)."""
+        if not self.sf or not self._connected:
+            return None
+        candidates = []
+        if upsert_field and (clean_rec.get(upsert_field) or raw_rec.get(upsert_field)):
+            candidates.append((upsert_field, clean_rec.get(upsert_field) or raw_rec.get(upsert_field)))
+        for key in ("External_Id__c", "Name", "Subject"):
+            val = clean_rec.get(key) or raw_rec.get(key)
+            if val and not any(k == key for k, _ in candidates):
+                candidates.append((key, val))
+
+        for field_name, val in candidates:
+            try:
+                escaped = _escape_soql_literal(str(val))
+                res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {field_name} = '{escaped}' LIMIT 1")
+                recs = (res or {}).get("records") or []
+                if recs and recs[0].get("Id"):
+                    return (recs[0]["Id"], "verified_existing")
+            except Exception as q_err:
+                logger.debug(f"[SF State Check] Lookup skipped for {obj_api}.{field_name}: {q_err}")
+        return None
+
+    def set_connected_org_metadata(
+        self,
+        org_id: Optional[str] = None,
+        is_sandbox: Optional[bool] = None,
+        instance_url: Optional[str] = None,
+    ) -> None:
+        """Record authoritative Salesforce Organization identity and sandbox flag."""
+        if org_id is not None:
+            self._org_id = org_id
+        if is_sandbox is not None:
+            self._org_is_sandbox = bool(is_sandbox)
+        if instance_url:
+            self._runtime_instance_url = instance_url
+
+    def get_policy_environment(self) -> str:
+        """
+        Derive policy environment ('sandbox' or 'production') from the connected org.
+        Unknown or unverified org always resolves to 'production' (fail-closed).
+        """
+        if self._org_is_sandbox is True:
+            return "sandbox"
+        if self._org_is_sandbox is False:
+            return "production"
+
+        if not self.is_configured() and not self._runtime_instance_url and self._runtime_env is None:
+            return "production"
+
+        inst = (
+            self._runtime_instance_url
+            or (getattr(self.sf, "sf_instance", None) if self.sf else None)
+            or ""
+        ).lower()
+        if ".sandbox." in inst or re.search(r"(^|[./])cs\d+\.salesforce\.com", inst):
+            return "sandbox"
+
+        if self._runtime_env in ("sandbox", "production"):
+            return self._runtime_env
+
+        if self.is_configured() and (self._env.sf_domain or "").strip().lower() == "test":
+            return "sandbox"
+
+        return "production"
+
+    def set_runtime_oauth(
+        self,
+        instance_url: str,
+        access_token: str,
+        refresh_token: Optional[str] = None,
+        env: Optional[str] = None,
+        tenant_id: str = "tenant_default",
+        connection_id: Optional[str] = None,
+        connection_key: Optional[str] = None,
+    ) -> bool:
+        """Bind active OAuth Web Server session credentials for Salesforce API calls."""
+        from simple_salesforce import Salesforce
+        self._runtime_instance_url = instance_url
+        self._runtime_access_token = access_token
+        # Always replaced, so one org's refresh token or id is never used for another.
+        self._runtime_refresh_token = refresh_token
+        self._org_id = None
+        self._connection_id = connection_id
+        self._connection_key = connection_key
+        clean_env = (env or "").strip().lower()
+        self._runtime_env = clean_env if clean_env in ("sandbox", "production") else None
+        if clean_env == "sandbox" or ".sandbox." in (instance_url or "").lower():
+            self._org_is_sandbox = True
+        elif clean_env == "production":
+            self._org_is_sandbox = False
+        else:
+            self._org_is_sandbox = None
+        self._runtime_tenant_id = tenant_id or "tenant_default"
+        self.sf = Salesforce(
+            instance_url=instance_url,
+            session_id=access_token,
+            version="60.0"
+        )
+        self._connected = True
+        self._last_oauth_error = {}
+        return True
+
+    def clear_runtime_oauth(self) -> None:
+        """Reset cached OAuth session so subsequent calls re-evaluate DB or .env credentials."""
+        self._runtime_instance_url = None
+        self._runtime_access_token = None
+        self._runtime_refresh_token = None
+        self._runtime_env = None
+        self._org_is_sandbox = None
+        self._org_id = None
+        self._connection_id = None
+        self._connection_key = None
+        self.sf = None
+        self._connected = False
+
+    @property
+    def connection_key(self) -> Optional[str]:
+        """Identifies the saved org in use, or None for the .env credentials."""
+        return self._connection_key
+
+    def refresh_runtime_oauth(self) -> bool:
+        """
+        Exchanges the stored OAuth refresh_token for a new access_token and persists
+        the encrypted refreshed token back to platform_connections.
+        """
+        if not self._runtime_refresh_token or not settings.sf_client_id or not settings.sf_client_secret:
+            return False
+
+        import httpx
+        from simple_salesforce import Salesforce
+
+        token_host = login_host(self.get_policy_environment(), self._runtime_instance_url)
+        token_url = f"https://{token_host}/services/oauth2/token"
+        connection_id = self._connection_id
+        try:
+            with httpx.Client(timeout=12.0) as client:
+                res = client.post(
+                    token_url,
+                    data={
+                        "grant_type": "refresh_token",
+                        "client_id": settings.sf_client_id.strip(),
+                        "client_secret": settings.sf_client_secret.strip(),
+                        "refresh_token": self._runtime_refresh_token,
+                    },
+                )
+            if res.status_code != 200:
+                logger.warning(f"Salesforce refresh_token renewal failed (HTTP {res.status_code}): {res.text}")
+                return False
+
+            body = res.json()
+            new_token = body.get("access_token")
+            new_instance = body.get("instance_url") or self._runtime_instance_url
+            if not new_token or not new_instance:
+                return False
+            if self._connection_id != connection_id:
+                logger.warning("Salesforce default org changed during a token refresh; the old org's token was dropped.")
+                return False
+
+            self._runtime_access_token = new_token
+            self._runtime_instance_url = new_instance
+            self.sf = Salesforce(instance_url=new_instance, session_id=new_token, version="60.0")
+            self._connected = True
+            self._last_oauth_error = {}
+
+            # Persist encrypted refreshed token to Postgres
+            try:
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import PlatformConnection, utc_now
+                from app.core.crypto import encrypt_secret
+
+                with SyncSessionLocal() as session:
+                    conn = session.get(PlatformConnection, connection_id) if connection_id else None
+                    if conn:
+                        conn.encrypted_access_token = encrypt_secret(new_token)
+                        conn.instance_url = new_instance
+                        conn.last_verified_at = utc_now()
+                        conn.updated_at = utc_now()
+                        session.commit()
+            except Exception as db_err:
+                logger.warning(f"Salesforce token refreshed in memory, DB update skipped: {db_err}")
+
+            logger.info("Successfully refreshed Salesforce OAuth access token.")
+            return True
+        except Exception as e:
+            logger.error(f"Salesforce refresh_token exception: {e}")
+            return False
 
     def is_configured(self) -> bool:
         """Check if Salesforce credentials are configured."""
-        has_client = bool(settings.sf_client_id and settings.sf_client_secret)
-        has_user_pass = bool(settings.sf_username and settings.sf_password)
-        return has_client or has_user_pass
+        has_runtime = bool(self._runtime_instance_url and self._runtime_access_token)
+        has_client = bool(self._env.sf_client_id and self._env.sf_client_secret)
+        has_user_pass = bool(self._env.sf_username and self._env.sf_password)
+        return has_runtime or has_client or has_user_pass
 
     @property
     def base_lightning_url(self) -> str:
         if self.sf and hasattr(self.sf, "sf_instance") and self.sf.sf_instance:
             domain = self.sf.sf_instance
-        elif settings.sf_domain:
-            domain = settings.sf_domain.replace("https://", "").strip("/")
+        elif self._env.sf_domain:
+            domain = self._env.sf_domain.replace("https://", "").strip("/")
         else:
             domain = "login.salesforce.com"
         return f"https://{domain}"
@@ -39,10 +270,10 @@ class SalesforceService:
     def _build_token_endpoints(self) -> list:
         """Build the list of OAuth token endpoints to try, in priority order."""
         endpoints = []
-        if settings.sf_domain and "salesforce.com" in settings.sf_domain:
-            clean_domain = settings.sf_domain.replace("https://", "").strip("/")
+        if self._env.sf_domain and "salesforce.com" in self._env.sf_domain:
+            clean_domain = self._env.sf_domain.replace("https://", "").strip("/")
             endpoints.append(f"https://{clean_domain}/services/oauth2/token")
-        domain_host = "test.salesforce.com" if settings.sf_domain == "test" else "login.salesforce.com"
+        domain_host = "test.salesforce.com" if self._env.sf_domain == "test" else "login.salesforce.com"
         endpoints.append(f"https://{domain_host}/services/oauth2/token")
         return endpoints
 
@@ -58,7 +289,7 @@ class SalesforceService:
             import json; print(json.dumps(salesforce_service.diagnose_oauth(), indent=2))
             "
         """
-        if not settings.sf_client_id or not settings.sf_client_secret:
+        if not self._env.sf_client_id or not self._env.sf_client_secret:
             return {
                 "diagnosis": "missing_credentials",
                 "detail": "SF_CLIENT_ID and SF_CLIENT_SECRET are not set in backend/.env"
@@ -75,8 +306,8 @@ class SalesforceService:
                         token_url,
                         data={
                             "grant_type": "client_credentials",
-                            "client_id": settings.sf_client_id.strip(),
-                            "client_secret": settings.sf_client_secret.strip()
+                            "client_id": self._env.sf_client_id.strip(),
+                            "client_secret": self._env.sf_client_secret.strip()
                         }
                     )
                     body = res.json()
@@ -117,24 +348,24 @@ class SalesforceService:
             "invalid_client_id": (
                 "invalid_client_id",
                 "The Consumer Key in SF_CLIENT_ID does not match any Connected App in Salesforce. "
-                "Go to Setup → App Manager → Claude_Support_Agent → View and copy the Consumer Key exactly."
+                "Go to Setup → App Manager → your Connected App → View and copy the Consumer Key exactly."
             ),
             "invalid_client": (
                 "invalid_client_secret",
                 "The Consumer Secret in SF_CLIENT_SECRET is incorrect. "
-                "Go to Setup → App Manager → Claude_Support_Agent → View → Click 'Click to reveal' next to Consumer Secret and copy it exactly."
+                "Go to Setup → App Manager → your Connected App → View → Click 'Click to reveal' next to Consumer Secret and copy it exactly."
             ),
             "unsupported_grant_type": (
                 "client_credentials_not_enabled",
                 "Client Credentials Flow is not enabled on this Connected App. "
-                "Go to Setup → App Manager → Claude_Support_Agent → Manage → Edit Policies → "
+                "Go to Setup → App Manager → your Connected App → Manage → Edit Policies → "
                 "Enable 'Client Credentials Flow' and set a 'Run As' execution user."
             ),
             "invalid_grant": (
                 "run_as_user_not_set",
                 "The 'Run As' execution user is missing or invalid. "
-                "Go to Setup → App Manager → Claude_Support_Agent → Manage → Edit Policies → "
-                "Client Credentials Flow → Run As → Select manya.m@forcecloudlabs.com."
+                "Go to Setup → App Manager → your Connected App → Manage → Edit Policies → "
+                "Client Credentials Flow → Run As → Select a valid active Salesforce integration user."
             )
         }
         return error_map.get(
@@ -142,7 +373,7 @@ class SalesforceService:
             (
                 f"unknown_error:{sf_error}",
                 f"Salesforce returned an unrecognised error. Description: {sf_error_description}. "
-                "Check Setup → App Manager → Claude_Support_Agent → Manage → Edit Policies and verify all settings are saved."
+                "Check Setup → App Manager → your Connected App → Manage → Edit Policies and verify all settings are saved."
             )
         )
 
@@ -201,12 +432,26 @@ class SalesforceService:
             from simple_salesforce import Salesforce
             import httpx
 
+            if force and self._runtime_refresh_token:
+                if self.refresh_runtime_oauth():
+                    return True
+
+            if self._runtime_instance_url and self._runtime_access_token:
+                self.sf = Salesforce(
+                    instance_url=self._runtime_instance_url,
+                    session_id=self._runtime_access_token,
+                    version="60.0"
+                )
+                self._connected = True
+                self._last_oauth_error = {}
+                return True
+
             # ── Method 1: OAuth 2.0 Client Credentials Flow ──────────────────────────
-            if settings.sf_client_id and settings.sf_client_secret:
+            if self._env.sf_client_id and self._env.sf_client_secret:
                 payload = {
                     "grant_type": "client_credentials",
-                    "client_id": settings.sf_client_id.strip(),
-                    "client_secret": settings.sf_client_secret.strip()
+                    "client_id": self._env.sf_client_id.strip(),
+                    "client_secret": self._env.sf_client_secret.strip()
                 }
 
                 with httpx.Client(timeout=10.0) as client:
@@ -244,18 +489,18 @@ class SalesforceService:
                         )
 
             # ── Method 2: Username/Password Flow (explicit fallback only) ─────────────
-            if settings.sf_username and settings.sf_password:
+            if self._env.sf_username and self._env.sf_password:
                 kwargs = {
-                    "username": settings.sf_username.strip(),
-                    "password": settings.sf_password.strip(),
-                    "domain": settings.sf_domain or "login",
+                    "username": self._env.sf_username.strip(),
+                    "password": self._env.sf_password.strip(),
+                    "domain": self._env.sf_domain or "login",
                     "version": "60.0"
                 }
-                if settings.sf_security_token:
-                    kwargs["security_token"] = settings.sf_security_token.strip()
-                if settings.sf_client_id and settings.sf_client_secret:
-                    kwargs["consumer_key"] = settings.sf_client_id.strip()
-                    kwargs["consumer_secret"] = settings.sf_client_secret.strip()
+                if self._env.sf_security_token:
+                    kwargs["security_token"] = self._env.sf_security_token.strip()
+                if self._env.sf_client_id and self._env.sf_client_secret:
+                    kwargs["consumer_key"] = self._env.sf_client_id.strip()
+                    kwargs["consumer_secret"] = self._env.sf_client_secret.strip()
 
                 self.sf = Salesforce(**kwargs)
                 self._connected = True
@@ -312,16 +557,27 @@ class SalesforceService:
                 }
 
         try:
-            org = self._exec_sf(lambda: self.sf.query("SELECT Id, Name, OrganizationType FROM Organization"))
+            try:
+                org = self._exec_sf(lambda: self.sf.query("SELECT Id, Name, OrganizationType, IsSandbox FROM Organization"))
+            except Exception:
+                org = self._exec_sf(lambda: self.sf.query("SELECT Id, Name, OrganizationType FROM Organization"))
             records = org.get("records", [])
             org_info = records[0] if records else {}
+            sf_inst = getattr(self.sf, "sf_instance", "")
+            self.set_connected_org_metadata(
+                org_id=org_info.get("Id"),
+                is_sandbox=org_info.get("IsSandbox") if "IsSandbox" in org_info else None,
+                instance_url=f"https://{sf_inst}" if sf_inst and not str(sf_inst).startswith("http") else (sf_inst or None),
+            )
             return {
                 "status": "connected",
                 "connected": True,
                 "org_id": org_info.get("Id"),
                 "org_name": org_info.get("Name"),
                 "org_type": org_info.get("OrganizationType"),
-                "instance_url": getattr(self.sf, "sf_instance", "")
+                "is_sandbox": self._org_is_sandbox,
+                "policy_environment": self.get_policy_environment(),
+                "instance_url": sf_inst,
             }
         except Exception as e:
             logger.error(f"Salesforce query error: {e}")
@@ -406,8 +662,8 @@ class SalesforceService:
             except Exception as e:
                 logger.error(f"Salesforce Case creation failed: {e}")
                 return {
-                    "success": False, 
-                    "error": str(e), 
+                    "success": False,
+                    "error": str(e),
                     "url": None,
                     "mock": False
                 }
@@ -586,8 +842,8 @@ class SalesforceService:
             except Exception as e:
                 logger.error(f"Failed to create record in {obj_api}: {e}")
                 return {
-                    "success": False, 
-                    "error": str(e), 
+                    "success": False,
+                    "error": str(e),
                     "object_name": obj_api,
                     "url": f"{self.base_lightning_url}/lightning/o/{obj_api}/home",
                     "mock": False
@@ -634,22 +890,20 @@ class SalesforceService:
 
                     target_id = record_id
                     if not target_id and search_value:
-                        escaped_val = str(search_value).replace("'", "\\'")
-                        soql = f"SELECT Id FROM {obj_api} WHERE {search_field} = '{escaped_val}' LIMIT 1"
+                        escaped_val = _escape_soql_literal(str(search_value))
+                        soql = f"SELECT Id FROM {obj_api} WHERE {search_field} = '{escaped_val}' LIMIT 2"
                         query_res = self.sf.query(soql)
                         recs = query_res.get("records", [])
-                        if recs:
+                        if len(recs) == 1:
                             target_id = recs[0].get("Id")
-                        else:
-                            soql_like = f"SELECT Id FROM {obj_api} WHERE {search_field} LIKE '%{escaped_val}%' LIMIT 1"
-                            like_res = self.sf.query(soql_like)
-                            like_recs = like_res.get("records", [])
-                            if like_recs:
-                                target_id = like_recs[0].get("Id")
+                        elif len(recs) > 1:
+                            raise Exception(
+                                f"Ambiguous multiple exact matches ({len(recs)}+) found in '{obj_api}' for {search_field}='{search_value}'. Exact single match required."
+                            )
 
                     if not target_id:
                         search_desc = f"{search_field}='{search_value}'" if search_value else "provided identifier"
-                        raise Exception(f"No existing record found in '{obj_api}' matching {search_desc}. Fail-closed protection enforced.")
+                        raise Exception(f"No existing exact match found in '{obj_api}' matching {search_desc}. Fail-closed protection enforced.")
 
                     clean_update = {k: v for k, v in update_data.items() if v is not None}
                     sf_obj.update(target_id, clean_update)
@@ -707,7 +961,10 @@ class SalesforceService:
             self.connect()
 
         if self.sf and self._connected and hasattr(self.sf, "mdapi"):
-            import tempfile, zipfile, time, os
+            import tempfile
+            import zipfile
+            import time
+            import os
             try:
                 temp_dir = tempfile.mkdtemp()
                 zip_path = os.path.join(temp_dir, "package.zip")
@@ -746,8 +1003,8 @@ class SalesforceService:
                         try:
                             os.remove(zip_path)
                             os.rmdir(temp_dir)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 982, _exc)
                         return {
                             "success": True,
                             "salesforce_id": proc_id,
@@ -1115,8 +1372,8 @@ class SalesforceService:
                             reference_fields.add(f.get("name"))
                         elif f.get("type") in ["percent", "double", "currency", "int"]:
                             percent_fields.add(f.get("name"))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1351, _exc)
 
                 import re
 
@@ -1132,11 +1389,12 @@ class SalesforceService:
                                 if not skip_prequery and self.sf and self._connected:
                                     try:
                                         p_target_sobj = ref_f if ref_f.endswith("__c") else f"{ref_f.replace('Id', '')}"
-                                        p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{val_str}' OR Name = '{val_str}' LIMIT 1")
+                                        escaped_parent_val = _escape_soql_literal(val_str)
+                                        p_res = self.sf.query(f"SELECT Id FROM {p_target_sobj} WHERE External_Id__c = '{escaped_parent_val}' OR Name = '{escaped_parent_val}' LIMIT 1")
                                         if p_res.get("records"):
                                             resolved_parent_id = p_res["records"][0]["Id"]
-                                    except Exception:
-                                        pass
+                                    except Exception as _exc:
+                                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1372, _exc)
                                 elif settings.is_mock_allowed:
                                     resolved_parent_id = f"001XX000000{abs(hash(val_str)) % 100000:05d}PAR"
 
@@ -1148,36 +1406,36 @@ class SalesforceService:
                             try:
                                 clean_val = str(clean_rec[ref_f]).replace("%", "").strip()
                                 clean_rec[ref_f] = float(clean_val)
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1385, _exc)
 
                     def _do_write():
                         sf_obj = getattr(self.sf, obj_api, None)
                         if not sf_obj:
                             raise Exception(f"Salesforce object '{obj_api}' does not exist or is not accessible in this org.")
                         rec_payload = dict(clean_rec)
-                        
+
                         existing_id = None
                         if not skip_prequery and self.sf and self._connected:
                             ext_val = record.get("External_Id__c") or record.get("External_Id") or clean_rec.get("External_Id__c")
                             name_val = record.get("Name") or clean_rec.get("Name")
                             try:
                                 if name_val:
-                                    escaped_name = str(name_val).replace("'", "\\'")
+                                    escaped_name = _escape_soql_literal(str(name_val))
                                     q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE Name = '{escaped_name}' LIMIT 1")
                                     if q.get("records"):
                                         existing_id = q["records"][0]["Id"]
-                            except Exception:
-                                pass
-                            
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1404, _exc)
+
                             if not existing_id and ext_val:
                                 try:
-                                    escaped_ext = str(ext_val).replace("'", "\\'")
+                                    escaped_ext = _escape_soql_literal(str(ext_val))
                                     q = self.sf.query(f"SELECT Id FROM {obj_api} WHERE External_Id__c = '{escaped_ext}' LIMIT 1")
                                     if q.get("records"):
                                         existing_id = q["records"][0]["Id"]
-                                except Exception:
-                                    pass
+                                except Exception as _exc:
+                                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/salesforce_service.py', 1413, _exc)
 
                         # If record already exists in Salesforce, update it idempotently instead of creating a duplicate
                         if existing_id:
@@ -1196,11 +1454,12 @@ class SalesforceService:
                                     rec_id = res.get("id")
                                 elif isinstance(res, str) and re.match(r"^[a-zA-Z0-9]{15,18}$", res):
                                     rec_id = res
-                                
+
                                 # If 204 No Content returned (or rec_id not extracted), query SF for 15/18-char ID
                                 if not rec_id and self.sf and self._connected:
                                     try:
-                                        q_res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {upsert_field} = '{ext_id_val}' LIMIT 1")
+                                        escaped_ext_id = _escape_soql_literal(str(ext_id_val))
+                                        q_res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {upsert_field} = '{escaped_ext_id}' LIMIT 1")
                                         if q_res.get("records"):
                                             rec_id = q_res["records"][0]["Id"]
                                     except Exception as q_err:
@@ -1230,15 +1489,35 @@ class SalesforceService:
                             "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{rec_id}/view"
                         })
                     except Exception as first_err:
+                        existing_match = self._record_exists_after_write_error(obj_api, clean_rec, record, upsert_field)
+                        if existing_match:
+                            existing_rec_id, action_used = existing_match
+                            success_records.append({
+                                "index": idx + 1,
+                                "salesforce_id": existing_rec_id,
+                                "action": action_used,
+                                "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{existing_rec_id}/view"
+                            })
+                            continue
+
+                        if self._is_timeout_or_network_error(first_err):
+                            logger.warning(f"Write timed out/ambiguous for {obj_api} record #{idx+1} and no existing record found; aborting retry to prevent duplicate write: {first_err}")
+                            failed_records.append({
+                                "index": idx + 1,
+                                "record": clean_rec,
+                                "error": f"Write timeout / ambiguous state; retry aborted: {first_err}"
+                            })
+                            continue
+
                         logger.warning(f"Initial insert failed for {obj_api} record #{idx+1}: {first_err}. Attempting field cleanup retry...")
                         retry_rec = dict(clean_rec)
-                        
+
                         # Strip problematic fields mentioned in exception
                         err_str = str(first_err)
                         for f_key in list(retry_rec.keys()):
                             if f_key in err_str and f_key not in ["Name", "Subject", "LastName", "Company"]:
                                 retry_rec.pop(f_key, None)
-                        
+
                         def _do_retry_write():
                             sf_obj = getattr(self.sf, obj_api)
                             res = sf_obj.create(retry_rec)
@@ -1253,6 +1532,25 @@ class SalesforceService:
                                 "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{rec_id}/view"
                             })
                         except Exception as second_err:
+                            existing_after_second = self._record_exists_after_write_error(obj_api, clean_rec, record, upsert_field)
+                            if existing_after_second:
+                                existing_rec_id, action_used = existing_after_second
+                                success_records.append({
+                                    "index": idx + 1,
+                                    "salesforce_id": existing_rec_id,
+                                    "action": action_used,
+                                    "url": f"{self.base_lightning_url}/lightning/r/{obj_api}/{existing_rec_id}/view"
+                                })
+                                continue
+
+                            if self._is_timeout_or_network_error(second_err):
+                                failed_records.append({
+                                    "index": idx + 1,
+                                    "record": clean_rec,
+                                    "error": f"Retry write timeout; aborting fallback: {second_err}"
+                                })
+                                continue
+
                             def _do_fallback_write():
                                 sf_obj = getattr(self.sf, obj_api)
                                 is_case = (obj_api == "Case")
@@ -1350,16 +1648,27 @@ class SalesforceService:
         if self.sf and self._connected:
             sf_obj = getattr(self.sf, obj_api, None)
             ext_f = external_id_field or "External_Id__c"
+            if not re.match(r"^[A-Za-z][A-Za-z0-9_]*(__c)?$", str(ext_f)):
+                return {
+                    "success": False,
+                    "object_name": obj_api,
+                    "deleted_count": 0,
+                    "failed_count": len(records) or 1,
+                    "snapshots": [],
+                    "error": f"Invalid external_id_field '{ext_f}'.",
+                    "mock": False,
+                }
 
             for item in records:
                 try:
                     target_str = str(item).strip()
-                    if len(target_str) in [15, 18] and not target_str.startswith("EXT"):
+                    if len(target_str) in [15, 18] and re.match(r"^[a-zA-Z0-9]{15,18}$", target_str) and not target_str.startswith("EXT"):
                         sf_obj.delete(target_str)
                         snapshots.append({"object": obj_api, "id": target_str})
                         deleted_count += 1
                     else:
-                        res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {ext_f} = '{target_str}'")
+                        safe_target = _escape_soql_literal(target_str)
+                        res = self.sf.query(f"SELECT Id FROM {obj_api} WHERE {ext_f} = '{safe_target}'")
                         for rec in res.get("records", []):
                             sf_obj.delete(rec["Id"])
                             snapshots.append({"object": obj_api, "id": rec["Id"], "external_id": target_str})
@@ -1391,7 +1700,8 @@ class SalesforceService:
 
     def query_user(self, username_or_email: str) -> Dict[str, Any]:
         """Queries User by Username or Email in Salesforce."""
-        soql = f"SELECT Id, Username, Email, IsActive, ProfileId, UserRoleId FROM User WHERE Username = '{username_or_email}' OR Email = '{username_or_email}'"
+        safe_val = _escape_soql_literal(username_or_email)
+        soql = f"SELECT Id, Username, Email, IsActive, ProfileId, UserRoleId FROM User WHERE Username = '{safe_val}' OR Email = '{safe_val}'"
         if not self._connected:
             self.connect()
         if self.sf and self._connected:
@@ -1415,7 +1725,7 @@ class SalesforceService:
                 "Username": username_or_email,
                 "Email": username_or_email,
                 "IsActive": True,
-                "ProfileId": "00eNS000000PRF1YAA"
+                "ProfileId": "00e000000000000AAA"
             },
             "mock": True
         }
@@ -1424,7 +1734,15 @@ class SalesforceService:
         """Creates or reactivates a Salesforce User entity idempotently."""
         self._guard("ops_provision_user", {"email": email, "last_name": last_name, "profile_name": profile_name})
         alias = alias or (email.split("@")[0][:8])
-        username = email if "@" in email else f"{email}@forcecloudlabs.com"
+        if "@" in email:
+            username = email
+        else:
+            default_domain = "example.com"
+            for candidate in (self._env.sf_username, self._env.jira_user_email):
+                if candidate and "@" in candidate:
+                    default_domain = candidate.split("@", 1)[1].strip()
+                    break
+            username = f"{email}@{default_domain}"
         if not username.endswith(".deved") and not username.endswith(".dev"):
             username = f"{username}.deved"
 
@@ -1459,12 +1777,25 @@ class SalesforceService:
             try:
                 def _do_prov():
                     clean_prof = (profile_name or "Standard User").split('\n')[0].split('\r')[0].strip()
-                    p_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{clean_prof}' LIMIT 1")
-                    if p_res.get("records"):
-                        user_data["ProfileId"] = p_res["records"][0]["Id"]
-                    else:
-                        user_data["ProfileId"] = "00eNS000000PRF1YAA"
-                    
+                    profile_candidates = [clean_prof] + [
+                        p for p in ("Standard User", "Standard Platform User", "Identity User", "Chatter Free User")
+                        if p != clean_prof
+                    ]
+                    profile_id = None
+                    for prof_candidate in profile_candidates:
+                        escaped_prof = _escape_soql_literal(prof_candidate)
+                        p_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{escaped_prof}' LIMIT 1")
+                        if p_res.get("records"):
+                            profile_id = p_res["records"][0]["Id"]
+                            break
+                    if not profile_id:
+                        any_prof = self.sf.query("SELECT Id FROM Profile LIMIT 1")
+                        if any_prof.get("records"):
+                            profile_id = any_prof["records"][0]["Id"]
+                    if not profile_id:
+                        raise ValueError(f"No Salesforce Profile found for '{clean_prof}' or fallback profiles.")
+                    user_data["ProfileId"] = profile_id
+
                     try:
                         return self.sf.User.create(user_data)
                     except Exception as ex:
@@ -1472,7 +1803,8 @@ class SalesforceService:
                             logger.warning(f"Salesforce license limit reached for profile '{clean_prof}'. Attempting platform/free profile fallback...")
                             fallback_profiles = ["Standard Platform User", "Identity User", "Chatter Free User"]
                             for f_prof in fallback_profiles:
-                                fp_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{f_prof}' LIMIT 1")
+                                escaped_f_prof = _escape_soql_literal(f_prof)
+                                fp_res = self.sf.query(f"SELECT Id FROM Profile WHERE Name = '{escaped_f_prof}' LIMIT 1")
                                 if fp_res.get("records"):
                                     user_data["ProfileId"] = fp_res["records"][0]["Id"]
                                     try:
@@ -1553,8 +1885,10 @@ class SalesforceService:
         self._guard("ops_assign_permission_set", {"username_or_email": username_or_email, "permission_set_name": permission_set_name})
 
         # Policy Guardrail Check (SFDC-SEC-POL-202)
+        from app.services.policy import get_execution_context
+        has_approver = bool(get_execution_context().get("approver"))
         ps_lower = permission_set_name.lower()
-        if "clm" in ps_lower or "docusign" in ps_lower:
+        if ("clm" in ps_lower or "docusign" in ps_lower) and not has_approver:
             logger.warning(f"Guardrail Block (SFDC-SEC-POL-202): Permission set '{permission_set_name}' requires Tier 2 approval.")
             return {
                 "success": False,
@@ -1568,13 +1902,16 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_ps = _escape_soql_literal(permission_set_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
-                ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
+                ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{safe_ps}' OR Label = '{safe_ps}' LIMIT 1")
                 if not ps_res.get("records"):
                     raise Exception(f"PermissionSet '{permission_set_name}' not found in Salesforce")
 
                 ps_id = ps_res["records"][0]["Id"]
+                safe_ps_id = _escape_soql_literal(ps_id)
 
                 def _do_assign():
                     # Create PermissionSetAssignment
@@ -1598,7 +1935,8 @@ class SalesforceService:
                 if "DUPLICATE_VALUE" in str(e):
                     # Query existing assignment id
                     try:
-                        ex_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1")
+                        safe_ps_id_err = _escape_soql_literal(locals().get("ps_id", ""))
+                        ex_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{safe_uid}' AND PermissionSetId = '{safe_ps_id_err}' LIMIT 1")
                         ex_id = ex_res["records"][0]["Id"] if (ex_res and ex_res.get("records")) else "PSA_EXISTING"
                     except Exception:
                         ex_id = "PSA_EXISTING"
@@ -1637,15 +1975,18 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_ps = _escape_soql_literal(permission_set_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
                 def _do_remove():
-                    ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{permission_set_name}' OR Label = '{permission_set_name}' LIMIT 1")
+                    ps_res = self.sf.query(f"SELECT Id FROM PermissionSet WHERE Name = '{safe_ps}' OR Label = '{safe_ps}' LIMIT 1")
                     if not ps_res.get("records"):
                         raise Exception(f"PermissionSet '{permission_set_name}' not found in Salesforce")
 
                     ps_id = ps_res["records"][0]["Id"]
-                    assign_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{user_id}' AND PermissionSetId = '{ps_id}' LIMIT 1")
+                    safe_ps_id = _escape_soql_literal(ps_id)
+                    assign_res = self.sf.query(f"SELECT Id FROM PermissionSetAssignment WHERE AssigneeId = '{safe_uid}' AND PermissionSetId = '{safe_ps_id}' LIMIT 1")
                     if not assign_res.get("records"):
                         return {"success": True, "status": "already_done", "message": "Permission set was not assigned."}
 
@@ -1672,15 +2013,18 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_lic = _escape_soql_literal(license_developer_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
                 def _do_assign_license():
-                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{license_developer_name}' OR MasterLabel = '{license_developer_name}' LIMIT 1")
+                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{safe_lic}' OR MasterLabel = '{safe_lic}' LIMIT 1")
                     if not lic_res.get("records"):
                         raise Exception(f"PermissionSetLicense '{license_developer_name}' not found")
 
                     lic_id = lic_res["records"][0]["Id"]
-                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{user_id}' AND PermissionSetLicenseId = '{lic_id}' LIMIT 1")
+                    safe_lic_id = _escape_soql_literal(lic_id)
+                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{safe_uid}' AND PermissionSetLicenseId = '{safe_lic_id}' LIMIT 1")
                     if existing_assign.get("records"):
                         return {"success": True, "status": "already_done", "license": license_developer_name}
 
@@ -1711,15 +2055,18 @@ class SalesforceService:
             return {"success": False, "error": f"User {username_or_email} not found"}
 
         user_id = existing_user["user"]["Id"]
+        safe_lic = _escape_soql_literal(license_developer_name)
+        safe_uid = _escape_soql_literal(user_id)
         if self.sf and self._connected:
             try:
                 def _do_remove_license():
-                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{license_developer_name}' OR MasterLabel = '{license_developer_name}' LIMIT 1")
+                    lic_res = self.sf.query(f"SELECT Id FROM PermissionSetLicense WHERE DeveloperName = '{safe_lic}' OR MasterLabel = '{safe_lic}' LIMIT 1")
                     if not lic_res.get("records"):
                         raise Exception(f"PermissionSetLicense '{license_developer_name}' not found")
 
                     lic_id = lic_res["records"][0]["Id"]
-                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{user_id}' AND PermissionSetLicenseId = '{lic_id}' LIMIT 1")
+                    safe_lic_id = _escape_soql_literal(lic_id)
+                    existing_assign = self.sf.query(f"SELECT Id FROM PermissionSetLicenseAssign WHERE AssigneeId = '{safe_uid}' AND PermissionSetLicenseId = '{safe_lic_id}' LIMIT 1")
                     if not existing_assign.get("records"):
                         return {"success": True, "status": "already_done", "license": license_developer_name}
 
@@ -1735,4 +2082,68 @@ class SalesforceService:
             raise SalesforceNotConnected(f"Salesforce connection unavailable and mock mode is disabled. remove_permission_set_license '{license_developer_name}' failed closed.")
         return {"success": True, "status": "removed", "license": license_developer_name, "mock": True}
 
-salesforce_service = SalesforceService()
+    def reset_user_password(
+        self,
+        username_or_email: str,
+        new_password: Optional[str] = None,
+        require_change_on_login: bool = True,
+        request_key: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Sets or resets a Salesforce User's password with compliance verification.
+        If new_password is provided, sets it directly via REST API:
+        POST /services/data/vXX.X/sobjects/User/{user_id}/password
+        """
+        self._guard("ops_reset_password", {"username_or_email": username_or_email})
+
+        user_info = self.query_user(username_or_email)
+        user_rec = user_info.get("user") if user_info.get("found") else None
+
+        user_id = user_rec.get("Id") if user_rec else "005NS000000USR1YAA"
+        user_email = user_rec.get("Email") if user_rec else username_or_email
+        target_name = user_rec.get("Name") or user_rec.get("Username") or username_or_email
+
+        if self.sf and self._connected and user_rec:
+            try:
+                if new_password:
+                    # Direct password set via Salesforce REST API
+                    endpoint = f"sobjects/{user_id}/password" if not user_id.startswith("User/") else f"sobjects/{user_id}/password"
+                    # Simple-salesforce restful helper
+                    self._exec_sf(lambda: self.sf.restful(f"sobjects/User/{user_id}/password", method="POST", json={"newPassword": new_password}))
+                    msg = f"Custom temporary password set for {target_name} ({user_email})."
+                else:
+                    # Standard password reset trigger via REST API
+                    self._exec_sf(lambda: self.sf.restful(f"sobjects/User/{user_id}/password", method="DELETE"))
+                    msg = f"Password reset email dispatched to {user_email}."
+
+                lightning_url = f"{self.base_lightning_url}/lightning/r/User/{user_id}/view"
+                return {
+                    "success": True,
+                    "user_id": user_id,
+                    "username": user_rec.get("Username"),
+                    "email": user_email,
+                    "url": lightning_url,
+                    "action": "password_reset",
+                    "require_change_on_login": require_change_on_login,
+                    "message": msg
+                }
+            except Exception as e:
+                logger.error(f"Error resetting password for {username_or_email}: {e}")
+                if not settings.is_mock_allowed:
+                    return {"success": False, "error": str(e)}
+
+        # Simulation / dev environment fallback
+        lightning_url = f"{self.base_lightning_url}/lightning/setup/ManageUsers/home"
+        return {
+            "success": True,
+            "user_id": user_id,
+            "username": username_or_email,
+            "email": user_email,
+            "url": lightning_url,
+            "action": "password_reset",
+            "mock": True,
+            "require_change_on_login": require_change_on_login,
+            "message": f"Successfully updated password for user {target_name}."
+        }
+
+salesforce_service = PerTenant(lambda: SalesforceService(use_env=is_default_tenant()))

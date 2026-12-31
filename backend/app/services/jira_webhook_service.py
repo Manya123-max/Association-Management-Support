@@ -1,15 +1,13 @@
 import hashlib
-import json
 import logging
 import os
-from typing import Dict, Any, Optional
-from datetime import datetime, timezone
+from typing import Dict, Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from app.db.session import AsyncSessionLocal
 from app.models.db_models import Project, Ticket, TicketEvent, WebhookDelivery, utc_now
+from app.services.jira_service import jira_service
+from app.services.jira_site_service import webhook_site
 from app.services.jira_sync_service import jira_sync_service
 
 logger = logging.getLogger("jira_webhook_service")
@@ -35,7 +33,7 @@ class JiraWebhookService:
         event = payload.get("webhookEvent") or payload.get("event") or "jira_event"
         issue_key = payload.get("issue", {}).get("key", "")
         timestamp = payload.get("timestamp") or str(payload.get("issue", {}).get("fields", {}).get("updated", ""))
-        
+
         raw_str = f"{event}:{issue_key}:{timestamp}"
         return hashlib.sha256(raw_str.encode("utf-8")).hexdigest()
 
@@ -88,6 +86,13 @@ class JiraWebhookService:
         p_res = await session.execute(p_stmt)
         proj = p_res.scalar_one_or_none()
 
+        sender = webhook_site(issue_dict)
+        if proj and proj.jira_site and (sender or jira_service.site) != proj.jira_site:
+            # The same issue key on another site is a different ticket.
+            logger.info(f"Ignoring Webhook for '{issue_key}' from {sender}: the project belongs to {proj.jira_site}.")
+            await session.commit()
+            return {"status": "ignored", "delivery_id": delivery_id, "reason": "Sent by a different Jira site."}
+
         if not proj or not proj.enabled:
             logger.info(f"Ignoring Webhook for issue '{issue_key}': Project '{proj_key}' is disabled or unconfigured.")
             await session.commit()
@@ -99,44 +104,10 @@ class JiraWebhookService:
 
         # 4. Event Processing
         if event_type in ["jira:issue_created", "jira:issue_updated", "issue_created", "issue_updated"]:
+            from app.services.ticket_sync_helpers import upsert_ticket_from_parsed
+
             parsed = jira_sync_service.parse_issue_payload(issue_dict)
-            
-            # Upsert into tickets
-            t_stmt = pg_insert(Ticket).values(
-                id=parsed["id"],
-                jira_issue_id=parsed["jira_issue_id"],
-                jira_project_key=parsed["jira_project_key"],
-                summary=parsed["summary"],
-                description=parsed["description"],
-                status=parsed["status"],
-                status_category=parsed["status_category"],
-                priority=parsed["priority"],
-                issue_type=parsed["issue_type"],
-                reporter_display_name=parsed["reporter_display_name"],
-                assignee_display_name=parsed["assignee_display_name"],
-                salesforce_case_id=parsed["salesforce_case_id"],
-                salesforce_url=parsed["salesforce_url"],
-                jira_created_at=parsed["jira_created_at"],
-                jira_updated_at=parsed["jira_updated_at"],
-                synced_at=utc_now(),
-                raw_jira_fields=parsed["raw_jira_fields"]
-            ).on_conflict_do_update(
-                index_elements=["id"],
-                set_={
-                    "summary": parsed["summary"],
-                    "description": parsed["description"],
-                    "status": parsed["status"],
-                    "status_category": parsed["status_category"],
-                    "priority": parsed["priority"],
-                    "assignee_display_name": parsed["assignee_display_name"],
-                    "salesforce_case_id": parsed["salesforce_case_id"],
-                    "salesforce_url": parsed["salesforce_url"],
-                    "jira_updated_at": parsed["jira_updated_at"],
-                    "synced_at": utc_now(),
-                    "raw_jira_fields": parsed["raw_jira_fields"]
-                }
-            )
-            await session.execute(t_stmt)
+            await upsert_ticket_from_parsed(session, parsed)
 
             # Record ticket event
             user_name = payload.get("user", {}).get("displayName") or "Jira Webhook"

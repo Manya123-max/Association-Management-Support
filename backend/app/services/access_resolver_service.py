@@ -2,7 +2,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from pydantic import BaseModel, Field
 from app.models.access_request import AccessRequest
-from app.services.salesforce_service import salesforce_service
+from app.services.salesforce_service import salesforce_service, _escape_soql_literal
 
 logger = logging.getLogger("access_resolver_service")
 logger.setLevel(logging.INFO)
@@ -29,9 +29,7 @@ class AccessResolverService:
     """
 
     def _escape_soql(self, text: str) -> str:
-        if not text:
-            return ""
-        return text.replace("'", "\\'")
+        return _escape_soql_literal(text)
 
     def resolve(self, req: AccessRequest, project_config: Optional[Dict[str, Any]] = None) -> AccessResolutionResult:
         result = AccessResolutionResult()

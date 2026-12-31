@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Dict, Any
 from app.services.salesforce_service import salesforce_service
@@ -15,7 +16,7 @@ class DataOpsAgent:
 
     async def execute_data_task(self, task_action: str, object_name: str, payload: Dict[str, Any], project_id: str) -> Dict[str, Any]:
         logger.info(f"[DataOpsAgent] Executing action '{task_action}' on {object_name} for project '{project_id}'...")
-        
+
         project_config = project_context_service.get_project_config(project_id)
         instance_url = project_config['salesforce_org']['instance_url']
 
@@ -31,7 +32,7 @@ class DataOpsAgent:
             clean_obj = object_name.split(",")[0].strip() if (object_name and "," in object_name) else (object_name or "Cycle_Plan__c")
             if clean_obj in ["CustomField", "PermissionSet", "JiraIssue", "Case"] and ("cycle" in str(payload).lower() or "plan" in str(payload).lower()):
                 clean_obj = "Cycle_Plan__c"
-            
+
             issue_key = payload.get("issue_key") or payload.get("ticket_id") or payload.get("key") or "TICKET"
             from app.services.agents.data_loader_agent import data_loader_agent
             loader_res = await data_loader_agent.load_from_jira_ticket(issue_key, override_object=clean_obj)
@@ -63,17 +64,22 @@ class DataOpsAgent:
                 s_field = payload.get("search_field", "Name")
                 s_val = payload.get("search_value") or payload.get("Name")
                 u_fields = payload.get("update_fields") or payload.get("record_data") or {
-                    k: v for k, v in payload.items() 
+                    k: v for k, v in payload.items()
                     if k not in ["action", "object_name", "search_field", "search_value", "project_id", "issue_key"]
                 }
-                res = salesforce_service.update_generic_record(
+                res = await asyncio.to_thread(
+                    salesforce_service.update_generic_record,
                     object_name=object_name,
                     update_data=u_fields,
                     search_field=s_field,
                     search_value=s_val
                 )
             else:
-                res = salesforce_service.create_generic_record(object_name, payload or {"Subject": f"Record for {object_name}"})
+                res = await asyncio.to_thread(
+                    salesforce_service.create_generic_record,
+                    object_name,
+                    payload or {"Subject": f"Record for {object_name}"},
+                )
             if res.get("salesforce_id"):
                 rec_id = res["salesforce_id"]
                 sf_url = res.get("url") or f"{instance_url}/lightning/r/{object_name}/{rec_id}/view"

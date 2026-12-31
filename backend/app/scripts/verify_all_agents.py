@@ -109,7 +109,7 @@ async def verify_all():
         assert target_obj == "Account", f"Expected Account, got {target_obj}"
         cycle_obj = data_loader_agent._extract_target_object("Ingest Cycle Plan Target List", [])
         assert cycle_obj == "Cycle_Plan__c", f"Expected Cycle_Plan__c, got {cycle_obj}"
-        results["DataLoaderAgent"] = {"status": "PASS", "details": f"Schema & target extraction validated"}
+        results["DataLoaderAgent"] = {"status": "PASS", "details": "Schema & target extraction validated"}
         print("  [PASS] Data Loader Agent: Target object extraction & schema tools operational")
     except Exception as e:
         results["DataLoaderAgent"] = {"status": "FAIL", "details": str(e)}
@@ -244,7 +244,7 @@ async def verify_all():
     try:
         summary_list = agent_orchestrator.get_agent_status_summary()
         assert len(summary_list) == 5, f"Expected 5 agents in summary, got {len(summary_list)}"
-        
+
         pipeline_res = await agent_orchestrator.process_full_incident({
             "key": "KAN-TEST-FULL",
             "summary": "Database latency spike in auth cluster",
@@ -292,7 +292,7 @@ async def verify_all():
     print("\n" + "=" * 80)
     print("EXTERNAL SERVICE CONNECTIVITY STATUS")
     print("=" * 80)
-    
+
     # Salesforce Connection
     sf_connected = salesforce_service.is_configured()
     try:
@@ -328,5 +328,8 @@ async def verify_all():
     return passed == total
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     success = asyncio.run(verify_all())
     sys.exit(0 if success else 1)

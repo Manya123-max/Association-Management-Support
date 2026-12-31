@@ -10,12 +10,12 @@ export function MainLayout({ children, onSimulateInflux }) {
   };
 
   return (
-    <div className="bg-surface text-on-surface min-h-screen font-body-md text-body-md antialiased relative">
+    <div className="bg-slate-50/70 text-slate-900 min-h-screen antialiased relative font-sans">
       {/* Mobile/Tablet Backdrop Overlay */}
       {isSidebarOpen && (
         <div 
           onClick={() => setIsSidebarOpen(false)}
-          className="fixed inset-0 bg-on-surface/20 backdrop-blur-2xs z-40 lg:hidden transition-opacity"
+          className="fixed inset-0 bg-slate-900/20 backdrop-blur-2xs z-40 lg:hidden transition-opacity"
         />
       )}
 
@@ -26,8 +26,8 @@ export function MainLayout({ children, onSimulateInflux }) {
         toggleSidebar={toggleSidebar} 
       />
       <div className={`${isSidebarOpen ? 'pl-64' : 'pl-0'} min-h-screen flex flex-col transition-all duration-300 ease-in-out`}>
-        <main className="relative pt-[92px] px-8 pb-10 flex-1 w-full bg-surface">
-          <div className="flex flex-col w-full space-y-space-xl">
+        <main className="relative pt-[88px] px-6 lg:px-8 pb-12 flex-1 w-full">
+          <div className="flex flex-col w-full max-w-7xl mx-auto">
             {children}
           </div>
         </main>

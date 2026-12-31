@@ -6,11 +6,11 @@ export function RaiseIncidentPage() {
   const navigate = useNavigate();
   const { tickets, refreshTickets } = useTickets();
 
-  const [customer, setCustomer] = useState('ForceCloud Labs (4CECloud Labs)');
+  const [customer, setCustomer] = useState('Default Enterprise Tenant');
   const [priority, setPriority] = useState('High');
   const [title, setTitle] = useState('Healthcare Product Demo Visit Request: CardioRelief 50mg');
-  const [reporterEmail, setReporterEmail] = useState('manager@forcecloudlabs.com');
-  const [salesforcePod, setSalesforcePod] = useState('4CECloud Labs Org (Connected Salesforce Org)');
+  const [reporterEmail, setReporterEmail] = useState('');
+  const [salesforcePod, setSalesforcePod] = useState('Connected Salesforce Org');
   const [tag, setTag] = useState('sfdc-healthcare-demo-visit');
   const [payload, setPayload] = useState(JSON.stringify({
     summary: "Healthcare Product Demo Visit Request: CardioRelief 50mg",
@@ -20,7 +20,7 @@ export function RaiseIncidentPage() {
     drug_product: "CardioRelief 50mg",
     visits: 4,
     date: "2026-09-15",
-    salesforce_org: "4CECloud Labs (00DNS00000fT6gj2AC)"
+    salesforce_org: "Connected Salesforce Org"
   }, null, 2));
 
   const [supportTier, setSupportTier] = useState('Autonomous AI Pipeline (1.4s SLA)');
@@ -58,7 +58,7 @@ export function RaiseIncidentPage() {
       drug_product: "CardioRelief 50mg",
       visits: 4,
       date: "2026-09-15",
-      salesforce_org: "4CECloud Labs (00DNS00000fT6gj2AC)"
+      salesforce_org: "Connected Salesforce Org"
     }, null, 2));
   };
 
@@ -72,7 +72,7 @@ export function RaiseIncidentPage() {
       object_label: "Equipment Order",
       plural_label: "Equipment Orders",
       api_name: "Equipment_Order__c",
-      salesforce_org: "4CECloud Labs"
+      salesforce_org: "Connected Salesforce Org"
     }, null, 2));
   };
 
@@ -87,7 +87,7 @@ export function RaiseIncidentPage() {
       field_name: "Doctor_Specialty",
       field_type: "Lookup",
       related_to_object: "Account",
-      salesforce_org: "4CECloud Labs"
+      salesforce_org: "Connected Salesforce Org"
     }, null, 2));
   };
 
@@ -104,7 +104,7 @@ export function RaiseIncidentPage() {
         Subject: "Patient Consent Form Ingestion",
         Patient_Consent_Date__c: "2026-09-08"
       },
-      salesforce_org: "4CECloud Labs"
+      salesforce_org: "Connected Salesforce Org"
     }, null, 2));
   };
 
@@ -188,7 +188,7 @@ export function RaiseIncidentPage() {
               <span className="material-symbols-outlined text-secondary text-lg">domain</span>
               <span className="text-base font-bold text-on-surface">Target Enterprise Tenant</span>
             </div>
-            <span className="text-xs font-semibold text-on-surface-variant">Org ID: <span className="font-mono text-xs text-on-surface font-bold">00DNS00000fT6gj2AC</span></span>
+            <span className="text-xs font-semibold text-on-surface-variant">Org ID: <span className="font-mono text-xs text-on-surface font-bold">Configured via Environment</span></span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="flex flex-col gap-1.5">
@@ -198,7 +198,7 @@ export function RaiseIncidentPage() {
                 onChange={(e) => setCustomer(e.target.value)}
                 className="w-full h-9 px-3 bg-surface-container-low text-on-surface text-xs font-semibold rounded-lg outline-none cursor-pointer border border-outline-variant/20 focus:border-secondary focus:ring-1 focus:ring-secondary shadow-xs"
               >
-                <option value="ForceCloud Labs (4CECloud Labs)">ForceCloud Labs (4CECloud Labs)</option>
+                <option value="Default Enterprise Tenant">Default Enterprise Tenant</option>
                 <option value="Metro General Hospital">Metro General Hospital - Chicago</option>
                 <option value="Global Health Alliance">Global Health Alliance</option>
               </select>
@@ -224,6 +224,7 @@ export function RaiseIncidentPage() {
                 className="w-full h-9 px-3 bg-surface-container-low text-on-surface text-xs font-medium rounded-lg outline-none border border-outline-variant/20 focus:border-secondary focus:ring-1 focus:ring-secondary shadow-xs" 
                 value={reporterEmail} 
                 onChange={(e) => setReporterEmail(e.target.value)}
+                placeholder="reporter@company.com"
                 type="text" 
               />
             </div>
@@ -235,7 +236,7 @@ export function RaiseIncidentPage() {
                 onChange={(e) => setSalesforcePod(e.target.value)}
                 className="w-full h-9 px-3 bg-surface-container-low text-on-surface text-xs font-semibold rounded-lg outline-none cursor-pointer border border-outline-variant/20 focus:border-secondary focus:ring-1 focus:ring-secondary shadow-xs"
               >
-                <option value="4CECloud Labs Org (Connected Salesforce Org)">4CECloud Labs Org (Developer Edition)</option>
+                <option value="Connected Salesforce Org">Connected Salesforce Org</option>
                 <option value="Salesforce Sandbox (CS88)">Salesforce Sandbox (CS88)</option>
               </select>
             </div>

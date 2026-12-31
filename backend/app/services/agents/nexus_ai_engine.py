@@ -1,6 +1,5 @@
 import logging
-import json
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 from app.config import settings
 
 logger = logging.getLogger("nexus_ai_engine")
@@ -44,7 +43,7 @@ class NexusAIEngine:
     Handles multi-step reasoning, root cause analysis, and automated patch staging.
     """
     def __init__(self):
-        self.model = getattr(settings, "anthropic_model", "claude-sonnet-4-5-20250929")
+        self.model = getattr(settings, "anthropic_model", "claude-sonnet-5-5")
 
     def _get_anthropic_client(self):
         if settings.anthropic_api_key:

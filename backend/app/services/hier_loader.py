@@ -1,17 +1,17 @@
 """
 Hierarchical Loader (hier_loader) Package
 Universal Relational Multi-Object Data Ingestion Engine for Salesforce.
-Orchestrates topological dependency sorting, parent-before-child resolution, 
+Orchestrates topological dependency sorting, parent-before-child resolution,
 in-memory ID mapping, external ID lookups, and multi-layer readback verification.
 """
 
 import logging
 from typing import Dict, Any, List, Optional
-from app.services.topological_data_planner import topological_data_planner, TopologicalDataPlanner
-from app.services.relational_graph_builder import relational_graph_builder, RelationalGraphBuilder
-from app.services.relational_validator import relational_validator, RelationalValidator
-from app.services.relational_verifier import relational_verifier, RelationalVerifier
-from app.services.relational_executor import relational_executor, RelationalExecutor
+from app.services.topological_data_planner import topological_data_planner
+from app.services.relational_graph_builder import relational_graph_builder
+from app.services.relational_validator import relational_validator
+from app.services.relational_verifier import relational_verifier
+from app.services.relational_executor import relational_executor
 from app.services.salesforce_service import salesforce_service
 
 logger = logging.getLogger("hier_loader")
@@ -51,7 +51,7 @@ class HierarchicalLoader:
         elif isinstance(stages, dict):
             if not target_issue:
                 target_issue = stages.get("issue_key") or stages.get("payload", {}).get("issue_key")
-            
+
             if stages.get("stages") and isinstance(stages["stages"], list):
                 stage_list = stages["stages"]
             elif stages.get("payload", {}).get("stages") and isinstance(stages["payload"]["stages"], list):

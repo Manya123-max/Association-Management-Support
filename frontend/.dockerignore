@@ -3,5 +3,16 @@ dist
 .git
 .gitignore
 .env
-.env.local
+.env*
+**/.env*
+!.env.example
+!**/.env.example
+secrets/
+**/secrets/
+*.pem
+**/*.pem
+*.key
+**/*.key
+data/
+**/data/
 *.log

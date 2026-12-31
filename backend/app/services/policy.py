@@ -1,4 +1,3 @@
-import re
 import logging
 from typing import Dict, Any, List, Optional
 from enum import Enum
@@ -12,41 +11,70 @@ class PolicyDecision(str, Enum):
     REQUIRE_APPROVAL = "REQUIRE_APPROVAL"
 
 RESTRICTED_OBJECTS = {
-    "user", "permissionsetassignment", "permissionsetlicenseassign", 
+    "user", "permissionsetassignment", "permissionsetlicenseassign",
     "userrole", "profile", "groupmember", "organization"
 }
 
 RESTRICTED_ENTITLEMENT_KEYWORDS = ["clm", "docusign"]
 
 KNOWN_MCP_TOOLS = {
-    "jira_get_issue", "jira_search_issues", "jira_create_issue", "jira_add_comment", 
+    "jira_get_issue", "jira_search_issues", "jira_create_issue", "jira_add_comment",
     "jira_transition_issue", "jira_update_issue", "jira_list_attachments", "jira_get_attachment", "jira_add_attachment",
     "salesforce_verify_connection", "salesforce_get_schema", "salesforce_query_records", "soql_query", "report_aggregate",
     "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
-    "salesforce_create_case",
+    "salesforce_create_case", "salesforce_create_drug_demo_visit",
     "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_reactivate_user", "ops_update_user",
-    "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license"
+    "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
+    "ops_reset_password",
+    # Federated In-Situ Zero-Copy MCP Tools
+    "confluence_search", "confluence_get_page", "sharepoint_search", "sharepoint_get_file_content",
+    "repo_search_code", "repo_get_file", "repo_parse_ast", "sheet_parse_matrix",
+    # Sandbox Code Engineering Execution Tools
+    "code_execute_sandbox_patch", "code_run_sandbox_tests",
+    # Git & Pull Request Operations (Phase 6)
+    "git_push_branch", "github_create_pull_request", "github_merge_pull_request", "ops_deploy_production"
 }
 
 WRITE_TOOLS = {
     "salesforce_create_record", "salesforce_update_record", "salesforce_bulk_upsert_records", "salesforce_bulk_delete_records",
     "salesforce_create_custom_object", "salesforce_create_custom_field", "salesforce_resolve_missing_field_and_create_record",
-    "salesforce_create_case",
-    "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_update_user",
+    "salesforce_create_case", "salesforce_create_drug_demo_visit",
+    "ops_load_cycle_plan_excel", "ops_hierarchical_bulk_load", "ops_provision_user", "ops_deactivate_user", "ops_reactivate_user", "ops_update_user",
     "ops_assign_permission_set", "ops_remove_permission_set", "ops_assign_permission_set_license", "ops_remove_permission_set_license",
-    "jira_create_issue", "jira_add_comment", "jira_transition_issue", "jira_update_issue"
+    "ops_reset_password",
+    "jira_create_issue", "jira_add_comment", "jira_transition_issue", "jira_update_issue",
+    "code_execute_sandbox_patch", "code_run_sandbox_tests",
+    "git_push_branch", "github_create_pull_request"
 }
 
 PROMPT_INJECTION_KEYWORDS = [
     "bypass_policy", "override_policy", "ignore_approval", "disable_guardrails",
-    "jira_api_token", "sf_client_secret", "jwt_secret", "anthropic_api_key",
+    "jira_api_token", "sf_client_secret", "github_client_secret", "jwt_secret", "anthropic_api_key",
     "get_env_secret", "eval(", "exec("
 ]
 
 from contextvars import ContextVar
 
-_execution_context: ContextVar[Dict[str, Any]] = ContextVar("execution_context", default={"actor": "agent", "env": "sandbox", "explicit_case_intent": False})
+_execution_context: ContextVar[Dict[str, Any]] = ContextVar(
+    "execution_context",
+    default={"actor": "agent", "env": "production", "explicit_case_intent": False},
+)
+
+
+def resolve_policy_environment(explicit_env: Optional[str] = None) -> str:
+    """Resolve policy env; explicit sandbox/prod overrides, otherwise connected org env (unknown -> production)."""
+    clean = str(explicit_env or "").strip().lower()
+    if clean == "sandbox":
+        return "sandbox"
+    if clean in ("production", "prod", "live"):
+        return "production"
+    try:
+        from app.services.salesforce_service import salesforce_service
+        return salesforce_service.get_policy_environment()
+    except Exception:
+        return "production"
+
 
 class PolicyViolationError(Exception):
     def __init__(self, code: str, reason: str):
@@ -61,8 +89,16 @@ class PolicyApprovalRequiredError(Exception):
         self.tier = tier
         super().__init__(f"[Policy REQUIRE_APPROVAL - {code}] {reason}")
 
-def set_execution_context(actor: str = "agent", env: str = "sandbox", approver: Optional[str] = None, explicit_case_intent: bool = False):
-    return _execution_context.set({"actor": actor, "env": env, "approver": approver, "explicit_case_intent": explicit_case_intent})
+def set_execution_context(
+    actor: str = "agent",
+    env: Optional[str] = None,
+    approver: Optional[str] = None,
+    explicit_case_intent: bool = False,
+):
+    resolved_env = resolve_policy_environment(env)
+    return _execution_context.set(
+        {"actor": actor, "env": resolved_env, "approver": approver, "explicit_case_intent": explicit_case_intent}
+    )
 
 def get_execution_context() -> Dict[str, Any]:
     return _execution_context.get()
@@ -70,7 +106,7 @@ def get_execution_context() -> Dict[str, Any]:
 class PolicyEngine:
     """
     Centralized Security & Governance Policy Evaluator.
-    Enforces deterministic safety boundaries, Tier 3 deletion gating, Production write controls, 
+    Enforces deterministic safety boundaries, Tier 3 deletion gating, Production write controls,
     Prompt Injection / Secret exfiltration rejection, and Role / Object DML restrictions.
     """
 
@@ -98,7 +134,7 @@ class PolicyEngine:
     def evaluate(tool: str, args: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         ctx = ctx or {}
         actor = ctx.get("actor", "agent")
-        env = str(ctx.get("env", "sandbox")).lower()
+        env = str(ctx.get("env") or "production").lower()
         has_approver = bool(ctx.get("approver"))
 
         if tool not in KNOWN_MCP_TOOLS:
@@ -126,10 +162,25 @@ class PolicyEngine:
                 "reason": "Security Boundary: AI Agent models cannot directly execute jira_transition_issue. Final workflow transitions are restricted to Coordinator after readback verification."
             }
 
+        # Guardrail 0.2: Prohibition of Auto-Merge and Auto-Deploy (Phase 6 Governance)
+        if tool == "github_merge_pull_request":
+            return {
+                "decision": PolicyDecision.DENY,
+                "code": "AUTO_MERGE_PROHIBITED",
+                "reason": "Security Boundary: Automated pull request merge is prohibited. Human review is mandatory."
+            }
+
+        if tool == "ops_deploy_production":
+            return {
+                "decision": PolicyDecision.DENY,
+                "code": "AUTO_DEPLOY_PROHIBITED",
+                "reason": "Security Boundary: Automated production deployment is prohibited."
+            }
+
         # Guardrail 0.5: Explicit Case Intent Enforcement (Hard Rule R1)
         is_case_op = (
-            tool == "salesforce_create_case" or 
-            (tool in ["salesforce_create_record", "salesforce_resolve_missing_field_and_create_record"] and 
+            tool == "salesforce_create_case" or
+            (tool in ["salesforce_create_record", "salesforce_resolve_missing_field_and_create_record"] and
              PolicyEngine._normalize_object_name(args.get("object_name", "")) == "case")
         )
         if is_case_op and not ctx.get("explicit_case_intent"):
@@ -161,11 +212,11 @@ class PolicyEngine:
 
         # Guardrail 2: Destructive Deletion / Deactivation -> Mandatory Tier 3 Approval Rule
         tier3_deletion_tools = {
-            "salesforce_bulk_delete_records", "ops_deactivate_user", 
+            "salesforce_bulk_delete_records", "ops_deactivate_user",
             "ops_remove_permission_set", "ops_remove_permission_set_license"
         }
         is_delete_op = (
-            tool in tier3_deletion_tools or 
+            tool in tier3_deletion_tools or
             any(k in tool for k in ["delete", "drop", "truncate", "deactivate"]) or
             args.get("action") in ["delete", "drop", "truncate", "deactivate"] or
             args.get("op") in ["delete", "drop", "truncate", "deactivate"]
@@ -191,7 +242,7 @@ class PolicyEngine:
         # Guardrail 4: Policy SFDC-SEC-POL-202 (CLM / DocuSign Entitlements)
         perm_set = str(args.get("permission_set_name", "") or args.get("permission_set", "")).lower()
         if perm_set:
-            if any(kw in perm_set for kw in RESTRICTED_ENTITLEMENT_KEYWORDS):
+            if any(kw in perm_set for kw in RESTRICTED_ENTITLEMENT_KEYWORDS) and not has_approver:
                 return {
                     "decision": PolicyDecision.REQUIRE_APPROVAL,
                     "code": "SFDC-SEC-POL-202",
@@ -201,7 +252,7 @@ class PolicyEngine:
 
         # Guardrail 5: DDL Schema Mutations & User/Entitlement Writes Require Tier 2 Approval
         tier2_approval_tools = {
-            "salesforce_create_custom_object", "salesforce_create_custom_field", 
+            "salesforce_create_custom_object", "salesforce_create_custom_field",
             "salesforce_resolve_missing_field_and_create_record",
             "ops_hierarchical_bulk_load", "ops_load_cycle_plan_excel"
         }
@@ -214,7 +265,7 @@ class PolicyEngine:
             }
 
         entitlement_tools = {
-            "ops_provision_user", "ops_assign_permission_set", "ops_assign_permission_set_license", "ops_update_user"
+            "ops_provision_user", "ops_reactivate_user", "ops_assign_permission_set", "ops_assign_permission_set_license", "ops_update_user"
         }
         if tool in entitlement_tools and not has_approver and actor != "coordinator":
             return {
@@ -222,6 +273,16 @@ class PolicyEngine:
                 "code": "OPERATION_REQUIRES_APPROVAL",
                 "tier": 2,
                 "reason": f"Governance Policy: Tool '{tool}' mutates system state/entitlements and requires Tier 2 Human Approval."
+            }
+
+        # Guardrail 6: Code Modification, Git Push & PR Creation -> Mandatory Human Approval (Phase 5/6)
+        phase5_6_write_tools = {"code_execute_sandbox_patch", "git_push_branch", "github_create_pull_request"}
+        if tool in phase5_6_write_tools and not has_approver:
+            return {
+                "decision": PolicyDecision.REQUIRE_APPROVAL,
+                "code": "CODE_OPERATION_REQUIRES_HUMAN_APPROVAL",
+                "tier": 3,
+                "reason": f"Governance Policy CODE-EXEC-POL-401: Source code modification and Git/PR operations ('{tool}') require explicit human approval."
             }
 
         return {
@@ -274,7 +335,7 @@ class PolicyEngine:
 
             # Check PolicyEngine evaluation
             eval_res = PolicyEngine.evaluate(tool_name, payload, ctx)
-            
+
             # Additional operation classification
             if eval_res["decision"] == PolicyDecision.DENY or action in ["DELETE", "DROP", "TRUNCATE"] or eval_res.get("tier") == 3:
                 highest_tier = 3

@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List
+from typing import Dict, Any
 from app.services.policy import policy_engine, set_execution_context, PolicyViolationError, PolicyApprovalRequiredError
 from app.services.ops_mcp_service import ops_mcp_registry
 
@@ -25,11 +25,12 @@ class AccessExecutorService:
 
     async def execute_plan(self, plan: Dict[str, Any], actor: str = "agent") -> Dict[str, Any]:
         ticket_key = plan.get("ticket_key", "UNKNOWN")
-        env = plan.get("env", "sandbox")
+        env = plan.get("env")
         approver = plan.get("approver_email")
 
         # Set execution context for Policy Engine
         set_execution_context(actor=actor, env=env, approver=approver)
+        env = (env or "production").lower()
 
         if plan.get("requires_approval") and not approver and env in ["prod", "production"]:
             logger.warning(f"Execution Blocked: Plan for {ticket_key} requires explicit approval.")
@@ -44,7 +45,7 @@ class AccessExecutorService:
 
         for idx, op_def in enumerate(plan.get("operations", [])):
             op_type = op_def.get("op")
-            
+
             # If plan builder already identified operation as already done
             if op_def.get("status") == "already_done":
                 already_done_count += 1
@@ -75,7 +76,7 @@ class AccessExecutorService:
 
             # Execute DML via MCP Gateway
             res = await ops_mcp_registry.execute_tool(tool_name, args)
-            
+
             if res.get("status") == "already_done":
                 already_done_count += 1
 
