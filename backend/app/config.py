@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     auth_max_login_attempts: int = Field(default=8, env="AUTH_MAX_LOGIN_ATTEMPTS")
     auth_login_lockout_seconds: int = Field(default=300, env="AUTH_LOGIN_LOCKOUT_SECONDS")
 
+    # Lets several separate installations use the same accounts. Blank keeps accounts on this one only.
+    shared_accounts_database_url: str = Field(default="", env="SHARED_ACCOUNTS_DATABASE_URL")
+
     # Sign in with Salesforce (OAuth 2.0 authorization code + PKCE)
     sf_oauth_enabled: bool = Field(default=False, env="SF_OAUTH_ENABLED")
     sf_oauth_client_id: str = Field(default="", env="SF_OAUTH_CLIENT_ID")
@@ -227,6 +230,7 @@ class Settings(BaseSettings):
             self.postgres_password,
             _url_password(self.database_url),
             _url_password(self.sync_database_url),
+            _url_password(self.shared_accounts_database_url),
         ):
             if candidate and candidate in known_insecure_defaults:
                 raise ValueError("SECURITY BLOCKER: POSTGRES_PASSWORD / DATABASE_URL uses a known insecure default value.")

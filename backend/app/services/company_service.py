@@ -9,6 +9,7 @@ from app.core.tenant_context import DEFAULT_TENANT, system_scope
 from app.db.company_schema import create_company_schema, drop_company_schema
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import Tenant, User
+from app.services.identity.shared_accounts_service import shared_accounts
 from app.services.identity.user_service import user_service
 
 logger = logging.getLogger("nexusops.companies")
@@ -31,6 +32,7 @@ class CompanyService:
         return sorted(ids, key=lambda i: (i != DEFAULT_TENANT, i))
 
     async def list_companies(self) -> List[Dict[str, Any]]:
+        await shared_accounts.refresh_for_reading()
         with system_scope():
             async with AsyncSessionLocal() as session:
                 people = dict(
@@ -119,6 +121,7 @@ class CompanyService:
                 if not row:
                     raise CompanyError("Company not found.")
                 row.is_active = is_active
+                await shared_accounts.change_company(tenant_id, is_active)
                 await session.commit()
                 count = (
                     await session.execute(select(func.count()).select_from(User).where(User.tenant_id == tenant_id))

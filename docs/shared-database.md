@@ -5,6 +5,8 @@ person's `docker compose up` starts their own Postgres, so those accounts exist
 only on the machine that created them. Pointing everyone at one database makes
 accounts — and tickets, approvals and agent runs — shared.
 
+To share only the logins and keep tickets separate, see [SHARED_ACCOUNTS.md](SHARED_ACCOUNTS.md).
+
 ## 1. Create a database everyone can reach
 
 Any managed Postgres 16 works. Neon and Supabase both have a free tier that is

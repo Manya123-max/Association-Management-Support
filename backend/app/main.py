@@ -24,6 +24,7 @@ from app.core.tenant_context import DEFAULT_TENANT, set_current_tenant
 from app.services.autonomous_scheduler import autonomous_scheduler
 from app.services.job_queue_service import job_queue_service
 from app.services.email_service import email_service
+from app.services.identity.shared_accounts_service import SharedAccountsUnavailable, connect_options, shared_accounts
 from app.services.platform_connection_service import platform_connection_service
 
 configure_logging("cms-backend")
@@ -85,6 +86,8 @@ async def _check_redis_health() -> dict:
 async def lifespan(app: FastAPI):
     # Startup validation
     settings.validate_secrets()
+    if shared_accounts.enabled:
+        connect_options(settings.shared_accounts_database_url)  # refuses a malformed or unencrypted address
     # Startup work and the background loops begin as the first company; each loop then sets its own.
     set_current_tenant(DEFAULT_TENANT)
     if str(settings.environment).lower() != "development" and not settings.jira_webhook_secret:
@@ -333,6 +336,11 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RateLimitMiddleware, max_requests=600, window_seconds=60, max_ips=10000)
 
 # Generic Exception Handler (Preserves standard HTTPExceptions while masking raw unhandled errors)
+@app.exception_handler(SharedAccountsUnavailable)
+async def shared_accounts_unavailable_handler(_request: Request, exc: SharedAccountsUnavailable):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 @app.exception_handler(Exception)
 async def generic_exception_handler(request: Request, exc: Exception):
     if isinstance(exc, HTTPException):

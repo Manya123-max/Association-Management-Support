@@ -19,6 +19,7 @@ from app.core.auth import create_access_token, get_current_tenant_id, get_curren
 from app.core.tenant_context import set_current_tenant
 from app.services.identity.password import WeakPasswordError
 from app.services.identity.salesforce_oauth_service import OAuthError, salesforce_oauth_service
+from app.services.identity.shared_accounts_service import SharedAccountsUnavailable
 from app.services.identity.user_service import AuthError, RegistrationError, user_service
 
 logger = logging.getLogger("auth_api")
@@ -173,7 +174,7 @@ async def complete_salesforce_sign_in(
             tenant_id=tenant_id,
             details={"username": identity.get("username")},
         )
-    except (OAuthError, AuthError, RegistrationError) as e:
+    except (OAuthError, AuthError, RegistrationError, SharedAccountsUnavailable) as e:
         resp = RedirectResponse(_console_url(f"/login?error={e}"), status_code=302)
         resp.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
         return resp

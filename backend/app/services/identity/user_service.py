@@ -18,6 +18,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.db_models import Tenant, User, UserIdentity
 from app.services.identity.password import hash_password, validate_password, verify_password
 from app.services.identity.role_sync_service import role_sync_service
+from app.services.identity.shared_accounts_service import AlreadyShared, shared_accounts
 
 logger = logging.getLogger("identity.users")
 
@@ -142,6 +143,7 @@ class UserService:
         if "@" not in low:
             raise RegistrationError("Please provide a valid email address.")
         validate_password(password, low)
+        await shared_accounts.refresh()
         with system_scope():
             async with AsyncSessionLocal() as session:
                 if (await session.execute(select(User.id).where(func.lower(User.email) == low))).first():
@@ -181,6 +183,7 @@ class UserService:
             return int((await session.execute(stmt)).scalar() or 0)
 
     async def list_users(self, tenant_id: str = DEFAULT_TENANT) -> List[Dict[str, Any]]:
+        await shared_accounts.refresh_for_reading()
         async with AsyncSessionLocal() as session:
             stmt = select(User).where(User.tenant_id == tenant_id).order_by(User.email)
             return [self.to_public(u) for u in (await session.execute(stmt)).scalars().all()]
@@ -252,10 +255,22 @@ class UserService:
             session.add(user)
             if email_verified:
                 await role_sync_service.sync_user(user)
+            await self._share_new(session, user)
             await session.commit()
             await session.refresh(user)
             logger.info(f"[Users] Created {low} in {tenant_id} (role {user.role})")
             return self.to_public(user)
+
+    @staticmethod
+    async def _share_new(session, user: User) -> None:
+        """Adds a new account to the shared accounts, if this installation uses them."""
+        if not shared_accounts.enabled:
+            return
+        await session.flush()
+        try:
+            await shared_accounts.add(user, await session.get(Tenant, user.tenant_id))
+        except AlreadyShared:
+            raise RegistrationError("An account already exists for that email address.")
 
     async def set_password(self, user_id: str, new_password: str) -> None:
         async with AsyncSessionLocal() as session:
@@ -266,6 +281,7 @@ class UserService:
             user.password_hash = hash_password(new_password)
             user.must_change_password = False
             user.session_version = (user.session_version or 1) + 1  # sign out everywhere
+            await shared_accounts.change(user.email, password_hash=user.password_hash, must_change_password=False)
             await session.commit()
 
     async def set_active(self, user_id: str, is_active: bool, *, tenant_id: str) -> Dict[str, Any]:
@@ -274,6 +290,7 @@ class UserService:
             user.is_active = is_active
             if not is_active:
                 user.session_version = (user.session_version or 1) + 1
+            await shared_accounts.change(user.email, is_active=is_active)
             await session.commit()
             await session.refresh(user)
             return self.to_public(user)
@@ -285,6 +302,7 @@ class UserService:
         async with AsyncSessionLocal() as session:
             user = await self._own_user(session, user_id, tenant_id)
             user.role_override = role
+            await shared_accounts.change(user.email, role_override=role)
             await session.commit()
             await session.refresh(user)
             return self.to_public(user)
@@ -304,6 +322,7 @@ class UserService:
         low = self.normalise_email(email)
         throttle_key = f"{DEFAULT_TENANT}:{low}"
         self.throttle.check(throttle_key)
+        await shared_accounts.before_sign_in(low)
 
         with system_scope():
             async with AsyncSessionLocal() as session:
@@ -350,6 +369,7 @@ class UserService:
         if len(companies) == 1:
             return companies[0]
         low = self.normalise_email(identity.get("email") or "")
+        await shared_accounts.before_sign_in(low)
         with system_scope():
             async with AsyncSessionLocal() as session:
                 stmt = select(User.tenant_id).where(func.lower(User.email) == low, User.tenant_id.in_(companies))
@@ -377,6 +397,7 @@ class UserService:
         if "@" not in low:
             raise AuthError("Salesforce did not return a usable email address for this user.")
         self.check_email_allowed(low, tenant_id)
+        await shared_accounts.before_sign_in(low)
 
         async with AsyncSessionLocal() as session:
             await self._ensure_tenant(session, tenant_id)
@@ -434,6 +455,8 @@ class UserService:
 
             user.last_login_at = _now()
             await role_sync_service.sync_user(user)
+            if created:
+                await self._share_new(session, user)
             await session.commit()
             await session.refresh(user)
             logger.info(f"[Users] Salesforce sign-in for {low} (created={created}, role={user.role})")

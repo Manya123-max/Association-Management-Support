@@ -68,7 +68,9 @@ async def _user_from_session_token(token: str) -> Dict[str, Any]:
     user_id = payload.get("sub")
 
     try:
+        from app.services.identity.shared_accounts_service import shared_accounts
         from app.services.identity.user_service import user_service
+        shared_accounts.refresh_soon()
         user, company = await user_service.get_with_company(user_id) if user_id else (None, None)
     except Exception as e:  # database unavailable
         logger.error("Could not load the signed-in account: %s", e)
