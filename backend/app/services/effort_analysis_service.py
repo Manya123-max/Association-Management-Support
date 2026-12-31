@@ -20,12 +20,15 @@ from app.services import agent_run_store as run_store
 from app.services.benchmark_capability_engine import benchmark_capability_engine
 from app.services.benchmark_analytics_service import benchmark_analytics_service
 from app.services.prediction_engine_service import prediction_engine_service
-from app.models.effort_benchmark_models import MeasurementSource, PredictionTarget
+from app.models.effort_benchmark_models import MeasurementSource
+from app.core.tenant_context import PerTenant, current_tenant
+from app.core.company_files import company_path
 
 logger = logging.getLogger("nexusops.effort_analysis")
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-BENCHMARK_STORE_FILE = os.path.join(DATA_DIR, "effort_benchmarks.json")
+DEFAULT_BENCHMARK_STORE_FILE = os.path.join(DATA_DIR, "effort_benchmarks.json")
+BENCHMARK_STORE_FILE = DEFAULT_BENCHMARK_STORE_FILE
 
 # Flexible column aliases (lowercased, normalized)
 COLUMN_ALIASES = {
@@ -96,9 +99,26 @@ class EffortAnalysisService:
         self._load_store()
 
     def _load_store(self) -> None:
-        if os.path.exists(BENCHMARK_STORE_FILE):
+        if BENCHMARK_STORE_FILE == DEFAULT_BENCHMARK_STORE_FILE:
             try:
-                with open(BENCHMARK_STORE_FILE, "r", encoding="utf-8") as f:
+                from sqlalchemy import select
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import BenchmarkDatasetRecord
+
+                with SyncSessionLocal() as session:
+                    rows = session.execute(select(BenchmarkDatasetRecord)).scalars().all()
+                    if not rows and os.path.exists(company_path(DEFAULT_BENCHMARK_STORE_FILE)):
+                        from app.db.json_state_migration import migrate_json_state_to_db
+                        migrate_json_state_to_db(benchmarks_path=DEFAULT_BENCHMARK_STORE_FILE)
+                        rows = session.execute(select(BenchmarkDatasetRecord)).scalars().all()
+                    self._datasets = {r.id: (r.dataset_payload or {}) for r in rows}
+                    return
+            except Exception as e:
+                logger.debug(f"[EffortAnalysis] PostgreSQL load fallback: {e}")
+
+        if os.path.exists(company_path(BENCHMARK_STORE_FILE)):
+            try:
+                with open(company_path(BENCHMARK_STORE_FILE), "r", encoding="utf-8") as f:
                     data = json.load(f)
                     if isinstance(data, dict):
                         self._datasets = data
@@ -107,26 +127,75 @@ class EffortAnalysisService:
                 logger.warning(f"[EffortAnalysis] Could not load benchmark store: {e}")
 
     def _save_store(self) -> None:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        tmp = f"{BENCHMARK_STORE_FILE}.tmp.{os.getpid()}"
+        if BENCHMARK_STORE_FILE == DEFAULT_BENCHMARK_STORE_FILE:
+            try:
+                from sqlalchemy import delete
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import BenchmarkDatasetRecord, Tenant, utc_now
+
+                with SyncSessionLocal() as session:
+                    keep_ids = []
+                    for ds_id, ds in self._datasets.items():
+                        keep_ids.append(ds_id)
+                        tid = ds.get("tenant_id", "tenant_default") or "tenant_default"
+                        if not session.get(Tenant, tid):
+                            session.add(Tenant(id=tid, name="Default Organization", slug=tid.replace("tenant_", "") or "default"))
+                            session.flush()
+                        fhash = str(ds.get("file_hash") or ds_id)
+                        rec = session.get(BenchmarkDatasetRecord, ds_id)
+                        if rec:
+                            rec.dataset_name = str(ds.get("dataset_name") or ds.get("filename") or ds_id)
+                            rec.filename = str(ds.get("filename") or f"{ds_id}.xlsx")
+                            rec.file_hash = fhash
+                            rec.total_tickets = int(ds.get("total_tickets") or 0)
+                            rec.analysis_status = str(ds.get("analysis_status") or "COMPLETED")
+                            rec.dataset_payload = ds
+                            rec.updated_at = utc_now()
+                        else:
+                            session.add(BenchmarkDatasetRecord(
+                                id=ds_id,
+                                tenant_id=tid,
+                                dataset_name=str(ds.get("dataset_name") or ds.get("filename") or ds_id),
+                                filename=str(ds.get("filename") or f"{ds_id}.xlsx"),
+                                file_hash=fhash,
+                                source=str(ds.get("source") or "EXCEL_UPLOAD"),
+                                total_tickets=int(ds.get("total_tickets") or 0),
+                                analysis_status=str(ds.get("analysis_status") or "COMPLETED"),
+                                uploaded_by=str(ds.get("uploaded_by") or "system"),
+                                dataset_payload=ds,
+                                created_at=utc_now(),
+                                updated_at=utc_now(),
+                            ))
+                    if keep_ids:
+                        session.execute(delete(BenchmarkDatasetRecord).where(BenchmarkDatasetRecord.id.notin_(keep_ids)))
+                    else:
+                        session.execute(delete(BenchmarkDatasetRecord))
+                    session.commit()
+                return
+            except Exception as e:
+                logger.debug(f"[EffortAnalysis] PostgreSQL save fallback: {e}")
+
+        store_dir = os.path.dirname(company_path(BENCHMARK_STORE_FILE)) or DATA_DIR
+        os.makedirs(store_dir, exist_ok=True)
+        tmp = f"{company_path(BENCHMARK_STORE_FILE)}.tmp.{os.getpid()}"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self._datasets, f, indent=2, default=str)
-            os.replace(tmp, BENCHMARK_STORE_FILE)
+            os.replace(tmp, company_path(BENCHMARK_STORE_FILE))
         except Exception as e:
             logger.warning(f"[EffortAnalysis] Failed to persist benchmark store: {e}")
             if os.path.exists(tmp):
                 try:
                     os.remove(tmp)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/effort_analysis_service.py', 188, _exc)
 
     def ingest_and_analyze_upload(
         self,
         raw_bytes: bytes,
         filename: str,
         uploaded_by: str = "system",
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         max_rows: int = 2000
     ) -> Dict[str, Any]:
         """
@@ -134,6 +203,7 @@ class EffortAnalysisService:
         computes exact Human Resolution Duration (complete_date - start_date) vs.
         explicit Human Active Effort, and runs deterministic Capability Assessments.
         """
+        tenant_id = tenant_id or current_tenant()
         file_hash = hashlib.sha256(raw_bytes).hexdigest()
         for existing in self._datasets.values():
             if existing.get("file_hash") == file_hash and existing.get("tenant_id", "tenant_default") == tenant_id:
@@ -762,13 +832,14 @@ class EffortAnalysisService:
     async def get_overview_v2(
         self,
         dataset_id: str,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         filters: Optional[Dict[str, Optional[str]]] = None
     ) -> Dict[str, Any]:
         """
         Builds the complete Effort Benchmark 2.0 4-tab payload for a dataset
         with consistent filtering, provenance, and real execution telemetry.
         """
+        tenant_id = tenant_id or current_tenant()
         ds = self.get_dataset(dataset_id, tenant_id=tenant_id)
         if not ds:
             raise ValueError(f"Dataset '{dataset_id}' not found.")
@@ -885,9 +956,10 @@ class EffortAnalysisService:
         self,
         dataset_id: str,
         ticket_id: str,
-        tenant_id: str = "tenant_default"
+        tenant_id: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Returns complete Effort Benchmark 2.0 drill-down for a single ticket."""
+        tenant_id = tenant_id or current_tenant()
         ds = self.get_dataset(dataset_id, tenant_id=tenant_id)
         if not ds:
             return None
@@ -900,8 +972,9 @@ class EffortAnalysisService:
         enriched = benchmark_analytics_service.build_execution_records([target], agent_benchmark)[0]
         return enriched
 
-    def list_datasets(self, tenant_id: str = "tenant_default") -> List[Dict[str, Any]]:
+    def list_datasets(self, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns metadata and summaries for all uploaded benchmark datasets for a tenant."""
+        tenant_id = tenant_id or current_tenant()
         items = []
         for ds_id, ds in self._datasets.items():
             ds_tenant = ds.get("tenant_id", "tenant_default")
@@ -922,7 +995,8 @@ class EffortAnalysisService:
         items.sort(key=lambda x: x.get("uploaded_at") or "", reverse=True)
         return items
 
-    def get_dataset(self, dataset_id: str, tenant_id: str = "tenant_default") -> Optional[Dict[str, Any]]:
+    def get_dataset(self, dataset_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        tenant_id = tenant_id or current_tenant()
         ds = self._datasets.get(dataset_id)
         if not ds:
             return None
@@ -931,7 +1005,8 @@ class EffortAnalysisService:
             return None
         return ds
 
-    def delete_dataset(self, dataset_id: str, tenant_id: str = "tenant_default") -> bool:
+    def delete_dataset(self, dataset_id: str, tenant_id: Optional[str] = None) -> bool:
+        tenant_id = tenant_id or current_tenant()
         ds = self.get_dataset(dataset_id, tenant_id=tenant_id)
         if not ds:
             return False
@@ -940,4 +1015,4 @@ class EffortAnalysisService:
         return True
 
 
-effort_analysis_service = EffortAnalysisService()
+effort_analysis_service = PerTenant(EffortAnalysisService)

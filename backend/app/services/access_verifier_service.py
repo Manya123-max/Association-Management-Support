@@ -1,16 +1,13 @@
 import logging
-from typing import Dict, Any, List, Optional
-from app.services.salesforce_service import salesforce_service
+from typing import Dict, Any, List
+from app.services.salesforce_service import salesforce_service, _escape_soql_literal
 
 logger = logging.getLogger("access_verifier_service")
 logger.setLevel(logging.INFO)
 
 def escape_soql_string(val: Any) -> str:
-    """Safely escapes single quotes and backslashes to prevent SOQL injection."""
-    if val is None:
-        return ""
-    clean_str = str(val)
-    return clean_str.replace("\\", "\\\\").replace("'", "\\'")
+    """Safely escapes a string literal using the shared _escape_soql_literal helper."""
+    return _escape_soql_literal("" if val is None else str(val))
 
 class AccessVerifierService:
     """
@@ -107,7 +104,7 @@ class AccessVerifierService:
                 # Compare PermissionSets
                 expected_ps = set(expected_after.get("permission_sets", []))
                 live_ps_set = set(live_ps_labels)
-                
+
                 missing_ps = expected_ps - live_ps_set
                 if missing_ps:
                     mismatches.append(f"Missing expected permission set(s) in live readback: {list(missing_ps)}")

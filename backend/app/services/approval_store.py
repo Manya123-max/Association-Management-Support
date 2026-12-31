@@ -6,19 +6,24 @@ import logging
 import uuid
 import threading
 import tempfile
-from typing import Dict, Any, List, Optional, Set
+from typing import Dict, Any, Optional, Set
 from fastapi import HTTPException
+from app.core.tenant_context import PerTenant
+from app.core.company_files import company_path
 
 logger = logging.getLogger("approval_store")
 logger.setLevel(logging.INFO)
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
-APPROVAL_STORE_FILE = os.path.join(DATA_DIR, "approval_store.json")
+DEFAULT_APPROVAL_STORE_FILE = os.path.join(DATA_DIR, "approval_store.json")
+APPROVAL_STORE_FILE = DEFAULT_APPROVAL_STORE_FILE
+
 
 class ApprovalStore:
     """
-    In-memory and persistent store for staged pending plans, plan hashes, single-use approvals, and replay prevention.
-    
+    PostgreSQL-backed (with isolated file override for unit tests) persistent store
+    for staged pending plans, plan hashes, single-use approvals, and replay prevention.
+
     STATE MACHINE STATES:
     - PENDING (PENDING_APPROVAL)
     - APPROVED_EXECUTING
@@ -32,12 +37,76 @@ class ApprovalStore:
         self._lock = threading.RLock()
         self._pending_plans: Dict[str, Dict[str, Any]] = {}
         self._resolved_plans: Dict[str, Dict[str, Any]] = {}
-        self._approvals: Dict[str, Dict[str, Any]] = {}
+        self._approvals: Dict[Any, Dict[str, Any]] = {}
         self._used_hashes: Set[tuple] = set()
         self._load_from_disk()
 
+    def _use_db(self) -> bool:
+        return APPROVAL_STORE_FILE == DEFAULT_APPROVAL_STORE_FILE
+
     def _save_to_disk(self):
         with self._lock:
+            if self._use_db():
+                try:
+                    from sqlalchemy import delete, select
+                    from app.db.session import SyncSessionLocal
+                    from app.models.db_models import ApprovalStateRecord, ApprovalUsedHashRecord, utc_now
+
+                    with SyncSessionLocal() as session:
+                        active_keys: Set[str] = set()
+                        for state_kind, store in (("pending", self._pending_plans), ("resolved", self._resolved_plans)):
+                            for ikey, plan in store.items():
+                                clean_key = str(ikey).upper().strip()
+                                active_keys.add(clean_key)
+                                p_hash = (plan or {}).get("plan_hash")
+                                app_rec = self._approvals.get((clean_key, p_hash)) if p_hash else None
+                                if app_rec is None:
+                                    app_rec = self._approvals.get(clean_key)
+                                rec = session.get(ApprovalStateRecord, clean_key)
+                                if rec:
+                                    rec.state_kind = state_kind
+                                    rec.plan_hash = p_hash
+                                    rec.status = str((plan or {}).get("status") or ("PENDING_APPROVAL" if state_kind == "pending" else "EXECUTED_VERIFIED"))
+                                    rec.plan_payload = plan
+                                    rec.approval_record = app_rec
+                                    rec.updated_at = utc_now()
+                                else:
+                                    session.add(ApprovalStateRecord(
+                                        issue_key=clean_key,
+                                        state_kind=state_kind,
+                                        plan_hash=p_hash,
+                                        status=str((plan or {}).get("status") or ("PENDING_APPROVAL" if state_kind == "pending" else "EXECUTED_VERIFIED")),
+                                        plan_payload=plan,
+                                        approval_record=app_rec,
+                                        updated_at=utc_now(),
+                                    ))
+
+                        if active_keys:
+                            session.execute(delete(ApprovalStateRecord).where(ApprovalStateRecord.issue_key.notin_(list(active_keys))))
+                        else:
+                            session.execute(delete(ApprovalStateRecord))
+
+                        sync_hashes = set()
+                        for h_pair in self._used_hashes:
+                            if isinstance(h_pair, (tuple, list)) and len(h_pair) >= 2:
+                                ikey, p_hash = str(h_pair[0]), str(h_pair[1])
+                            else:
+                                ikey, p_hash = "", str(h_pair)
+                            if p_hash:
+                                sync_hashes.add((p_hash, ikey))
+                                if not session.get(ApprovalUsedHashRecord, (p_hash, ikey)):
+                                    session.add(ApprovalUsedHashRecord(plan_hash=p_hash, issue_key=ikey, used_at=utc_now()))
+
+                        existing_hashes = session.execute(select(ApprovalUsedHashRecord)).scalars().all()
+                        for eh in existing_hashes:
+                            if (eh.plan_hash, eh.issue_key) not in sync_hashes:
+                                session.delete(eh)
+
+                        session.commit()
+                    return
+                except Exception as e:
+                    logger.warning(f"[ApprovalStore] PostgreSQL save fallback note: {e}")
+
             tmp_path = None
             try:
                 os.makedirs(DATA_DIR, exist_ok=True)
@@ -58,7 +127,7 @@ class ApprovalStore:
                 with tempfile.NamedTemporaryFile(
                     mode="w",
                     encoding="utf-8",
-                    dir=DATA_DIR,
+                    dir=os.path.dirname(company_path(APPROVAL_STORE_FILE)) or DATA_DIR,
                     prefix="approval_store_",
                     suffix=".tmp",
                     delete=False
@@ -67,20 +136,57 @@ class ApprovalStore:
                     json.dump(payload, f, indent=2)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp_path, APPROVAL_STORE_FILE)
+                os.replace(tmp_path, company_path(APPROVAL_STORE_FILE))
             except Exception as e:
                 logger.warning(f"[ApprovalStore] Could not save to disk: {e}")
                 if tmp_path and os.path.exists(tmp_path):
                     try:
                         os.remove(tmp_path)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/approval_store.py', 143, _exc)
 
     def _load_from_disk(self):
         with self._lock:
+            if self._use_db():
+                try:
+                    from sqlalchemy import select
+                    from app.db.session import SyncSessionLocal
+                    from app.models.db_models import ApprovalStateRecord, ApprovalUsedHashRecord
+
+                    with SyncSessionLocal() as session:
+                        rows = session.execute(select(ApprovalStateRecord)).scalars().all()
+                        hashes = session.execute(select(ApprovalUsedHashRecord)).scalars().all()
+
+                    if not rows and not hashes and os.path.exists(company_path(DEFAULT_APPROVAL_STORE_FILE)):
+                        from app.db.json_state_migration import migrate_json_state_to_db
+                        migrate_json_state_to_db(approvals_path=DEFAULT_APPROVAL_STORE_FILE)
+                        with SyncSessionLocal() as session:
+                            rows = session.execute(select(ApprovalStateRecord)).scalars().all()
+                            hashes = session.execute(select(ApprovalUsedHashRecord)).scalars().all()
+
+                    self._pending_plans = {}
+                    self._resolved_plans = {}
+                    self._approvals = {}
+                    self._used_hashes = set()
+                    for rec in rows:
+                        if rec.state_kind == "pending":
+                            self._pending_plans[rec.issue_key] = rec.plan_payload or {}
+                        else:
+                            self._resolved_plans[rec.issue_key] = rec.plan_payload or {}
+                        if rec.approval_record is not None:
+                            if rec.plan_hash:
+                                self._approvals[(rec.issue_key, rec.plan_hash)] = rec.approval_record
+                            else:
+                                self._approvals[rec.issue_key] = rec.approval_record
+                    for h in hashes:
+                        self._used_hashes.add((h.issue_key, h.plan_hash))
+                    return
+                except Exception as e:
+                    logger.warning(f"[ApprovalStore] PostgreSQL load fallback note: {e}")
+
             try:
-                if os.path.exists(APPROVAL_STORE_FILE):
-                    with open(APPROVAL_STORE_FILE, "r", encoding="utf-8") as f:
+                if os.path.exists(company_path(APPROVAL_STORE_FILE)):
+                    with open(company_path(APPROVAL_STORE_FILE), "r", encoding="utf-8") as f:
                         data = json.load(f)
                         self._pending_plans = data.get("pending_plans", {})
                         self._resolved_plans = data.get("resolved_plans", {})
@@ -107,10 +213,12 @@ class ApprovalStore:
             "issue_key": clean_key,
             "family": plan_data.get("family", ""),
             "target_user_id": plan_data.get("target_user_id", ""),
-            "env": plan_data.get("env", "sandbox"),
+            "env": plan_data.get("env", "production"),
             "operations": plan_data.get("operations", []),
             "proposed_plan": plan_data.get("proposed_plan") or plan_data.get("proposed_steps") or []
         }
+        if "test_command" in plan_data:
+            normalized["test_command"] = plan_data["test_command"]
         serialized = json.dumps(normalized, sort_keys=True)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -119,6 +227,10 @@ class ApprovalStore:
         Stages a pending plan for a ticket awaiting human approval. Computes and attaches plan_hash.
         """
         clean_key = issue_key.upper().strip()
+        if "connection_binding" not in plan_data and plan_data.get("family") != "connector_org_pin":
+            from app.services.platform_connection_service import current_binding
+            # Set on the caller's dict too, so the copy agent_run_store keeps carries the same org.
+            plan_data["connection_binding"] = current_binding()
         ops = plan_data.get("operations", [])
         proposed = plan_data.get("proposed_plan") or plan_data.get("proposed_steps") or []
 
@@ -168,7 +280,7 @@ class ApprovalStore:
             self._pending_plans[clean_key] = staged_plan
             self._save_to_disk()
             logger.info(f"[ApprovalStore] Staged plan for {clean_key} (Hash: {plan_hash[:12]}..., Status: PENDING_APPROVAL)")
-        
+
         try:
             from app.api.v1.events import broadcast_event
             broadcast_event("plan_staged", {
@@ -181,11 +293,34 @@ class ApprovalStore:
 
         return plan_hash
 
+    def _load_issue_from_db(self, clean_key: str) -> None:
+        if not self._use_db():
+            self._load_from_disk()
+            return
+        try:
+            from app.db.session import SyncSessionLocal
+            from app.models.db_models import ApprovalStateRecord
+
+            with SyncSessionLocal() as session:
+                rec = session.get(ApprovalStateRecord, clean_key)
+                if rec:
+                    if rec.state_kind == "pending":
+                        self._pending_plans[rec.issue_key] = rec.plan_payload or {}
+                    else:
+                        self._resolved_plans[rec.issue_key] = rec.plan_payload or {}
+                    if rec.approval_record is not None:
+                        if rec.plan_hash:
+                            self._approvals[(rec.issue_key, rec.plan_hash)] = rec.approval_record
+                        else:
+                            self._approvals[rec.issue_key] = rec.approval_record
+        except Exception as e:
+            logger.debug(f"[ApprovalStore] Single-issue DB lookup note for {clean_key}: {e}")
+
     def get_pending_plan(self, issue_key: str, include_resolved: bool = False) -> Optional[Dict[str, Any]]:
         clean_key = issue_key.upper().strip()
         with self._lock:
             if clean_key not in self._pending_plans:
-                self._load_from_disk()
+                self._load_issue_from_db(clean_key)
             if clean_key in self._pending_plans:
                 return self._pending_plans[clean_key]
             if include_resolved and clean_key in self._resolved_plans:
@@ -266,6 +401,11 @@ class ApprovalStore:
                     status_code=403,
                     detail="Self-Approval Forbidden: Reviewer cannot approve a plan requested by themselves."
                 )
+
+            from app.services.platform_connection_service import binding_problem
+            problem = binding_problem(plan)
+            if problem:
+                raise HTTPException(status_code=409, detail=problem)
 
             now = time.time()
             approval_id = f"appr_{uuid.uuid4().hex[:12]}"
@@ -376,4 +516,4 @@ class ApprovalStore:
             self._save_to_disk()
             logger.info(f"[ApprovalStore] Cleared plans for {clean_key}")
 
-approval_store = ApprovalStore()
+approval_store = PerTenant(ApprovalStore)

@@ -1,10 +1,12 @@
 import logging
 import time
 from typing import Dict, Any, Optional, List
+from app.config import settings
 from app.services.agents.ticket_classifier import ticket_classifier, TicketClassificationResult, ResolutionStep
 from app.services.project_context_service import project_context_service
 from app.services.agent_run_store import agent_run_store
 from app.services.jira_service import jira_service
+from app.services.salesforce_service import salesforce_service
 from app.services.notification_service import notification_service
 from app.services.access_extractor_service import access_extractor_service
 from app.services.access_resolver_service import access_resolver_service
@@ -121,8 +123,8 @@ class CoordinatorAgent:
             if fallback_comment:
                 try:
                     await jira_service.add_comment(issue_key, fallback_comment)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 126, _exc)
             return {"routed": False, "error": str(e)}
 
     async def _licence_already_refused(self, res: Any, req: Any, issue_key: str) -> Optional[str]:
@@ -176,7 +178,7 @@ class CoordinatorAgent:
         Enforces HARD RULE 7: Posts result comment and transitions ticket ONLY if post-write readback matches expected_after.
         """
         logger.info(f"[Coordinator] Starting Access Pipeline for {issue_key}...")
-        
+
         # 1. Fetch raw issue from Jira
         ticket = await jira_service.get_issue(issue_key)
         project_id = project_context_service.resolve_project_id(issue_key)
@@ -252,7 +254,7 @@ class CoordinatorAgent:
         # 5. Build Execution Plan
         agent_run_store.update_step(run_id, 3, "running", "Synthesizing execution plan & evaluating governance rules...")
         plan = access_plan_builder_service.build_plan(issue_key, req, res, project_config)
-        
+
         # 6. Post Plan Comment to Jira
         plan_comment = access_comment_service.format_plan_comment(plan)
         await jira_service.add_comment(issue_key, plan_comment)
@@ -314,9 +316,9 @@ class CoordinatorAgent:
 
         # 8. Execute Plan via MCP Gateway
         agent_run_store.update_step(run_id, 5, "running", "Executing mutations via Ops MCP Gateway...")
-        set_execution_context(actor="coordinator", env=plan.get("env", "sandbox"), approver=plan.get("approver_email"))
+        set_execution_context(actor="coordinator", env=plan.get("env"), approver=plan.get("approver_email"))
         exec_res = await access_executor_service.execute_plan(plan, actor="coordinator")
-        
+
         if not exec_res.get("success"):
             error_msg = exec_res.get("error", "Execution failed")
             is_policy_blocked = exec_res.get("status") == "policy_blocked" or "require_approval" in str(error_msg).lower() or "sfdc-" in str(error_msg).lower()
@@ -397,7 +399,7 @@ class CoordinatorAgent:
         """
         Main entry point for ingesting and processing Jira issues.
         """
-        set_execution_context(actor="coordinator", env="sandbox")
+        set_execution_context(actor="coordinator")
         logger.info(f"[Coordinator] Ingesting ticket {issue_key}...")
 
         # Step 0: Check if plan is already staged awaiting approval or executing, and ticket content unchanged
@@ -475,7 +477,7 @@ class CoordinatorAgent:
                         }
                 except Exception as ex:
                     logger.warning(f"Note checking existing plan content hash: {ex}")
-        
+
         # 0. Check if ticket contains child subtasks
         try:
             subtasks = await jira_service.get_subtasks(issue_key)
@@ -488,7 +490,7 @@ class CoordinatorAgent:
         # 1. Fetch raw issue from Jira Service
         ticket = await jira_service.get_issue(issue_key)
         session_id = f"sess_{issue_key}"
-        
+
         try:
             # Check if Access Control / User Management ticket first (unless it requires code/repo engineering)
             try:
@@ -514,8 +516,8 @@ class CoordinatorAgent:
                             await jira_service.add_comment(issue_key, err_msg)
                             try:
                                 await jira_service.transition_issue(issue_key, "Needs Info")
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 519, _exc)
                             return {
                                 "status": "needs_info",
                                 "issue_key": issue_key,
@@ -530,10 +532,10 @@ class CoordinatorAgent:
             # 2. Resolve Project Context & Security Policies
             project_id = project_context_service.resolve_project_id(issue_key)
             project_config = project_context_service.get_project_config(project_id)
-            
+
             # 3. Perform 3-Basis Classification with Cluster & Twin Routing
             classification: TicketClassificationResult = await ticket_classifier.classify(ticket, project_id_hint=project_id)
-            
+
             logger.info(
                 f"[Coordinator] Ticket {issue_key} classified as Tier: {classification.tier} | "
                 f"Cluster {classification.cluster_id}: {classification.cluster_name} | "
@@ -566,7 +568,7 @@ class CoordinatorAgent:
     ) -> Dict[str, Any]:
         """Executes low-risk L1 ticket autonomously and verifies Salesforce record creation."""
         logger.info(f"[Coordinator] Executing Tier 1 (L1) autonomous flow for {issue_key}.")
-        
+
         raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = raw_fields.get("summary") or ticket.get("summary") or f"Incident {issue_key}"
         description = raw_fields.get("description", "") or ticket.get("description", "")
@@ -618,12 +620,11 @@ class CoordinatorAgent:
 
         if is_verified_success:
             sf_id = verify_res.get("record_id") or exec_res.get("first_record_id") or exec_res.get("user_id") or exec_res.get("salesforce_result", {}).get("salesforce_id") or exec_res.get("run_id")
-            from app.services.salesforce_service import salesforce_service
             sf_url = exec_res.get("first_record_url") or exec_res.get("salesforce_result", {}).get("url") or f"{salesforce_service.base_lightning_url}"
 
             # Set authorized Coordinator context for status transition to Resolved
             from app.services.policy import set_execution_context
-            set_execution_context(actor="coordinator", env="sandbox")
+            set_execution_context(actor="coordinator")
 
             await jira_service.update_status(issue_key, "Resolved")
             await jira_service.add_comment(
@@ -689,7 +690,7 @@ class CoordinatorAgent:
     ) -> Dict[str, Any]:
         """Creates pending approval plan & triggers Warning Pop-Up Window in UI."""
         logger.info(f"[Coordinator] Tier 2 (L2) detected for {issue_key}. Triggering Warning Pop-Up Gate.")
-        
+
         plan_id = f"plan_{issue_key}"
         classification_dict = classification.model_dump() if hasattr(classification, "model_dump") else classification.dict()
         proposed_steps_dict = [
@@ -768,7 +769,7 @@ class CoordinatorAgent:
             logger.info(f"Dry run breakdown generation note: {e}")
 
         # Notify Jira
-        set_execution_context(actor="coordinator", env="sandbox")
+        set_execution_context(actor="coordinator")
         await jira_service.update_status(issue_key, "Pending Approval")
 
         raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
@@ -841,7 +842,7 @@ class CoordinatorAgent:
     ) -> Dict[str, Any]:
         """Escalates critical Tier 3 ticket to Human Engineer with AI Co-Pilot Summary or CodeEngineeringAgent Plan."""
         logger.info(f"[Coordinator] Tier 3 (L3) Critical Escalation for {issue_key}.")
-        
+
         raw_fields = ticket.get("fields", {}) if "fields" in ticket else ticket
         summary = raw_fields.get("summary") or ticket.get("summary") or f"Incident {issue_key}"
 
@@ -849,7 +850,7 @@ class CoordinatorAgent:
         if classification.specialist_agent == "CodeEngineeringAgent":
             try:
                 from app.services.agents.code_engineering_agent import code_engineering_agent
-                from app.services.tenant_repository_service import DEFAULT_TENANT_ID
+                from app.core.tenant_context import current_tenant
 
                 desc_raw = raw_fields.get("description", "") or ticket.get("description", "")
                 desc_text = jira_service.parse_adf_text(desc_raw) if isinstance(desc_raw, (dict, list)) else str(desc_raw or "")
@@ -867,7 +868,7 @@ class CoordinatorAgent:
                 }
                 analysis = await code_engineering_agent.analyze_ticket(
                     ticket_context=ticket_context,
-                    tenant_id=DEFAULT_TENANT_ID
+                    tenant_id=current_tenant()
                 )
                 code_eng_result = analysis.model_dump() if hasattr(analysis, "model_dump") else analysis.dict()
 
@@ -877,7 +878,7 @@ class CoordinatorAgent:
                         from app.services.code_engineering.engineering_planner_service import engineering_planner_service
                         eng_plan = await engineering_planner_service.generate_plan(
                             ticket_id=issue_key,
-                            tenant_id=DEFAULT_TENANT_ID,
+                            tenant_id=current_tenant(),
                             ticket_context=ticket_context
                         )
                         code_eng_result["engineering_plan_id"] = eng_plan.metadata.plan_id
@@ -908,7 +909,7 @@ class CoordinatorAgent:
             except Exception as ce_err:
                 logger.warning(f"[Coordinator] CodeEngineeringAgent analysis note for {issue_key}: {ce_err}")
 
-        set_execution_context(actor="coordinator", env="sandbox")
+        set_execution_context(actor="coordinator")
         await jira_service.update_status(issue_key, "Escalated")
 
         if code_eng_result:
@@ -917,7 +918,7 @@ class CoordinatorAgent:
             root_cause = code_eng_result.get("root_cause")
             proposed_changes = code_eng_result.get("proposed_changes", [])
             test_recs = code_eng_result.get("test_recommendations", [])
-            
+
             changes_summary = "\n".join([f"- `{c.get('file_path')}` ({c.get('action')}): {c.get('description')}" for c in proposed_changes])
             tests_summary = "\n".join([f"- {t}" for t in test_recs])
 
@@ -976,7 +977,6 @@ class CoordinatorAgent:
 
     async def verify_salesforce_execution(self, exec_res: Dict[str, Any]) -> Dict[str, Any]:
         """Performs explicit post-write readback verification against Salesforce CRM API."""
-        from app.services.salesforce_service import salesforce_service
 
         user_id = exec_res.get("user_id")
         ps_name = exec_res.get("permission_set")
@@ -1073,7 +1073,7 @@ class CoordinatorAgent:
         """
         clean_parent = parent_key.upper().strip()
         logger.info(f"[Coordinator] Starting batch subtask resolution for parent {clean_parent} ({len(subtasks)} subtask(s))...")
-        
+
         from app.services.agent_run_store import agent_run_store
         parent_ticket = await jira_service.get_issue(clean_parent)
         p_fields = parent_ticket.get("fields", {}) if isinstance(parent_ticket, dict) else {}
@@ -1135,8 +1135,8 @@ class CoordinatorAgent:
                     succeeded_subtasks += 1
                     try:
                         await jira_service.transition_issue(sub_key, "Resolved")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1138, _exc)
                     subtask_results.append({
                         "key": sub_key,
                         "summary": sub_summary,
@@ -1149,8 +1149,8 @@ class CoordinatorAgent:
                     failed_subtasks += 1
                     try:
                         await jira_service.transition_issue(sub_key, "Needs Human")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1152, _exc)
                     subtask_results.append({
                         "key": sub_key,
                         "summary": sub_summary,
@@ -1172,8 +1172,8 @@ class CoordinatorAgent:
                     failed_subtasks += 1
                     try:
                         await jira_service.transition_issue(sub_key, "Needs Human")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1175, _exc)
                     subtask_results.append({
                         "key": sub_key,
                         "summary": sub_summary,
@@ -1252,7 +1252,6 @@ class CoordinatorAgent:
                     first_sf_url = r_item.get("salesforce_url")
                     break
 
-        from app.services.salesforce_service import salesforce_service
         sf_base_url = f"{salesforce_service.base_lightning_url}"
 
         # 4. Fail-closed parent transition logic: Resolve parent ONLY if 100% of subtasks succeeded
@@ -1268,7 +1267,7 @@ class CoordinatorAgent:
 
             # Set authorized Coordinator context for status transition to Resolved
             from app.services.policy import set_execution_context
-            set_execution_context(actor="coordinator", env="sandbox")
+            set_execution_context(actor="coordinator")
 
             try:
                 await jira_service.transition_issue(clean_parent, "Resolved")
@@ -1288,8 +1287,8 @@ class CoordinatorAgent:
             agent_run_store.fail_run(run_id, f"Partial subtask resolution: {succeeded_subtasks}/{total_subtasks} resolved, {failed_subtasks} failed")
             try:
                 await jira_service.transition_issue(clean_parent, "Needs Human")
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/agents/coordinator_agent.py', 1290, _exc)
 
             # Emit a consolidated Notification to Notification Center for parent approval requirement
             try:

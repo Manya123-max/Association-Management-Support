@@ -1,16 +1,15 @@
 import os
 import re
-import io
 import time
-import json
 import base64
 import logging
 import xml.etree.ElementTree as ET
 from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone
 
 import httpx
 from app.config import settings
+from app.core.company_files import company_dir
+from app.core.tenant_context import PerTenant, current_tenant, is_default_tenant
 
 logger = logging.getLogger("federated_mcp_service")
 logger.setLevel(logging.INFO)
@@ -80,8 +79,23 @@ class EphemeralSessionCache:
             "zero_copy_enforced": True
         }
 
-ephemeral_cache = EphemeralSessionCache()
+ephemeral_cache = PerTenant(EphemeralSessionCache)
 
+
+def _confluence_login() -> tuple[str, str, str]:
+    """The .env Confluence login, which belongs to the first company only."""
+    if not is_default_tenant():
+        return "", "", ""
+    return (
+        settings.confluence_base_url or settings.jira_base_url,
+        settings.confluence_user_email or settings.jira_user_email,
+        settings.confluence_api_token or settings.jira_api_token,
+    )
+
+
+def _bundled(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Documents shipped with the app describe the first company's setup."""
+    return items if is_default_tenant() else []
 # ==============================================================================
 # IN-SITU FALLBACK DOCUMENTS (High-Fidelity Enterprise SOPs & Standards)
 # ==============================================================================
@@ -532,9 +546,7 @@ class FederatedMCPToolRegistry:
         matched = []
 
         # 1. Search live Confluence Cloud REST API if configured
-        confluence_base = settings.confluence_base_url or settings.jira_base_url
-        user_email = settings.confluence_user_email or settings.jira_user_email
-        api_token = settings.confluence_api_token or settings.jira_api_token
+        confluence_base, user_email, api_token = _confluence_login()
 
         if confluence_base and user_email and api_token:
             try:
@@ -574,7 +586,7 @@ class FederatedMCPToolRegistry:
                 logger.debug(f"[Confluence] Live search notice (falling back to in-situ): {e}")
 
         # 2. Search in-situ enterprise SOP repository
-        for p in _IN_SITU_CONFLUENCE_PAGES:
+        for p in _bundled(_IN_SITU_CONFLUENCE_PAGES):
             if space_key and p.get("space_key", "").upper() != space_key.upper():
                 continue
             title = p.get("title", "").lower()
@@ -616,16 +628,14 @@ class FederatedMCPToolRegistry:
         target_page = None
 
         # 1. Check in-situ repository
-        for p in _IN_SITU_CONFLUENCE_PAGES:
+        for p in _bundled(_IN_SITU_CONFLUENCE_PAGES):
             if p["page_id"].upper() == page_id.upper() or p["sop_code"].upper() == page_id.upper():
                 target_page = p
                 break
 
         # 2. If not found in in-situ, fetch from live Confluence Cloud
         if not target_page:
-            confluence_base = settings.confluence_base_url or settings.jira_base_url
-            user_email = settings.confluence_user_email or settings.jira_user_email
-            api_token = settings.confluence_api_token or settings.jira_api_token
+            confluence_base, user_email, api_token = _confluence_login()
             if confluence_base and user_email and api_token:
                 try:
                     auth_str = base64.b64encode(f"{user_email}:{api_token}".encode("utf-8")).decode("utf-8")
@@ -822,7 +832,7 @@ class FederatedMCPToolRegistry:
             try:
                 from app.db.session import AsyncSessionLocal
                 from app.services.github_service import github_service
-                t_id = tenant_id or "tenant_default"
+                t_id = tenant_id or current_tenant()
                 async with AsyncSessionLocal() as db_session:
                     live_matches = await github_service.search_code(
                         session=db_session,
@@ -848,7 +858,7 @@ class FederatedMCPToolRegistry:
         q_lower = query.lower()
         results = []
 
-        for f in _IN_SITU_SFDX_REPO_FILES:
+        for f in _bundled(_IN_SITU_SFDX_REPO_FILES):
             fpath = f.get("path", "")
             if path and not fpath.startswith(path):
                 continue
@@ -895,7 +905,7 @@ class FederatedMCPToolRegistry:
             try:
                 from app.db.session import AsyncSessionLocal
                 from app.services.github_service import github_service
-                t_id = tenant_id or "tenant_default"
+                t_id = tenant_id or current_tenant()
                 async with AsyncSessionLocal() as db_session:
                     live_res = await github_service.get_file_content(
                         session=db_session,
@@ -923,7 +933,7 @@ class FederatedMCPToolRegistry:
 
         # 2. Fallback to In-Situ Salesforce DX files
         target_file = None
-        for f in _IN_SITU_SFDX_REPO_FILES:
+        for f in _bundled(_IN_SITU_SFDX_REPO_FILES):
             if f["path"].lower() == path.lower() or os.path.basename(f["path"]).lower() == os.path.basename(path).lower():
                 target_file = f
                 break
@@ -1077,7 +1087,8 @@ class FederatedMCPToolRegistry:
 
         raw_bytes: bytes
         # Local paths are only readable from the sandboxed upload/data directory (no arbitrary server file reads).
-        _allowed_root = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "data", "uploads"))
+        _shared_root = os.path.join(os.path.dirname(__file__), "..", "..", "..", "data", "uploads")
+        _allowed_root = os.path.realpath(_shared_root if is_default_tenant() else company_dir("uploads"))
         _candidate = os.path.realpath(file_path_or_base64) if len(file_path_or_base64) < 1024 else ""
         if _candidate and os.path.isfile(_candidate):
             if os.path.commonpath([_candidate, _allowed_root]) != _allowed_root or \

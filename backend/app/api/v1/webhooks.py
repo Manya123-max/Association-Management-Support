@@ -2,10 +2,12 @@ import hmac
 import hashlib
 import logging
 from collections import deque
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from typing import Dict, Any, Optional
 from app.config import settings
 from app.core.auth import get_current_user
+from app.core.tenant_context import DEFAULT_TENANT, is_default_tenant, set_current_tenant, system_scope
+from app.services.company_service import company_service
 
 logger = logging.getLogger("jira_webhook")
 logger.setLevel(logging.INFO)
@@ -122,6 +124,8 @@ async def handle_jira_webhook(
             detail="Webhook Configuration Error: JIRA_WEBHOOK_SECRET must be configured in non-development environment."
         )
 
+    # This address and its secret come from .env, so it only receives the first company's tickets.
+    set_current_tenant(DEFAULT_TENANT)
     raw_body = await request.body()
     sig_header = x_hub_signature or x_atlassian_webhook_signature or x_signature
 
@@ -188,7 +192,7 @@ async def handle_jira_webhook(
 
 @router.get("/jira/recent", response_model=Dict[str, Any])
 async def get_recent_webhooks(current_user: Dict[str, Any] = Depends(get_current_user)):
-    events = list(received_webhooks)
+    events = list(received_webhooks) if is_default_tenant() else []
     return {
         "total": len(events),
         "events": events[:20]
@@ -228,6 +232,22 @@ async def handle_github_webhook(
     from app.models.db_models import WebhookDelivery, GitHubInstallation, GitHubRepository
     from app.services.github_auth_service import github_auth_service
     from sqlalchemy import select
+
+    installation_id = (body.get("installation") or {}).get("id")
+    with system_scope():
+        async with AsyncSessionLocal() as session:
+            owner = (
+                await session.execute(
+                    select(GitHubInstallation.tenant_id).where(
+                        GitHubInstallation.installation_id == int(installation_id or 0)
+                    )
+                )
+            ).scalars().first()
+    if installation_id and not owner and len(await company_service.active_ids()) > 1:
+        # With several companies, GitHub does not say whose this is. It is linked from the console instead.
+        logger.info(f"[GitHub Webhook] Ignored '{event_name}' for unlinked installation {installation_id}.")
+        return {"status": "ignored", "reason": "Installation is not linked to a company.", "event": event_name}
+    set_current_tenant(owner or DEFAULT_TENANT)
 
     # Idempotency check using delivery ID
     if x_github_delivery:
@@ -279,7 +299,7 @@ async def handle_github_webhook(
                     rec.account_type = account_type
                 else:
                     rec = GitHubInstallation(
-                        tenant_id="tenant_default",
+                        tenant_id=DEFAULT_TENANT,
                         installation_id=int(inst_id),
                         account_login=account,
                         account_type=account_type,
@@ -401,21 +421,30 @@ async def handle_github_webhook(
         final_state = "merged" if merged else pr_state
 
         if pr_number and repo_full:
-            from app.models.db_models import CodeExecutionTask
+            from app.models.db_models import CodeExecutionTask, GitHubRepository
             from app.services.jira_milestone_service import jira_milestone_service
             from datetime import datetime, timezone
+            from sqlalchemy.orm.attributes import flag_modified
             async with AsyncSessionLocal() as session:
-                stmt = select(CodeExecutionTask).where(CodeExecutionTask.pr_number == pr_number)
+                stmt = (
+                    select(CodeExecutionTask)
+                    .join(GitHubRepository, CodeExecutionTask.repository_id == GitHubRepository.id)
+                    .where(
+                        CodeExecutionTask.pr_number == pr_number,
+                        GitHubRepository.full_name == repo_full,
+                    )
+                )
                 task = (await session.execute(stmt)).scalars().first()
                 if task:
                     task.pr_status = final_state
-                    task.audit_events = (task.audit_events or []) + [{
+                    task.audit_events = list(task.audit_events or []) + [{
                         "event": "WEBHOOK_PR_UPDATED",
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                         "action": action,
                         "state": final_state,
                         "delivery_id": x_github_delivery
                     }]
+                    flag_modified(task, "audit_events")
                     await session.commit()
                     logger.info(f"[GitHub Webhook] Updated Task {task.id} with PR #{pr_number} state '{final_state}' ({action})")
 
@@ -444,24 +473,33 @@ async def handle_github_webhook(
     # Handle CI check runs and commit status events (Phase 6)
     if event_name in ["check_run", "status"]:
         commit_sha = body.get("commit", {}).get("sha") or body.get("check_run", {}).get("head_sha") or body.get("sha")
+        repo_full = body.get("repository", {}).get("full_name")
 
         if commit_sha:
-            from app.models.db_models import CodeExecutionTask
+            from app.models.db_models import CodeExecutionTask, GitHubRepository
             from datetime import datetime, timezone
+            from sqlalchemy.orm.attributes import flag_modified
             async with AsyncSessionLocal() as session:
                 stmt = select(CodeExecutionTask).where(CodeExecutionTask.commit_sha == commit_sha)
+                if repo_full:
+                    stmt = (
+                        stmt.join(GitHubRepository, CodeExecutionTask.repository_id == GitHubRepository.id)
+                        .where(GitHubRepository.full_name == repo_full)
+                    )
                 task = (await session.execute(stmt)).scalars().first()
                 if task:
-                    ci_status = task.ci_status or {}
+                    ci_status = dict(task.ci_status or {})
                     ci_status["latest_webhook_event"] = event_name
                     ci_status["state"] = body.get("state") or body.get("check_run", {}).get("conclusion") or "in_progress"
                     task.ci_status = ci_status
-                    task.audit_events = (task.audit_events or []) + [{
+                    flag_modified(task, "ci_status")
+                    task.audit_events = list(task.audit_events or []) + [{
                         "event": "WEBHOOK_CI_UPDATED",
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                         "event_name": event_name,
                         "delivery_id": x_github_delivery
                     }]
+                    flag_modified(task, "audit_events")
                     await session.commit()
                     logger.info(f"[GitHub Webhook] Updated Task {task.id} CI status for commit {commit_sha[:8]}")
 

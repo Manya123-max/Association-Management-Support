@@ -1,6 +1,5 @@
 import logging
-import json
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 from app.config import settings
 
 logger = logging.getLogger("nexus_ai_engine")

@@ -81,8 +81,16 @@ export function AgentOperationsPage() {
 
   useEffect(() => {
     fetchOperationsData();
-    const interval = setInterval(fetchOperationsData, 4000);
-    return () => clearInterval(interval);
+    const unsubscribe = apiService.subscribeToEvents((event) => {
+      if (['ticket_created', 'ticket_updated', 'ticket_resolved', 'plan_staged', 'run_completed'].includes(event?.type)) {
+        fetchOperationsData();
+      }
+    });
+    const interval = setInterval(fetchOperationsData, 45000);
+    return () => {
+      unsubscribe();
+      clearInterval(interval);
+    };
   }, [fetchOperationsData]);
 
   // Temporary action notice helper

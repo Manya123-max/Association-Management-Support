@@ -10,33 +10,30 @@ Provides controlled, sequential AI code modification inside isolated workspaces:
 - Complete audit trails and database persistence with safe fallback
 """
 
-import os
-import re
 import ast
 import json
 import uuid
 import hashlib
 import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple, Set
+from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timezone
 
 from app.config import settings
-from app.models.engineering_plan_models import EngineeringPlan, PlanStatus
 from app.models.implementation_models import (
     ImplementationSession, ImplementationSessionStatus, FileOperation, CheckStatus,
-    AllowedFileScope, FileChangeManifestItem, ImplementationStepResult,
-    ValidationCheckResult, ImplementationMetrics, ImplementationAuthorizationRecord,
-    utc_now
+    FileChangeManifestItem, ImplementationStepResult,
+    ValidationCheckResult, ImplementationMetrics, ImplementationAuthorizationRecord
 )
 from app.services.code_engineering.implementation_scope_manager import (
     implementation_scope_manager, ImplementationScopeManager
 )
 from app.services.code_engineering.engineering_planner_service import engineering_planner_service
 from app.services.sandbox_execution_service import (
-    SandboxExecutionService, SandboxSecurityError, ScopeViolationError,
-    SecretLeakPreventedError, scan_for_accidental_secrets
+    SandboxExecutionService, ScopeViolationError,
+    scan_for_accidental_secrets
 )
+from app.core.tenant_context import PerTenant, current_tenant
 
 logger = logging.getLogger("nexusops.implementation_agent")
 
@@ -83,13 +80,14 @@ class ImplementationAgentService:
         ticket_id: str,
         plan_id: str,
         authorized_by: str,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         comments: Optional[str] = None
     ) -> ImplementationSession:
         """
         Creates an explicit implementation authorization for an approved Engineering Plan
         and initializes a new ImplementationSession.
         """
+        tenant_id = tenant_id or current_tenant()
         clean_key = ticket_id.upper().strip()
         plan = await engineering_planner_service.get_plan(plan_id, tenant_id)
         if not plan:
@@ -141,7 +139,7 @@ class ImplementationAgentService:
         ticket_id: str,
         session_id: Optional[str] = None,
         operator: str = "system",
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         workspace_path_override: Optional[Path] = None,
         correction_feedback: Optional[str] = None
     ) -> ImplementationSession:
@@ -149,6 +147,7 @@ class ImplementationAgentService:
         Executes code modifications sequentially inside an isolated workspace according to the approved plan.
         Modifies files ONLY inside the workspace. Never touches remote repositories or Salesforce orgs.
         """
+        tenant_id = tenant_id or current_tenant()
         clean_key = ticket_id.upper().strip()
 
         # Resolve session (prefer DB lookup via get_session / get_latest_session_for_ticket)
@@ -437,7 +436,7 @@ class ImplementationAgentService:
             session.status = ImplementationSessionStatus.VALIDATING
             session.record_audit("SANDBOX_TESTS_START", actor=operator)
 
-            test_res = self.sandbox.run_sandbox_tests(workspace_path, timeout_seconds=30)
+            test_res = await self.sandbox.run_tests_async(workspace_path, timeout_seconds=30)
             test_passed = bool(test_res.get("passed", False))
             validation_checks.append(ValidationCheckResult(
                 check_type="UNIT_TEST",
@@ -635,12 +634,13 @@ class ImplementationAgentService:
         session_id: str,
         correction_feedback: str,
         operator: str = "reviewer",
-        tenant_id: str = "tenant_default"
+        tenant_id: Optional[str] = None
     ) -> ImplementationSession:
         """
         Applies targeted human correction feedback to an existing implementation session.
         Respects max correction retries limit.
         """
+        tenant_id = tenant_id or current_tenant()
         session = await self.get_session(session_id, tenant_id)
         if not session:
             raise ValueError(f"Implementation session '{session_id}' not found.")
@@ -671,9 +671,10 @@ class ImplementationAgentService:
         ticket_id: str,
         session_id: str,
         operator: str = "system",
-        tenant_id: str = "tenant_default"
+        tenant_id: Optional[str] = None
     ) -> ImplementationSession:
         """Cancels an in-progress or pending implementation session."""
+        tenant_id = tenant_id or current_tenant()
         session = await self.get_session(session_id, tenant_id)
         if not session:
             raise ValueError(f"Implementation session '{session_id}' not found.")
@@ -685,8 +686,9 @@ class ImplementationAgentService:
         logger.info(f"[ImplementationAgent] Cancelled session {session_id} for ticket {ticket_id}")
         return session
 
-    async def get_session(self, session_id: str, tenant_id: str = "tenant_default") -> Optional[ImplementationSession]:
+    async def get_session(self, session_id: str, tenant_id: Optional[str] = None) -> Optional[ImplementationSession]:
         """Retrieves an ImplementationSession by ID, preferring DB lookup with in-memory fallback."""
+        tenant_id = tenant_id or current_tenant()
         import sys
         if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
             try:
@@ -714,8 +716,9 @@ class ImplementationAgentService:
 
         return None
 
-    async def get_latest_session_for_ticket(self, ticket_id: str, tenant_id: str = "tenant_default") -> Optional[ImplementationSession]:
+    async def get_latest_session_for_ticket(self, ticket_id: str, tenant_id: Optional[str] = None) -> Optional[ImplementationSession]:
         """Retrieves the latest ImplementationSession for a ticket, preferring DB lookup."""
+        tenant_id = tenant_id or current_tenant()
         clean_key = ticket_id.upper().strip()
         import sys
         if not ("pytest" in sys.modules or getattr(settings, "is_mock_allowed", False)):
@@ -836,4 +839,4 @@ class ImplementationAgentService:
         )
 
 
-implementation_agent_service = ImplementationAgentService()
+implementation_agent_service = PerTenant(ImplementationAgentService)

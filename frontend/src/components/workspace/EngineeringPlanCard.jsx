@@ -41,8 +41,7 @@ export function EngineeringPlanCard({ ticketId, onPlanUpdated }) {
         setPlan(null);
         if (onPlanUpdated) onPlanUpdated(null);
       }
-    } catch (err) {
-      console.debug("No engineering plan found or planner disabled:", err);
+    } catch {
       setPlan(null);
     } finally {
       setLoading(false);

@@ -6,7 +6,10 @@ import { ApprovalWarningModal } from '../components/ApprovalWarningModal';
 import { ResolutionGuidanceCard } from '../components/guidance/ResolutionGuidanceCard';
 import { PasswordResetModal } from '../components/PasswordResetModal';
 import { CodeEngineeringSection } from '../components/CodeEngineeringSection';
+import { EngineeringPlanCard } from '../components/workspace/EngineeringPlanCard';
 import { ImplementationReviewCard } from '../components/workspace/ImplementationReviewCard';
+import { WorkflowBriefTracker } from '../components/workspace/WorkflowBriefTracker';
+import { WorkspaceAuditCard } from '../components/workspace/WorkspaceAuditCard';
 import { formatErrorMessage, formatBlockerBanner } from '../utils/notificationUtils';
 
 export function ResolutionWorkspacePage() {
@@ -313,13 +316,17 @@ export function ResolutionWorkspacePage() {
     setExecutionError(null);
     setActiveAgentStep(3);
 
+    const unsubscribe = apiService.subscribeToEvents(() => {
+      refreshWorkspaceData(true);
+    });
     const pollInterval = setInterval(() => {
       refreshWorkspaceData(true);
-    }, 400);
+    }, 5000);
 
     try {
       const payload = planData?.plan_hash ? { plan_hash: planData.plan_hash } : {};
       const res = await apiService.approvePlan(targetId, payload);
+      unsubscribe();
       clearInterval(pollInterval);
 
       if (res.status === 'needs_human') {
@@ -351,6 +358,7 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (e) {
+      unsubscribe();
       clearInterval(pollInterval);
       console.error("Failed to approve plan:", e);
       setExecutionError(formatErrorMessage(e, "Failed to approve plan on backend"));
@@ -468,8 +476,6 @@ export function ResolutionWorkspacePage() {
       await apiService.approveCodeExecutionPlan({
         issue_key: targetId,
         plan_hash: codeTask.plan_hash,
-        reviewer_id: 'user',
-        reviewer_email: 'reviewer@ams.internal'
       });
       await refreshWorkspaceData(true);
       if (refreshTickets) refreshTickets();
@@ -534,12 +540,16 @@ export function ResolutionWorkspacePage() {
     setIsDismissedBanner(false);
     setActiveAgentStep(1);
 
+    const unsubscribe = apiService.subscribeToEvents(() => {
+      refreshWorkspaceData(true);
+    });
     const pollInterval = setInterval(() => {
       refreshWorkspaceData(true);
-    }, 400);
+    }, 5000);
 
     try {
       const res = await apiService.processTicket(targetId);
+      unsubscribe();
       clearInterval(pollInterval);
       if (res.plan) {
         setPlanData(res.plan);
@@ -581,6 +591,7 @@ export function ResolutionWorkspacePage() {
         apiService.openInChrome(targetUrl);
       }
     } catch (err) {
+      unsubscribe();
       clearInterval(pollInterval);
       console.error("Agent execution failed:", err);
       setExecutionError(formatErrorMessage(err, "Failed to execute agent resolution"));
@@ -900,94 +911,12 @@ export function ResolutionWorkspacePage() {
       )}
 
       {/* FULL-WIDTH ROW: AI AGENT WORKFLOW BRIEF (Sequential Path Chevron Tracker) */}
-      <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-4">
-        <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
-          <span className="text-base font-bold text-on-surface flex items-center gap-2">
-            <span className="material-symbols-outlined text-secondary text-lg">smart_toy</span>AI Agent Workflow Brief
-          </span>
-          {isExecuting ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300 text-xs font-bold animate-pulse">
-              <span className="w-2 h-2 rounded-full bg-blue-600 animate-ping"></span>
-              Active Step {activeAgentStep} of 4
-            </span>
-          ) : isResolved ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-xs font-bold">
-              <span className="material-symbols-outlined text-sm text-emerald-700">check_circle</span>
-              Workflow Completed
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-surface-container text-on-surface-variant text-xs font-semibold">
-              Ready to Run
-            </span>
-          )}
-        </div>
-
-        {/* Sequential Path Chevron Flow */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-2 md:gap-0 rounded-xl overflow-hidden border border-outline-variant/20 bg-surface-container-low">
-          {workflowSteps.map((st, idx) => {
-            const isCompleted = st.status === 'completed';
-            const isActive = st.status === 'active';
-
-            // Polygon clip paths for interlocking chevrons on desktop
-            let clipPathStyle = 'polygon(0% 0%, calc(100% - 16px) 0%, 100% 50%, calc(100% - 16px) 100%, 0% 100%, 16px 50%)';
-            if (idx === 0) {
-              clipPathStyle = 'polygon(0% 0%, calc(100% - 16px) 0%, 100% 50%, calc(100% - 16px) 100%, 0% 100%)';
-            } else if (idx === workflowSteps.length - 1) {
-              clipPathStyle = 'polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%, 16px 50%)';
-            }
-
-            return (
-              <div
-                key={idx}
-                style={{ clipPath: typeof window !== 'undefined' && window.innerWidth >= 768 ? clipPathStyle : undefined }}
-                className={`relative px-5 py-3.5 flex flex-col justify-center gap-1 transition-all duration-300 ${
-                  idx > 0 ? 'md:-ml-3.5' : ''
-                } ${
-                  isCompleted
-                    ? 'bg-emerald-600 text-white shadow-inner'
-                    : isActive
-                    ? 'bg-blue-600 text-white shadow-md ring-2 ring-blue-400/50'
-                    : 'bg-surface-container-low text-on-surface'
-                }`}
-              >
-                {/* Header row: Checkmark or Step Number + Title */}
-                <div className="flex items-center gap-2 min-w-0">
-                  {isCompleted ? (
-                    <span className="w-5 h-5 rounded-full bg-white text-emerald-700 flex items-center justify-center font-black text-xs shrink-0 shadow-xs">
-                      ✓
-                    </span>
-                  ) : isActive ? (
-                    <span className="w-5 h-5 rounded-full bg-white text-blue-700 flex items-center justify-center font-extrabold text-xs shrink-0 animate-pulse">
-                      {st.num}
-                    </span>
-                  ) : (
-                    <span className="w-5 h-5 rounded-full bg-outline-variant/30 text-on-surface-variant flex items-center justify-center font-bold text-xs shrink-0">
-                      {st.num}
-                    </span>
-                  )}
-
-                  <span className={`text-xs font-black uppercase tracking-wide truncate ${
-                    isCompleted ? 'text-white' : isActive ? 'text-white' : 'text-on-surface'
-                  }`}>
-                    {st.title}
-                  </span>
-                </div>
-
-                {/* Subtitle description: ALWAYS VISIBLE */}
-                <p className={`text-[11px] font-medium leading-tight pl-7 ${
-                  isCompleted
-                    ? 'text-emerald-50'
-                    : isActive
-                    ? 'text-blue-100'
-                    : 'text-on-surface-variant'
-                }`}>
-                  {st.desc}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      <WorkflowBriefTracker
+        isExecuting={isExecuting}
+        activeAgentStep={activeAgentStep}
+        isResolved={isResolved}
+        workflowSteps={workflowSteps}
+      />
 
       {/* 2-COLUMN MAIN WORKSPACE GRID (8 cols Left / 4 cols Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1032,6 +961,7 @@ export function ResolutionWorkspacePage() {
 
           {isCodeEngineeringTicket ? (
             <>
+              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
               <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
               <CodeEngineeringSection
                 ticket={ticket}
@@ -1051,6 +981,7 @@ export function ResolutionWorkspacePage() {
             </>
           ) : (
             <>
+              <EngineeringPlanCard ticketId={targetId} onPlanUpdated={setCurrentEngineeringPlan} />
               <ImplementationReviewCard ticketId={targetId} approvedPlan={currentEngineeringPlan} />
 
           {/* Dynamic Agent Action Brief OR Structured Proposed Resolution Plan */}
@@ -1278,105 +1209,13 @@ export function ResolutionWorkspacePage() {
           </div>
 
           {/* Audit Inspection & Reasoning Trail */}
-          <div className="bg-surface-container-lowest p-5 rounded-xl border border-outline-variant/20 shadow-xs flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-base font-bold text-on-surface flex items-center gap-2">
-                <span className="material-symbols-outlined text-base text-secondary">fact_check</span>Audit Inspection &amp; Reasoning Trail
-              </span>
-              {liveRun?.run_id && (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-container text-secondary font-bold">
-                  Run #{liveRun.run_id}
-                </span>
-              )}
-            </div>
-
-            <div className={`p-3.5 rounded-lg text-xs font-medium leading-relaxed border-l-4 ${liveRun?.status === 'fallback_to_human' ? 'bg-amber-500/10 text-on-surface border-amber-500' : 'bg-surface-container-low text-on-surface border-secondary'}`}>
-              <div className="flex items-center justify-between mb-1">
-                <span className={`font-extrabold uppercase text-[10px] ${liveRun?.status === 'fallback_to_human' ? 'text-amber-700' : 'text-secondary'}`}>
-                  {liveRun?.status === 'fallback_to_human' ? '⚠️ Human Remediation Runbook Required:' : 'Reasoning Trail Log:'}
-                </span>
-                {liveRun?.fallback_category && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700">
-                    {String(liveRun.fallback_category || '')}
-                  </span>
-                )}
-              </div>
-              {liveRun?.human_remediation_guidance?.remediation_steps && Array.isArray(liveRun.human_remediation_guidance.remediation_steps) && liveRun.human_remediation_guidance.remediation_steps.length > 0 ? (
-                <div className="space-y-2 pt-1">
-                  <p className="font-normal text-on-surface leading-normal">{typeof liveRun.human_remediation_guidance.root_cause === 'string' ? liveRun.human_remediation_guidance.root_cause : JSON.stringify(liveRun.human_remediation_guidance.root_cause || '')}</p>
-                  <div className="bg-surface-container-lowest p-2.5 rounded border border-outline-variant/20 space-y-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">3-Step Resolution Guide:</span>
-                    <ol className="list-decimal list-inside space-y-1 text-xs text-on-surface font-normal">
-                      {liveRun.human_remediation_guidance.remediation_steps.map((st, i) => (
-                        <li key={i}>{typeof st === 'string' ? st : JSON.stringify(st)}</li>
-                      ))}
-                    </ol>
-                  </div>
-                </div>
-              ) : (liveRun?.tool_used && liveRun?.status === 'completed') ? (
-                <span>
-                  AI Reasoner selected tool: <strong className="font-mono text-secondary">{typeof liveRun.tool_used === 'object' ? JSON.stringify(liveRun.tool_used) : String(liveRun.tool_used)}</strong>. Executed on Salesforce org. Created Record ID: <strong className="font-mono text-on-surface">{typeof liveRun.salesforce_id === 'object' ? JSON.stringify(liveRun.salesforce_id) : String(liveRun.salesforce_id || 'Success')}</strong>.
-                </span>
-              ) : (liveRun?.status === 'awaiting_approval' || planData?.status === 'PENDING_APPROVAL') ? (
-                <span>
-                  AI Reasoner generated plan: <strong className="font-mono text-amber-700">{typeof (planData?.plan_summary || liveRun?.tool_used) === 'object' ? JSON.stringify(planData?.plan_summary || liveRun?.tool_used) : String(planData?.plan_summary || liveRun?.tool_used || 'Awaiting Approval')}</strong>. Execution paused awaiting authorization.
-                </span>
-              ) : (executionError || liveRun?.error || liveRun?.status === 'error') ? (
-                <div className="space-y-1 text-rose-950">
-                  <span className="font-extrabold text-rose-800 text-[11px] block uppercase tracking-wider flex items-center gap-1">
-                    <span className="material-symbols-outlined text-sm text-rose-700">warning</span>
-                    Execution Blocker Detail:
-                  </span>
-                  <div className="p-2.5 rounded bg-rose-100/90 border border-rose-300 font-mono text-xs whitespace-pre-wrap break-all text-rose-950 font-semibold">
-                    {formatErrorMessage(executionError || liveRun?.error, 'Operation execution encountered a blocker.')}
-                  </div>
-                </div>
-              ) : ticket.agentReasoningText ? (
-                typeof ticket.agentReasoningText === 'string' ? ticket.agentReasoningText : JSON.stringify(ticket.agentReasoningText)
-              ) : (
-                `Awaiting execution. AI Reasoner is prepared to ingest ticket ${String(ticket.id || '')} and delegate to ${specialistName}.`
-              )}
-            </div>
-
-            <div className="max-h-52 overflow-y-auto space-y-1.5 text-xs text-on-surface-variant pr-1 pt-1 font-mono">
-              {liveRun && Array.isArray(liveRun.steps) && liveRun.steps.length > 0 ? (
-                liveRun.steps.map((s, idx) => {
-                  const timeStr = s.timestamp 
-                    ? new Date(s.timestamp * 1000).toLocaleTimeString() 
-                    : (liveRun.started_at ? new Date((liveRun.started_at + idx * 1.5) * 1000).toLocaleTimeString() : '—');
-                  return (
-                    <div key={idx} className="flex items-start justify-between gap-2 py-1 border-b border-outline-variant/10 last:border-0">
-                      <div className="flex items-start gap-2 min-w-0">
-                        <span className="text-on-surface shrink-0 font-bold">{timeStr}</span>
-                        <span className={`truncate ${s.status === 'running' ? 'text-secondary font-bold animate-pulse' : 'text-on-surface'}`}>
-                          {typeof s.step === 'string' ? s.step : JSON.stringify(s.step || '')} {s.detail ? `— ${typeof s.detail === 'string' ? s.detail : JSON.stringify(s.detail)}` : ''}
-                        </span>
-                      </div>
-                      <span className={`text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded shrink-0 ${
-                        s.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
-                        s.status === 'running' ? 'bg-blue-100 text-blue-800 animate-pulse' :
-                        s.status === 'error' ? 'bg-rose-100 text-rose-800' : 'bg-surface-container text-on-surface-variant'
-                      }`}>
-                        {String(s.status || '')}
-                      </span>
-                    </div>
-                  );
-                })
-              ) : ticket.isResolvedByClaude || ticket.agentReasoningText ? (
-                <>
-                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Ingest</span><span>Ticket Ingestion Agent received request {String(ticket.id || '')}</span></div>
-                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Reasoner</span><span className="text-secondary font-bold">AI Reasoner evaluated and executed resolution</span></div>
-                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Salesforce</span><span className="text-on-surface font-extrabold">Salesforce Sync created record {String(liveRun?.salesforce_id || ticket.sfdcCaseId || '')}</span></div>
-                  <div className="flex items-start gap-2"><span className="text-on-surface shrink-0 font-bold">Jira Sync</span><span>Jira comment and ticket status synchronized</span></div>
-                </>
-              ) : (
-                <div className="flex items-center gap-2 text-on-surface-variant italic py-3">
-                  <span className="material-symbols-outlined text-sm text-secondary">pending</span>
-                  <span>No live execution run yet. Click "Run AI Agent" above to start live reasoning &amp; audit inspection.</span>
-                </div>
-              )}
-            </div>
-          </div>
+          <WorkspaceAuditCard
+            liveRun={liveRun}
+            planData={planData}
+            executionError={executionError}
+            ticket={ticket}
+            specialistName={specialistName}
+          />
             </>
           )}
         </div>

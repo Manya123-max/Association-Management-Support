@@ -14,7 +14,7 @@ const ROLE_HELP = {
 };
 
 export function ConsoleUsersPage() {
-  const { user: me } = useAuth();
+  const { user: me, methods } = useAuth();
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -47,7 +47,7 @@ export function ConsoleUsersPage() {
       const created = await apiService.createConsoleUser({
         email: form.email.trim(),
         full_name: form.full_name.trim() || null,
-        password: form.password,
+        password: form.password || null,
         role_override: form.role_override || null,
       });
       setBanner({
@@ -158,12 +158,15 @@ export function ConsoleUsersPage() {
           <div className="space-y-1">
             <label htmlFor="new-password" className="text-xs font-semibold text-slate-700">Starting password</label>
             <input
-              id="new-password" type="password" required value={form.password}
+              id="new-password" type="password" required={!methods.salesforce} value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
               placeholder="At least 12 characters, with a number"
               className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-purple-200"
             />
-            <p className="text-[11px] text-slate-500">They will be asked to change it after signing in.</p>
+            <p className="text-[11px] text-slate-500">
+              They will be asked to change it after signing in.
+              {methods.salesforce && ' Leave it empty if they will sign in with Salesforce.'}
+            </p>
           </div>
           <div className="space-y-1">
             <label htmlFor="new-role" className="text-xs font-semibold text-slate-700">Role</label>

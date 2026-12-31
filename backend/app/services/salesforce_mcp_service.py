@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Dict, Any, List
 from app.services.salesforce_service import salesforce_service
@@ -10,7 +11,7 @@ class SalesforceMCPToolRegistry:
     Exposes Salesforce REST & Metadata API operations to Model Context Protocol (MCP) compatible AI Agent clients.
     Implements standard MCP tool descriptors and dynamic execution dispatch for connection verification, read, and write operations.
     """
-    
+
     @staticmethod
     def get_tool_definitions() -> List[Dict[str, Any]]:
         """Return MCP Tool Manifest for Salesforce Agent Tool Calling."""
@@ -200,10 +201,140 @@ class SalesforceMCPToolRegistry:
         ]
 
     @staticmethod
+    def _execute_sync_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Blocking Salesforce REST/Metadata operations executed inside asyncio.to_thread."""
+        if tool_name == "salesforce_verify_connection":
+            result = salesforce_service.test_connection()
+            return {"success": result.get("connected", False), "status": result.get("status"), "result": result}
+
+        elif tool_name == "salesforce_get_schema":
+            obj_name = arguments.get("object_name", "Account")
+            result = salesforce_service.get_object_schema(obj_name)
+            return {"success": True, "result": result}
+
+        elif tool_name in ["salesforce_query_records", "soql_query"]:
+            soql = arguments.get("query") or arguments.get("soql", "")
+            if not soql:
+                return {"success": False, "error": "Missing SOQL query argument"}
+            clean_soql = soql.strip()
+            if not clean_soql.upper().startswith("SELECT"):
+                return {"success": False, "error": "Only read-only SELECT queries are permitted in SOQL query tool."}
+            try:
+                res = salesforce_service.query(clean_soql)
+                records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                return {"success": True, "total_size": len(records), "records": records, "query": clean_soql}
+            except Exception as q_err:
+                return {"success": False, "error": str(q_err)}
+
+        elif tool_name == "report_aggregate":
+            rtype = arguments.get("report_type", "active_users")
+            if rtype == "active_users":
+                q = "SELECT Id, Username, Name, Email, IsActive FROM User WHERE IsActive = true LIMIT 100"
+            elif rtype == "opportunities":
+                q = "SELECT Id, Name, StageName, Amount, CloseDate FROM Opportunity LIMIT 100"
+            else:
+                q = arguments.get("custom_soql") or "SELECT Id, Name FROM Account LIMIT 50"
+            try:
+                res = salesforce_service.query(q)
+                records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+                return {
+                    "success": True,
+                    "report_type": rtype,
+                    "count": len(records),
+                    "summary_data": records
+                }
+            except Exception as r_err:
+                return {"success": False, "error": str(r_err)}
+
+        elif tool_name == "salesforce_create_record":
+            obj_name = arguments.get("object_name", "Case")
+            rec_data = arguments.get("record_data", {})
+
+            if obj_name.lower() in ["user", "permissionsetassignment"]:
+                return {
+                    "success": False,
+                    "policy_blocked": True,
+                    "error": f"Policy Guardrail Violation: Direct DML on '{obj_name}' is forbidden via generic salesforce_create_record tool. Use ops_provision_user or ops_assign_permission_set tools."
+                }
+
+            result = salesforce_service.create_generic_record(obj_name, rec_data)
+            return {"success": result.get("success", False), "result": result}
+
+        elif tool_name == "salesforce_update_record":
+            obj_name = arguments.get("object_name", "Account")
+            rec_data = arguments.get("record_data") or arguments.get("update_fields") or {}
+            s_field = arguments.get("search_field", "Name")
+            s_val = arguments.get("search_value") or arguments.get("Name")
+            rec_id = arguments.get("record_id")
+            result = salesforce_service.update_generic_record(
+                object_name=obj_name,
+                update_data=rec_data,
+                search_field=s_field,
+                search_value=s_val,
+                record_id=rec_id
+            )
+            return {"success": result.get("success", False), "result": result}
+
+        elif tool_name == "salesforce_bulk_upsert_records":
+            obj_name = arguments.get("object_name", "Account")
+            records = arguments.get("records", [])
+            upsert_field = arguments.get("upsert_field")
+            result = salesforce_service.bulk_insert_or_upsert(obj_name, records, upsert_field=upsert_field)
+            return {"success": result.get("inserted_count", 0) > 0, "result": result}
+
+        elif tool_name == "salesforce_create_custom_object":
+            obj_label = arguments.get("object_label", "Custom Entity")
+            plural_label = arguments.get("plural_label", f"{obj_label}s")
+            api_name = arguments.get("api_name", "Custom_Entity__c")
+            desc = arguments.get("description")
+            result = salesforce_service.create_custom_object(obj_label, plural_label, api_name, desc)
+            return {"success": result.get("success", False), "result": result}
+
+        elif tool_name == "salesforce_create_custom_field":
+            target_obj = arguments.get("target_object", "Case")
+            field_name = arguments.get("field_name", "New_Field")
+            field_type = arguments.get("field_type", "Text")
+            field_label = arguments.get("field_label")
+            related_to = arguments.get("related_to_object")
+            result = salesforce_service.create_custom_field_and_relationship(target_obj, field_name, field_type, field_label, related_to)
+            return {"success": result.get("success", False), "result": result}
+
+        elif tool_name == "salesforce_resolve_missing_field_and_create_record":
+            obj_name = arguments.get("object_name", "Case")
+            missing_fields = arguments.get("missing_fields", [])
+            rec_data = arguments.get("record_data", {})
+            result = salesforce_service.resolve_missing_field_and_create_record(obj_name, missing_fields, rec_data)
+            return {"success": result.get("success", False), "result": result}
+
+        elif tool_name == "salesforce_query_user":
+            usr = arguments.get("username_or_email")
+            return salesforce_service.query_user(usr)
+
+        elif tool_name == "salesforce_provision_user":
+            email = arguments.get("email")
+            last_name = arguments.get("last_name")
+            profile = arguments.get("profile_name", "Standard User")
+            req_key = arguments.get("request_key")
+            return salesforce_service.provision_user(email=email, last_name=last_name, profile_name=profile, request_key=req_key)
+
+        elif tool_name == "salesforce_deactivate_user":
+            usr = arguments.get("username_or_email")
+            req_key = arguments.get("request_key")
+            return salesforce_service.deactivate_user(username_or_email=usr, request_key=req_key)
+
+        elif tool_name == "salesforce_assign_permission_set":
+            usr = arguments.get("username_or_email")
+            ps_name = arguments.get("permission_set_name")
+            req_key = arguments.get("request_key")
+            return salesforce_service.assign_permission_set(username_or_email=usr, permission_set_name=ps_name, request_key=req_key)
+
+        return {"success": False, "error": f"Unknown Salesforce MCP tool '{tool_name}'"}
+
+    @staticmethod
     async def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Dispatch Salesforce MCP tool execution requested by AI Agent with mandatory Policy Engine Gateway check."""
         logger.info(f"Executing Salesforce MCP Tool '{tool_name}' with args: {arguments}")
-        
+
         # 1. Mandatory Policy & Approval Engine Gateway Check
         from app.services.policy import policy_engine, PolicyViolationError, PolicyApprovalRequiredError
         try:
@@ -227,134 +358,7 @@ class SalesforceMCPToolRegistry:
             }
 
         try:
-            if tool_name == "salesforce_verify_connection":
-                result = salesforce_service.test_connection()
-                return {"success": result.get("connected", False), "status": result.get("status"), "result": result}
-
-            elif tool_name == "salesforce_get_schema":
-                obj_name = arguments.get("object_name", "Account")
-                result = salesforce_service.get_object_schema(obj_name)
-                return {"success": True, "result": result}
-
-            elif tool_name in ["salesforce_query_records", "soql_query"]:
-                soql = arguments.get("query") or arguments.get("soql", "")
-                if not soql:
-                    return {"success": False, "error": "Missing SOQL query argument"}
-                clean_soql = soql.strip()
-                if not clean_soql.upper().startswith("SELECT"):
-                    return {"success": False, "error": "Only read-only SELECT queries are permitted in SOQL query tool."}
-                try:
-                    res = salesforce_service.query(clean_soql)
-                    records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
-                    return {"success": True, "total_size": len(records), "records": records, "query": clean_soql}
-                except Exception as q_err:
-                    return {"success": False, "error": str(q_err)}
-
-            elif tool_name == "report_aggregate":
-                rtype = arguments.get("report_type", "active_users")
-                if rtype == "active_users":
-                    q = "SELECT Id, Username, Name, Email, IsActive FROM User WHERE IsActive = true LIMIT 100"
-                elif rtype == "opportunities":
-                    q = "SELECT Id, Name, StageName, Amount, CloseDate FROM Opportunity LIMIT 100"
-                else:
-                    q = arguments.get("custom_soql") or "SELECT Id, Name FROM Account LIMIT 50"
-                try:
-                    res = salesforce_service.query(q)
-                    records = res.get("records", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
-                    return {
-                        "success": True,
-                        "report_type": rtype,
-                        "count": len(records),
-                        "summary_data": records
-                    }
-                except Exception as r_err:
-                    return {"success": False, "error": str(r_err)}
-
-            elif tool_name == "salesforce_create_record":
-                obj_name = arguments.get("object_name", "Case")
-                rec_data = arguments.get("record_data", {})
-                
-                # Policy Guardrail Check: Block User and PermissionSetAssignment via generic DML tool
-                if obj_name.lower() in ["user", "permissionsetassignment"]:
-                    return {
-                        "success": False,
-                        "policy_blocked": True,
-                        "error": f"Policy Guardrail Violation: Direct DML on '{obj_name}' is forbidden via generic salesforce_create_record tool. Use ops_provision_user or ops_assign_permission_set tools."
-                    }
-
-                result = salesforce_service.create_generic_record(obj_name, rec_data)
-                return {"success": result.get("success", False), "result": result}
-
-            elif tool_name == "salesforce_update_record":
-                obj_name = arguments.get("object_name", "Account")
-                rec_data = arguments.get("record_data") or arguments.get("update_fields") or {}
-                s_field = arguments.get("search_field", "Name")
-                s_val = arguments.get("search_value") or arguments.get("Name")
-                rec_id = arguments.get("record_id")
-                result = salesforce_service.update_generic_record(
-                    object_name=obj_name,
-                    update_data=rec_data,
-                    search_field=s_field,
-                    search_value=s_val,
-                    record_id=rec_id
-                )
-                return {"success": result.get("success", False), "result": result}
-
-            elif tool_name == "salesforce_bulk_upsert_records":
-                obj_name = arguments.get("object_name", "Account")
-                records = arguments.get("records", [])
-                upsert_field = arguments.get("upsert_field")
-                result = salesforce_service.bulk_insert_or_upsert(obj_name, records, upsert_field=upsert_field)
-                return {"success": result.get("inserted_count", 0) > 0, "result": result}
-
-            elif tool_name == "salesforce_create_custom_object":
-                obj_label = arguments.get("object_label", "Custom Entity")
-                plural_label = arguments.get("plural_label", f"{obj_label}s")
-                api_name = arguments.get("api_name", "Custom_Entity__c")
-                desc = arguments.get("description")
-                result = salesforce_service.create_custom_object(obj_label, plural_label, api_name, desc)
-                return {"success": result.get("success", False), "result": result}
-
-            elif tool_name == "salesforce_create_custom_field":
-                target_obj = arguments.get("target_object", "Case")
-                field_name = arguments.get("field_name", "New_Field")
-                field_type = arguments.get("field_type", "Text")
-                field_label = arguments.get("field_label")
-                related_to = arguments.get("related_to_object")
-                result = salesforce_service.create_custom_field_and_relationship(target_obj, field_name, field_type, field_label, related_to)
-                return {"success": result.get("success", False), "result": result}
-
-            elif tool_name == "salesforce_resolve_missing_field_and_create_record":
-                obj_name = arguments.get("object_name", "Case")
-                missing_fields = arguments.get("missing_fields", [])
-                rec_data = arguments.get("record_data", {})
-                result = salesforce_service.resolve_missing_field_and_create_record(obj_name, missing_fields, rec_data)
-                return {"success": result.get("success", False), "result": result}
-
-            elif tool_name == "salesforce_query_user":
-                usr = arguments.get("username_or_email")
-                return salesforce_service.query_user(usr)
-
-            elif tool_name == "salesforce_provision_user":
-                email = arguments.get("email")
-                last_name = arguments.get("last_name")
-                profile = arguments.get("profile_name", "Standard User")
-                req_key = arguments.get("request_key")
-                return salesforce_service.provision_user(email=email, last_name=last_name, profile_name=profile, request_key=req_key)
-
-            elif tool_name == "salesforce_deactivate_user":
-                usr = arguments.get("username_or_email")
-                req_key = arguments.get("request_key")
-                return salesforce_service.deactivate_user(username_or_email=usr, request_key=req_key)
-
-            elif tool_name == "salesforce_assign_permission_set":
-                usr = arguments.get("username_or_email")
-                ps_name = arguments.get("permission_set_name")
-                req_key = arguments.get("request_key")
-                return salesforce_service.assign_permission_set(username_or_email=usr, permission_set_name=ps_name, request_key=req_key)
-
-            else:
-                return {"success": False, "error": f"Unknown Salesforce MCP tool '{tool_name}'"}
+            return await asyncio.to_thread(SalesforceMCPToolRegistry._execute_sync_tool, tool_name, arguments)
 
         except Exception as e:
             logger.error(f"Salesforce MCP Tool execution error ({tool_name}): {e}")

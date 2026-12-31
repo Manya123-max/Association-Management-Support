@@ -10,14 +10,12 @@ Provides secure, tenant-isolated endpoints for:
 
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.config import settings
 from app.core.auth import get_current_tenant_id, get_current_user, require_role
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import Ticket, Project
-from app.models.engineering_plan_models import EngineeringPlan, PlanStatus
 from app.services.code_engineering.engineering_planner_service import engineering_planner_service
 from app.services.code_engineering.engineering_plan_validator import engineering_plan_validator
 from sqlalchemy import select

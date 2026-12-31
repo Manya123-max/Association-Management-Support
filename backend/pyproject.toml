@@ -1,0 +1,33 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 140
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E402", "E712", "E741", "F403", "F841"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+"app/main.py" = ["F401"]
+"app/services/ops_mcp_service.py" = ["F401"]
+"app/services/agents/coordinator_agent.py" = ["F401"]
+"app/services/code_engineering/engineering_planning_context_builder.py" = ["F401"]
+"tests/*.py" = ["F401", "F811", "W291", "W292", "W293"]
+"tests/**/*.py" = ["F401", "F811", "W291", "W292", "W293"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = false
+disable_error_code = ["import-untyped", "annotation-unchecked", "var-annotated"]
+exclude = ["alembic", "scripts", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["app.api.*", "app.services.*", "app.models.*", "app.migrations.*"]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = ["app.config"]
+disable_error_code = ["call-overload"]

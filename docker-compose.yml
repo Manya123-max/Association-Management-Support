@@ -47,7 +47,7 @@ services:
     container_name: cms_backend
     restart: unless-stopped
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     depends_on:
       - qdrant
       - redis
@@ -59,13 +59,15 @@ services:
       - BACKEND_PORT=8000
       - ENVIRONMENT=${ENVIRONMENT:-development}
       - JIRA_WEBHOOK_SECRET=${JIRA_WEBHOOK_SECRET:?set JIRA_WEBHOOK_SECRET in .env}
+      - QDRANT_ENABLED=true
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_PASSWORD=${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}
-      - SYNC_DATABASE_URL=postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}
+      # Falls back to the bundled Postgres. Set DATABASE_URL in .env to point at a shared one.
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
+      - SYNC_DATABASE_URL=${SYNC_DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-cms_user}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@cms-db:5432/${POSTGRES_DB:-cms_db}}
     volumes:
       - cms-data:/app/data
       - ./backend/app:/app/app

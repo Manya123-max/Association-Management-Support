@@ -470,10 +470,11 @@ def test_feature_flag_disabled_returns_unavailable():
 def test_resolution_guidance_service_integrates_apex_diagnosis(mock_analysis_null_pointer):
     """Verifies that ResolutionGuidanceService bundles apex_diagnosis when enabled."""
     from app.services.guidance.resolution_guidance_service import resolution_guidance_service
+    from app.services.code_engineering import apex_code_context_service
 
     with patch.object(settings, "apex_code_intelligence_enabled", True), \
          patch.object(settings, "apex_diagnosis_enabled", True), \
-         patch("app.services.code_engineering.apex_code_context_service.investigate_ticket", AsyncMock(return_value=mock_analysis_null_pointer)):
+         patch.object(apex_code_context_service, "investigate_ticket", AsyncMock(return_value=mock_analysis_null_pointer)):
 
         guidance = run_coroutine(resolution_guidance_service.get_guidance(
             ticket_key="KAN-101",

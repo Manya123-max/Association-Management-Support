@@ -159,6 +159,12 @@ def test_valid_salesforce_oauth_callback_stores_encrypted_tokens(monkeypatch):
         def scalar_one_or_none(self):
             return None
 
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
     class _FakeSession:
         async def __aenter__(self):
             return self
@@ -171,6 +177,12 @@ def test_valid_salesforce_oauth_callback_stores_encrypted_tokens(monkeypatch):
 
         def add(self, obj):
             saved_records.append(obj)
+
+        async def flush(self):
+            return None
+
+        async def get(self, model, key):
+            return next((r for r in saved_records if isinstance(r, model) and r.id == key), None)
 
         async def commit(self):
             return None
@@ -261,6 +273,12 @@ def test_valid_jira_oauth_callback_and_refresh(monkeypatch):
         def scalar_one_or_none(self):
             return None
 
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
     class _FakeSession:
         async def __aenter__(self):
             return self
@@ -273,6 +291,12 @@ def test_valid_jira_oauth_callback_and_refresh(monkeypatch):
 
         def add(self, obj):
             saved_records.append(obj)
+
+        async def flush(self):
+            return None
+
+        async def get(self, model, key):
+            return next((r for r in saved_records if isinstance(r, model) and r.id == key), None)
 
         async def commit(self):
             return None
@@ -339,8 +363,10 @@ def test_valid_jira_oauth_callback_and_refresh(monkeypatch):
         assert cb_res.status_code == 302
         assert "connected=jira" in cb_res.headers["location"]
         assert "status=success" in cb_res.headers["location"]
-        assert len(saved_records) == 1
-        assert decrypt_secret(saved_records[0].encrypted_access_token) == "jira_live_tok"
+        grant, conn = saved_records
+        assert decrypt_secret(grant.encrypted_access_token) == "jira_live_tok"
+        assert conn.oauth_grant_id == grant.id
+        assert conn.encrypted_access_token is None, "Tokens shared by several sites are stored once"
         assert jira_service._override_token == "jira_live_tok"
 
         # Simulate expired bearer token -> test_connection triggers 401 refresh_oauth_token

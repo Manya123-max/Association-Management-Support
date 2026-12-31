@@ -6,11 +6,10 @@ Deterministically assembles multi-store operational guidance:
 - Agent Execution Telemetry (autonomous duration estimates)
 - Similar Historical Tickets Reference
 """
-import os
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import numpy as np
 
 from app.models.playbook_models import (
@@ -22,6 +21,7 @@ from app.models.playbook_models import (
 )
 from app.services.playbook_service import playbook_service
 from app.services.jira_service import jira_service
+from app.core.tenant_context import PerTenant, current_tenant, is_default_tenant
 
 logger = logging.getLogger("resolution_guidance_service")
 logger.setLevel(logging.INFO)
@@ -43,7 +43,8 @@ class ResolutionGuidanceService:
         if self._historical_cache is not None:
             return self._historical_cache
 
-        if self._fallback_kb_path.exists():
+        # These are past tickets of the first company's clients.
+        if is_default_tenant() and self._fallback_kb_path.exists():
             try:
                 with open(self._fallback_kb_path, "r", encoding="utf-8") as f:
                     self._historical_cache = json.load(f)
@@ -64,7 +65,7 @@ class ResolutionGuidanceService:
         """
         data = self._get_historical_data()
         jira_tickets = data.get("jira_resolution_kb", [])
-        
+
         turnaround_values = []
         matching_tickets = []
         cat_lower = (task_category or "").lower()
@@ -230,7 +231,7 @@ class ResolutionGuidanceService:
                 diagnosis_res = await apex_diagnosis_engine.diagnose_ticket(
                     ticket_id=clean_key,
                     ticket_context=ticket_data or {"summary": summary, "description": description, "task_category": task_category},
-                    tenant_id="tenant_default",
+                    tenant_id=current_tenant(),
                     analysis_result=apex_res,
                     historical_context={"similar_tickets": stats.get("similar", [])},
                     include_runtime=getattr(settings, "salesforce_runtime_intelligence_enabled", False)
@@ -263,5 +264,4 @@ class ResolutionGuidanceService:
         )
 
 
-resolution_guidance_service = ResolutionGuidanceService()
-
+resolution_guidance_service = PerTenant(ResolutionGuidanceService)

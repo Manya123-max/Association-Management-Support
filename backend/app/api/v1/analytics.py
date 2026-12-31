@@ -1,18 +1,17 @@
 import os
 import time
-import socket
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import httpx
-from sqlalchemy import select, func, text
+from sqlalchemy import select, text
 from fastapi import APIRouter, Depends, Query
 
 from app.config import settings
 from app.core.auth import get_current_user
 from app.db.session import AsyncSessionLocal, async_engine
-from app.models.db_models import Ticket, AgentRun, RunStep
+from app.models.db_models import Ticket
 from app.services.jira_service import jira_service
 from app.services.salesforce_service import salesforce_service
 from app.services import agent_run_store as run_store
@@ -83,7 +82,7 @@ async def get_analytics_overview(
     # 1. Fetch tickets from PostgreSQL
     async with AsyncSessionLocal() as session:
         # Current period tickets
-        stmt_curr = select(Ticket)
+        stmt_curr = select(Ticket).where(Ticket.is_deleted.is_(False))
         res_curr = await session.execute(stmt_curr)
         all_db_tickets = res_curr.scalars().all()
 
@@ -162,7 +161,7 @@ async def get_analytics_overview(
     for i in range(interval_count):
         b_start = cutoff + timedelta(seconds=i * bucket_step)
         b_end = b_start + timedelta(seconds=bucket_step)
-        
+
         # Label format
         if interval_unit == "hour":
             label = b_start.strftime("%H:%M")
@@ -270,7 +269,7 @@ async def get_analytics_overview(
         spec = r.get("specialist_agent") or r.get("agent_type")
         st = r.get("status")
         is_succ = st == "completed"
-        
+
         target_key = "IdentityAccessAgent (Cluster 1)"
         if spec:
             for k in agent_counts.keys():
@@ -435,36 +434,46 @@ async def get_system_health():
             writer.close()
             try:
                 await writer.wait_closed()
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/api/v1/analytics.py', 437, _exc)
 
-    # 3. Qdrant Check
-    t0 = time.perf_counter()
-    qdrant_host = os.environ.get("QDRANT_HOST", "qdrant")
-    qdrant_port = int(os.environ.get("QDRANT_PORT", 6333))
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            resp = await client.get(f"http://{qdrant_host}:{qdrant_port}/healthz")
-            latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
-            is_ok = resp.status_code == 200
-            services["qdrant"] = {
-                "name": "Qdrant Vector DB",
-                "category": "Knowledge Base",
-                "status": "healthy" if is_ok else "degraded",
-                "response_time_ms": latency_qdrant,
-                "last_check": now_str,
-                "detail": "Golden KB collection ready" if is_ok else f"HTTP {resp.status_code}"
-            }
-    except Exception as e:
-        latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
+    # 3. Qdrant Check (optional vector store; absent/disabled in lean production deploy is not an error)
+    qdrant_host = (os.environ.get("QDRANT_HOST") or "").strip()
+    if not getattr(settings, "qdrant_enabled", False) or not qdrant_host:
         services["qdrant"] = {
             "name": "Qdrant Vector DB",
             "category": "Knowledge Base",
-            "status": "offline",
-            "response_time_ms": latency_qdrant,
+            "status": "disabled",
+            "response_time_ms": 0.0,
             "last_check": now_str,
-            "detail": f"Qdrant unreachable ({qdrant_host}:{qdrant_port})"
+            "detail": "Optional (disabled in this deployment)"
         }
+    else:
+        t0 = time.perf_counter()
+        qdrant_port = int(os.environ.get("QDRANT_PORT", 6333))
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get(f"http://{qdrant_host}:{qdrant_port}/healthz")
+                latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
+                is_ok = resp.status_code == 200
+                services["qdrant"] = {
+                    "name": "Qdrant Vector DB",
+                    "category": "Knowledge Base",
+                    "status": "healthy" if is_ok else "degraded",
+                    "response_time_ms": latency_qdrant,
+                    "last_check": now_str,
+                    "detail": "Golden KB collection ready" if is_ok else f"HTTP {resp.status_code}"
+                }
+        except Exception:
+            latency_qdrant = round((time.perf_counter() - t0) * 1000, 1)
+            services["qdrant"] = {
+                "name": "Qdrant Vector DB",
+                "category": "Knowledge Base",
+                "status": "offline",
+                "response_time_ms": latency_qdrant,
+                "last_check": now_str,
+                "detail": f"Qdrant unreachable ({qdrant_host}:{qdrant_port})"
+            }
 
     # 4. Jira Connection Check
     t0 = time.perf_counter()
@@ -494,7 +503,7 @@ async def get_system_health():
     # 5. Salesforce Connection Check
     t0 = time.perf_counter()
     try:
-        sf_health = salesforce_service.test_connection()
+        sf_health = await asyncio.to_thread(salesforce_service.test_connection)
         latency_sf = round((time.perf_counter() - t0) * 1000, 1)
         is_sf_conn = sf_health.get("connected") or sf_health.get("status") in ["connected", "mock_mode"]
         services["salesforce"] = {

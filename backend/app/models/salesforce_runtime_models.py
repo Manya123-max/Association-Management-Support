@@ -4,7 +4,7 @@ Phase 3: Typed Pydantic models for read-only Salesforce debug logs, runtime even
 governor limit telemetry, runtime exceptions, and correlation containers.
 """
 
-from typing import List, Dict, Any, Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field
 
 

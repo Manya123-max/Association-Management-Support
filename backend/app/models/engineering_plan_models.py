@@ -9,7 +9,7 @@ import hashlib
 import json
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 
 class PlanStatus(str, Enum):

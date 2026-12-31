@@ -3,6 +3,7 @@ import json
 import logging
 from typing import Dict, Any, List, Optional
 from app.services.project_context_service import project_context_service
+from app.core.tenant_context import PerTenant, is_default_tenant
 
 logger = logging.getLogger("golden_kb_service")
 logger.setLevel(logging.INFO)
@@ -43,6 +44,10 @@ class GoldenKBService:
                 try:
                     with open(self._fallback_path, "r", encoding="utf-8") as f:
                         self._cached_dataset_kb = json.load(f)
+                    if not is_default_tenant():
+                        # Past tickets come from the first company's clients. Others get only the general playbooks.
+                        playbooks = self._cached_dataset_kb.get("cluster_playbooks_kb", [])
+                        self._cached_dataset_kb = {"cluster_playbooks_kb": playbooks}
                     logger.info(f"Loaded Golden KB into RAM ({self._cached_dataset_kb.get('total_count', 0)} tickets).")
                 except Exception as e:
                     logger.warning(f"Error loading Golden KB fallback JSON: {e}")
@@ -279,25 +284,25 @@ class GoldenKBService:
         Caches results ephemerally in RAM for the lifetime of that ticket session.
         """
         from app.services.kb.federated_mcp_service import federated_mcp_registry
-        
+
         # 1. Search Confluence
         conf_res = await federated_mcp_registry.execute_tool(
             "confluence_search",
             {"cql": query_text, "limit": top_k, "session_id": session_id}
         )
-        
+
         # 2. Search SharePoint
         sp_res = await federated_mcp_registry.execute_tool(
             "sharepoint_search",
             {"query": query_text, "limit": top_k, "session_id": session_id}
         )
-        
+
         # 3. Search Code Repository & Metadata
         repo_res = await federated_mcp_registry.execute_tool(
             "repo_search_code",
             {"query": query_text, "session_id": session_id}
         )
-        
+
         return {
             "query": query_text,
             "project_id": project_id,
@@ -341,4 +346,4 @@ class GoldenKBService:
 
         return {"is_allowed": True, "violation_reason": None, "policy_ref": "COMPLIANT"}
 
-golden_kb_service = GoldenKBService()
+golden_kb_service = PerTenant(GoldenKBService)

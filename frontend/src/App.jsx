@@ -1,26 +1,41 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { SearchProvider } from './context/SearchContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { TicketsProvider } from './context/TicketsContext';
 import { MainLayout } from './layouts/MainLayout';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RequireRole } from './components/shared/RequireRole';
-import { DashboardPage } from './pages/DashboardPage';
-import { TicketsQueuePage } from './pages/TicketsQueuePage';
-import { ResolutionWorkspacePage } from './pages/ResolutionWorkspacePage';
-import { AgentOperationsPage } from './pages/AgentOperationsPage';
-import { NotificationCenterPage } from './pages/NotificationCenterPage';
-import { RaiseIncidentPage } from './pages/RaiseIncidentPage';
-import { ResolutionHistoryPage } from './pages/ResolutionHistoryPage';
-import { SpecialistProfilePage } from './pages/SpecialistProfilePage';
-import { ProfileSettingsPage } from './pages/ProfileSettingsPage';
-import { GitHubIntegrationPage } from './pages/GitHubIntegrationPage';
-import { EffortBenchmarkPage } from './pages/EffortBenchmarkPage';
-import { ApprovalsPage } from './pages/ApprovalsPage';
-import { LoginPage } from './pages/LoginPage';
-import { ApprovalReviewPage } from './pages/ApprovalReviewPage';
-import { ConsoleUsersPage } from './pages/ConsoleUsersPage';
 import { apiService } from './services/apiService';
+
+const lazyNamed = (loader, exportName) =>
+  lazy(() => loader().then((m) => ({ default: m[exportName] })));
+
+const DashboardPage = lazyNamed(() => import('./pages/DashboardPage'), 'DashboardPage');
+const TicketsQueuePage = lazyNamed(() => import('./pages/TicketsQueuePage'), 'TicketsQueuePage');
+const ResolutionWorkspacePage = lazyNamed(() => import('./pages/ResolutionWorkspacePage'), 'ResolutionWorkspacePage');
+const AgentOperationsPage = lazyNamed(() => import('./pages/AgentOperationsPage'), 'AgentOperationsPage');
+const NotificationCenterPage = lazyNamed(() => import('./pages/NotificationCenterPage'), 'NotificationCenterPage');
+const RaiseIncidentPage = lazyNamed(() => import('./pages/RaiseIncidentPage'), 'RaiseIncidentPage');
+const ResolutionHistoryPage = lazyNamed(() => import('./pages/ResolutionHistoryPage'), 'ResolutionHistoryPage');
+const SpecialistProfilePage = lazyNamed(() => import('./pages/SpecialistProfilePage'), 'SpecialistProfilePage');
+const ProfileSettingsPage = lazyNamed(() => import('./pages/ProfileSettingsPage'), 'ProfileSettingsPage');
+const GitHubIntegrationPage = lazyNamed(() => import('./pages/GitHubIntegrationPage'), 'GitHubIntegrationPage');
+const EffortBenchmarkPage = lazyNamed(() => import('./pages/EffortBenchmarkPage'), 'EffortBenchmarkPage');
+const ApprovalsPage = lazyNamed(() => import('./pages/ApprovalsPage'), 'ApprovalsPage');
+const LoginPage = lazyNamed(() => import('./pages/LoginPage'), 'LoginPage');
+const ChangePasswordPage = lazyNamed(() => import('./pages/ChangePasswordPage'), 'ChangePasswordPage');
+const ApprovalReviewPage = lazyNamed(() => import('./pages/ApprovalReviewPage'), 'ApprovalReviewPage');
+const CompaniesPage = lazyNamed(() => import('./pages/CompaniesPage'), 'CompaniesPage');
+const ConsoleUsersPage = lazyNamed(() => import('./pages/ConsoleUsersPage'), 'ConsoleUsersPage');
+
+function PageFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center text-xs text-slate-500 font-sans">
+      Loading workspace…
+    </div>
+  );
+}
 
 function RequireSignIn({ children }) {
   const { user, loading } = useAuth();
@@ -36,6 +51,9 @@ function RequireSignIn({ children }) {
   if (!user) {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
+  }
+  if (user.must_change_password && location.pathname !== '/change-password') {
+    return <Navigate to="/change-password" replace />;
   }
   return children;
 }
@@ -58,16 +76,27 @@ export function App() {
     <ErrorBoundary>
       <Router>
         <AuthProvider>
+          <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route
+              path="/change-password"
+              element={
+                <RequireSignIn>
+                  <ChangePasswordPage />
+                </RequireSignIn>
+              }
+            />
             <Route path="/approvals/:requestId" element={<ApprovalReviewPage />} />
             <Route
               path="*"
               element={
                 <RequireSignIn>
                   <SearchProvider>
+                    <TicketsProvider>
                     <MainLayout onSimulateInflux={handleSimulateInflux}>
                       <ErrorBoundary>
+                        <Suspense fallback={<PageFallback />}>
                         <Routes>
                 <Route path="/" element={<DashboardPage />} />
                 <Route path="/tickets" element={<TicketsQueuePage />} />
@@ -87,6 +116,14 @@ export function App() {
                 <Route path="/effort-benchmark" element={<EffortBenchmarkPage />} />
                 <Route path="/approvals" element={<ApprovalsPage />} />
                         <Route
+                          path="/companies"
+                          element={
+                            <RequireRole roles={['admin']}>
+                              <CompaniesPage />
+                            </RequireRole>
+                          }
+                        />
+                        <Route
                           path="/users"
                           element={
                             <RequireRole roles={['admin']}>
@@ -95,13 +132,16 @@ export function App() {
                           }
                         />
                         </Routes>
+                        </Suspense>
                       </ErrorBoundary>
                     </MainLayout>
+                    </TicketsProvider>
                   </SearchProvider>
                 </RequireSignIn>
               }
             />
           </Routes>
+          </Suspense>
         </AuthProvider>
       </Router>
     </ErrorBoundary>

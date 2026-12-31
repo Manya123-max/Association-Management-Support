@@ -6,12 +6,13 @@ Jira account say holds administrative access, matched on an email address the pe
 they own. That means switching to a different org or Jira account re-derives everyone's role.
 """
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple, Optional
 
 from sqlalchemy import select
 
 from app.config import settings
 from app.services.approver_directory_service import approver_directory_service
+from app.core.tenant_context import current_tenant, is_default_tenant
 
 logger = logging.getLogger("identity.role_sync")
 
@@ -39,11 +40,12 @@ class RoleSyncService:
         except Exception as e:
             logger.warning(f"Could not read tenant projects for role sync: {e}")
         if not keys:
-            keys = settings.jira_project_keys_list
+            keys = settings.jira_project_keys_list if is_default_tenant() else []
         return keys[:10]
 
-    async def derive_role(self, email: str, tenant_id: str = "tenant_default") -> Tuple[str, List[Dict[str, Any]]]:
+    async def derive_role(self, email: str, tenant_id: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
         """Returns (role, the evidence it was based on). Never raises."""
+        tenant_id = tenant_id or current_tenant()
         low = (email or "").strip().lower()
         if not low:
             return VIEWER, []

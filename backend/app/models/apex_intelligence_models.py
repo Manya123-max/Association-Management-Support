@@ -159,11 +159,4 @@ class ApexCodeAnalysisResult(BaseModel):
 
 
 # Phase 2 Diagnosis Models re-export
-from app.models.apex_diagnosis_models import (
-    ApexEvidenceItem,
-    ApexHypothesis,
-    ApexDiagnosticStep,
-    ApexManualResolutionStep,
-    ApexDiagnosisResult,
-)
 

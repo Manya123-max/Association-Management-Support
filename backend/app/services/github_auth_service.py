@@ -240,7 +240,7 @@ class GitHubAuthService:
             data = resp.json()
             token = data["token"]
             expires_at_str = data.get("expires_at", "")
-            
+
             # Parse expiration timestamp
             try:
                 from datetime import datetime

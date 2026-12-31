@@ -1,6 +1,6 @@
 import logging
 import re
-from typing import Dict, Any, List
+from typing import Dict, Any
 from app.config import settings
 
 logger = logging.getLogger("log_sanitizer_agent")

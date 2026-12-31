@@ -1,10 +1,10 @@
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Body, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.db.session import AsyncSessionLocal
-from app.core.auth import get_current_tenant_id, require_role, get_current_user
+from app.core.auth import get_current_tenant_id, require_role
 from app.services.tenant_repository_service import (
     tenant_repository_service,
     CrossTenantAccessError,
@@ -12,6 +12,7 @@ from app.services.tenant_repository_service import (
     MultiProjectMappingNotPermittedError,
     ArbitraryRepositorySelectionError
 )
+from app.services.github_link_service import GitHubLinkError, github_link_service
 from app.services.github_service import github_service
 
 logger = logging.getLogger("tenant_repositories_api")
@@ -98,6 +99,10 @@ async def register_installation(
     current_user: Dict[str, Any] = Depends(require_role(["admin", "operator"]))
 ):
     """Registers a GitHub App installation under the authenticated user's tenant."""
+    try:
+        await github_link_service.require_may_link(payload.installation_id)
+    except GitHubLinkError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     async with AsyncSessionLocal() as session:
         try:
             installation = await tenant_repository_service.register_installation(

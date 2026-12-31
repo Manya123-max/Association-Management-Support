@@ -5,16 +5,14 @@ internal consistency, security policies, and completeness before plans can be ma
 """
 
 import re
-import os
 import logging
-from typing import Dict, Any, List, Optional, Set, Tuple
+from typing import List, Optional, Set
 
 from app.models.engineering_plan_models import (
     EngineeringPlan,
     EngineeringPlanValidationReport,
     FileAction,
-    RiskSeverity,
-    PlanStatus
+    RiskSeverity
 )
 
 logger = logging.getLogger("engineering_plan_validator")

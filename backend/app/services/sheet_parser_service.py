@@ -1,6 +1,6 @@
 import io
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 import pandas as pd
 
 logger = logging.getLogger("sheet_parser_service")
@@ -45,7 +45,7 @@ class SheetParserService:
                 sheets_found = excel_file.sheet_names
                 all_combined_records = []
                 primary_df = None
-                
+
                 for s_name in sheets_found:
                     s_df = pd.read_excel(excel_file, sheet_name=s_name)
                     s_cols = [str(c).strip() for c in s_df.columns]

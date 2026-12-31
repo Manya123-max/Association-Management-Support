@@ -11,22 +11,18 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from app.config import settings
 from app.db.session import AsyncSessionLocal
-from app.core.auth import get_current_tenant_id, require_role, get_current_user
-from app.models.db_models import CodeExecutionTask, GitHubRepository, ProjectRepositoryMapping, GitHubInstallation
+from app.core.auth import get_current_tenant_id, require_role
+from app.models.db_models import CodeExecutionTask, GitHubRepository, ProjectRepositoryMapping
 from app.services.approval_store import approval_store
 from app.services.policy import policy_engine, set_execution_context
 from app.services.sandbox_execution_service import (
     sandbox_execution_service,
     scan_for_accidental_secrets,
-    SandboxSecurityError,
-    ScopeViolationError,
-    SecretLeakPreventedError,
-    ExecutionTimeoutError
+    SandboxSecurityError
 )
 from app.services.agents.code_engineering_agent import code_engineering_agent
 from app.services.github_service import github_service
@@ -38,6 +34,14 @@ logger = logging.getLogger("nexusops.code_execution")
 router = APIRouter(prefix="/code-execution", tags=["Code Execution"])
 
 
+def _require_sandbox_execution_enabled() -> None:
+    if not getattr(settings, "sandbox_execution_enabled", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sandbox code execution is disabled by feature flag 'SANDBOX_EXECUTION_ENABLED'.",
+        )
+
+
 # --- Request/Response Models ---
 
 class StagePlanRequest(BaseModel):
@@ -46,13 +50,12 @@ class StagePlanRequest(BaseModel):
     repository_id: Optional[str] = Field(None, description="Optional target repository ID")
     ticket_summary: Optional[str] = None
     ticket_description: Optional[str] = None
+    test_command: Optional[List[str]] = Field(None, description="Fixed allowlisted test command locked into approved plan hash")
 
 
 class ApprovePlanRequest(BaseModel):
     issue_key: str = Field(..., description="Jira issue key, e.g. 'KAN-42'")
     plan_hash: str = Field(..., description="SHA-256 hash of the exact approved plan")
-    reviewer_id: str = Field(..., description="Unique ID of human approver")
-    reviewer_email: str = Field(..., description="Email of human approver")
     comments: Optional[str] = Field(None, description="Optional review comments")
 
 
@@ -91,7 +94,7 @@ def format_pull_request_body(
     commit_sha: Optional[str] = None
 ) -> str:
     """Formats standardized, comprehensive PR description satisfying all 8 Phase 6 requirements."""
-    jira_base = (settings.jira_base_url or "").rstrip("/")
+    jira_base = jira_service.web_url
     jira_url = f"{jira_base}/browse/{ticket_id}" if jira_base else f"/browse/{ticket_id}"
     root_cause = plan.get("root_cause") or "Identified software defect or feature enhancement."
     relevant_files = plan.get("modified_files") or plan.get("relevant_files") or []
@@ -149,8 +152,9 @@ async def stage_code_plan(
     Performs read-only code analysis, computes a tamper-evident SHA-256 plan hash,
     and stages the task in PENDING_APPROVAL status.
     """
+    _require_sandbox_execution_enabled()
     async with AsyncSessionLocal() as session:
-        clean_key = (payload.jira_project_key or settings.jira_default_project_key).upper().strip()
+        clean_key = (payload.jira_project_key or jira_service.project_key).upper().strip()
         # Resolve repository
         stmt = (
             select(GitHubRepository)
@@ -222,12 +226,22 @@ async def stage_code_plan(
                 detail=f"No verifiable code change could be derived for {payload.ticket_id}: {analysis.root_cause}"
             )
 
+        fixed_test_command = payload.test_command if payload.test_command is not None else ["pytest", "-q"]
+        try:
+            fixed_test_command = sandbox_execution_service.validate_command(fixed_test_command)
+        except SandboxSecurityError as sec_err:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(sec_err))
+
         plan_dict = {
             "ticket_id": payload.ticket_id,
             "tenant_id": tenant_id,
             "repository_id": repo.id,
             "repository_name": repo.full_name,
             "branch": f"agentic/{payload.ticket_id}",
+            "test_command": fixed_test_command,
+            "requester_id": current_user.get("id") or current_user.get("username"),
+            "requester_email": current_user.get("email") or current_user.get("username"),
+            "requester_username": current_user.get("username"),
             "root_cause": analysis.root_cause,
             "relevant_files": analysis.relevant_files,
             "modified_files": analysis.relevant_files,
@@ -259,6 +273,8 @@ async def stage_code_plan(
                 "event": "PLAN_STAGED",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "user": current_user.get("username", "system"),
+                "user_id": current_user.get("id"),
+                "user_email": current_user.get("email"),
                 "plan_hash": plan_hash
             }]
         )
@@ -312,65 +328,26 @@ async def approve_code_plan(
     Records explicit human approval for a staged implementation plan.
     Enforces that plan hash matches exactly before granting approval.
     """
-    try:
-        approval_res = approval_store.record_approval(
-            issue_key=payload.issue_key,
-            reviewer_id=payload.reviewer_id,
-            reviewer_email=payload.reviewer_email,
-            client_plan_hash=payload.plan_hash,
-            ttl_seconds=86400
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"[CodeExecutionAPI] Failed to record approval: {e}", exc_info=True)
+    _require_sandbox_execution_enabled()
+    reviewer_id = str(current_user.get("id") or current_user.get("username") or "").strip()
+    reviewer_email = str(current_user.get("email") or current_user.get("username") or "").strip()
+    reviewer_username = str(current_user.get("username") or "").strip()
+    if not reviewer_id or not reviewer_email:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Failed to record approval."
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Signed-in reviewer identity is required to approve a code plan.",
         )
 
-    approval_id = (
-        approval_res.get("approval_id")
-        if isinstance(approval_res, dict) and approval_res.get("approval_id")
-        else f"appr_{uuid.uuid4().hex[:12]}"
+    from app.services.approval_service import approval_service
+
+    return await approval_service.approve_code_execution_plan(
+        issue_key=payload.issue_key,
+        plan_hash=payload.plan_hash,
+        tenant_id=tenant_id,
+        reviewer_id=reviewer_id,
+        reviewer_email=reviewer_email,
+        reviewer_username=reviewer_username,
     )
-
-    # Update task in DB
-    async with AsyncSessionLocal() as session:
-        stmt = select(CodeExecutionTask).where(
-            CodeExecutionTask.ticket_id == payload.issue_key,
-            CodeExecutionTask.plan_hash == payload.plan_hash,
-            CodeExecutionTask.tenant_id == tenant_id
-        )
-        task = (await session.execute(stmt)).scalars().first()
-        if task:
-            task.status = "APPROVED"
-            task.approval_id = approval_id
-            task.audit_events = (task.audit_events or []) + [{
-                "event": "PLAN_APPROVED",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "approver": payload.reviewer_email,
-                "approval_id": approval_id
-            }]
-            await session.commit()
-
-        # Jira Synchronization (Milestone: Plan Approved)
-        try:
-            await jira_milestone_service.sync_milestone(
-                payload.issue_key,
-                "PLAN_APPROVED",
-                {"approver": payload.reviewer_email, "approval_id": approval_id, "plan_hash": payload.plan_hash}
-            )
-        except Exception as j_err:
-            logger.debug(f"[CodeExecution] Jira sync notice on approve: {j_err}")
-
-    return {
-        "status": "APPROVED",
-        "ticket_id": payload.issue_key,
-        "plan_hash": payload.plan_hash,
-        "approval_id": approval_id,
-        "message": "Plan successfully approved for isolated sandbox execution."
-    }
 
 
 @router.post("/execute")
@@ -384,6 +361,7 @@ async def execute_code_plan(
     Re-validates approval status immediately before execution.
     Applies only approved changes and verifies diff & tests before marking COMPLETED.
     """
+    _require_sandbox_execution_enabled()
     async with AsyncSessionLocal() as session:
         stmt = select(CodeExecutionTask).where(
             CodeExecutionTask.id == payload.task_id,
@@ -421,6 +399,17 @@ async def execute_code_plan(
         # Retrieve staged plan
         staged_plan_data = approval_store.get_pending_plan(task.ticket_id)
         plan_dict = staged_plan_data.get("plan") if (staged_plan_data and isinstance(staged_plan_data, dict) and "plan" in staged_plan_data) else (staged_plan_data or {})
+        locked_test_command = plan_dict.get("test_command")
+        if payload.test_command is not None and list(payload.test_command) != list(locked_test_command or []):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Execution rejected: test_command is locked inside the approved plan hash and cannot be modified at execution time.",
+            )
+        if not sandbox_execution_service.is_isolation_ready():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Sandbox execution blocked: isolated container runner (--network=none, non-root) is not configured.",
+            )
         plan_dict["plan_hash"] = task.plan_hash
         if not plan_dict.get("modified_files"):
             plan_dict["modified_files"] = task.modified_files or []
@@ -436,7 +425,6 @@ async def execute_code_plan(
         # Re-assert policy engine guard
         set_execution_context(
             actor="coordinator",
-            env="sandbox",
             approver=appr.get("reviewer_email", "approver@ams.internal")
         )
         try:
@@ -523,7 +511,7 @@ async def execute_code_plan(
                 except Exception as ex:
                     logger.debug(f"[CodeExecution] Could not scan test directory '{dir_path}': {ex}")
 
-        # Execute in isolated sandbox
+        # Execute in isolated sandbox using strictly the hash-locked test command
         executed_task = await sandbox_execution_service.execute_code_task(
             task_id=task.id,
             tenant_id=tenant_id,
@@ -531,7 +519,7 @@ async def execute_code_plan(
             repo=repo,
             approved_plan=plan_dict,
             session=session,
-            test_command=payload.test_command,
+            test_command=locked_test_command,
             initial_files=initial_files
         )
 
@@ -749,6 +737,7 @@ async def publish_pull_request(
     6. Duplicate PR prevention.
     7. Automated merge/deploy strictly prohibited.
     """
+    _require_sandbox_execution_enabled()
     async with AsyncSessionLocal() as session:
         stmt = select(CodeExecutionTask).where(
             CodeExecutionTask.id == payload.task_id,
@@ -778,7 +767,6 @@ async def publish_pull_request(
         # 2. Policy Engine Guardrails
         set_execution_context(
             actor="coordinator",
-            env="sandbox",
             approver=appr.get("reviewer_email", "approver@ams.internal")
         )
         try:

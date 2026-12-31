@@ -15,7 +15,6 @@ import {
   Sliders,
   AlertCircle,
   Sparkles,
-  Unplug,
   Globe,
   Clock,
   Building2,
@@ -23,6 +22,8 @@ import {
   Lock
 } from 'lucide-react';
 import { apiService } from '../services/apiService';
+import { SavedConnections } from '../components/profile/SavedConnections';
+import { ConfirmDialog, JiraSitePicker, SalesforceOrgDialog } from '../components/profile/ConnectionDialogs';
 
 const TIMEZONE_OPTIONS = [
   'UTC',
@@ -62,10 +63,15 @@ export function ProfileSettingsPage() {
   });
 
   // Connector interaction states
-  const [sfEnvChoice, setSfEnvChoice] = useState('sandbox');
+  // Sandbox logins only work on test.salesforce.com; every other org, Developer Edition included, uses login.
+  const [sfEnvChoice, setSfEnvChoice] = useState('production');
+  const [sfAddress, setSfAddress] = useState('');
   const [testingProvider, setTestingProvider] = useState(null);
   const [redirectingProvider, setRedirectingProvider] = useState(null);
-  const [disconnectingProvider, setDisconnectingProvider] = useState(null);
+  const [busyConnectionId, setBusyConnectionId] = useState(null);
+  const [confirmation, setConfirmation] = useState(null);
+  const [sfOrgDialogOpen, setSfOrgDialogOpen] = useState(false);
+  const [jiraSelection, setJiraSelection] = useState(null);
 
   // Jira API Token fallback modal
   const [jiraModalOpen, setJiraModalOpen] = useState(false);
@@ -105,7 +111,6 @@ export function ProfileSettingsPage() {
         sse_alerts: profRes.preferences?.sse_alerts ?? true,
         default_env: profRes.preferences?.default_env || 'sandbox'
       });
-      setSfEnvChoice(profRes.preferences?.default_env || 'sandbox');
       setConnectors(connRes?.connectors || []);
     } catch (err) {
       showNotice('error', err.message || 'Failed to load profile settings.');
@@ -123,7 +128,10 @@ export function ProfileSettingsPage() {
     const connectedProv = searchParams.get('connected');
     const cbStatus = searchParams.get('status');
     const cbMsg = searchParams.get('message');
-    if (connectedProv && cbStatus) {
+    if (connectedProv === 'jira' && cbStatus === 'select_site') {
+      setJiraSelection(searchParams.get('selection'));
+      setSearchParams({}, { replace: true });
+    } else if (connectedProv && cbStatus) {
       showNotice(
         cbStatus === 'success' ? 'success' : 'error',
         cbMsg || (cbStatus === 'success'
@@ -153,7 +161,7 @@ export function ProfileSettingsPage() {
     }
   };
 
-  const handleRedirectConnect = async (provider) => {
+  const handleRedirectConnect = async (provider, connectionId = null) => {
     if (provider === 'github') {
       navigate('/integrations');
       return;
@@ -162,13 +170,14 @@ export function ProfileSettingsPage() {
     try {
       const res =
         provider === 'salesforce'
-          ? await apiService.getSalesforceAuthorizeUrl(sfEnvChoice)
-          : await apiService.getJiraAuthorizeUrl();
+          ? await apiService.getSalesforceAuthorizeUrl(sfEnvChoice, connectionId, connectionId ? '' : sfAddress.trim())
+          : await apiService.getJiraAuthorizeUrl(connectionId);
 
       if (res?.authorize_url) {
         window.location.href = res.authorize_url;
       } else {
         showNotice('error', `Authorization URL unavailable for ${provider}.`);
+        setRedirectingProvider(null);
       }
     } catch (err) {
       showNotice('error', err.message || `Could not initiate ${provider} OAuth redirection.`);
@@ -199,16 +208,75 @@ export function ProfileSettingsPage() {
     }
   };
 
-  const handleDisconnect = async (provider) => {
-    setDisconnectingProvider(provider);
+  const closeConfirmation = useCallback(() => setConfirmation(null), []);
+  const closeSitePicker = useCallback(() => setJiraSelection(null), []);
+  const closeOrgDialog = useCallback(() => setSfOrgDialogOpen(false), []);
+
+  // Runs one action on a saved org or site, then reloads the cards.
+  const runConnectionAction = async (id, action) => {
+    setBusyConnectionId(id);
     try {
-      await apiService.disconnectPlatformConnector(provider);
-      showNotice('success', `${provider.toUpperCase()} workspace connection removed.`);
-      await loadData();
+      const message = await action();
+      if (message) showNotice('success', message);
     } catch (err) {
-      showNotice('error', err.message || `Failed to disconnect ${provider}.`);
+      showNotice('error', err.message || 'The connection could not be changed.');
     } finally {
-      setDisconnectingProvider(null);
+      await loadData();
+      setBusyConnectionId(null);
+    }
+  };
+
+  const handleTestConnection = (connection) =>
+    runConnectionAction(connection.id, async () => {
+      const { connected, health } = await apiService.testSavedConnection(connection.id);
+      if (connected) return `${connection.name} is reachable.`;
+      const reason = health?.error_detail || health?.error || health?.sf_error_description || 'could not connect.';
+      throw new Error(`${connection.name}: ${reason}`);
+    });
+
+  const handleRenameConnection = (connection, label) =>
+    runConnectionAction(connection.id, async () => {
+      await apiService.renameSavedConnection(connection.id, label);
+    });
+
+  const askMakeDefault = (provider, connection) => {
+    const name = connection?.name || 'the .env credentials';
+    setConfirmation({
+      title: `Use ${name} for all tickets?`,
+      message:
+        provider === 'salesforce'
+          ? 'Every ticket will read from and change this org. Plans prepared for the current org can no longer be approved until you switch back.'
+          : 'The queue will show only this site. Tickets from the current site are kept and come back when you switch back. A project whose key is already used by another saved site, such as KAN, will not be imported.',
+      confirmLabel: 'Make default',
+      onConfirm: () =>
+        runConnectionAction(connection?.id || null, async () => {
+          await apiService.setDefaultConnection(provider, connection?.id || null);
+          return `Tickets now use ${name}.`;
+        })
+    });
+  };
+
+  const askDisconnect = (card, connection) => {
+    const fallback = card.env_available
+      ? 'Tickets will use the .env credentials.'
+      : 'Tickets will have nothing to connect to.';
+    setConfirmation({
+      title: `Disconnect ${connection.name}?`,
+      message: `Its saved credentials will be deleted.${connection.is_default ? ` It is the default. ${fallback}` : ''}`,
+      confirmLabel: 'Disconnect',
+      onConfirm: () =>
+        runConnectionAction(connection.id, async () => {
+          await apiService.disconnectSavedConnection(connection.id);
+          return `${connection.name} disconnected.`;
+        })
+    });
+  };
+
+  const handleAddConnection = (card) => {
+    if (card.provider === 'salesforce' && card.connections?.length > 0) {
+      setSfOrgDialogOpen(true);
+    } else {
+      handleRedirectConnect(card.provider);
     }
   };
 
@@ -217,7 +285,7 @@ export function ProfileSettingsPage() {
     setSavingJiraToken(true);
     try {
       const res = await apiService.connectJiraWithToken(jiraTokenForm);
-      showNotice('success', `Connected Jira Cloud (${res.instance_url}) as ${res.email}.`);
+      showNotice('success', res.message);
       setJiraModalOpen(false);
       setJiraTokenForm({ site_url: '', email: '', api_token: '' });
       await loadData();
@@ -413,7 +481,7 @@ export function ProfileSettingsPage() {
               <Sliders className="w-3.5 h-3.5 text-purple-600" />
               General Workspace Preferences
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200/80 bg-slate-50/50 cursor-pointer">
                 <input
                   type="checkbox"
@@ -438,19 +506,6 @@ export function ProfileSettingsPage() {
                 <span className="font-medium text-slate-700">Email Approval Alerts</span>
               </label>
 
-              <div className="flex items-center justify-between p-2 rounded-xl border border-slate-200/80 bg-slate-50/50">
-                <span className="font-medium text-slate-600 pl-1">Default Env:</span>
-                <select
-                  value={preferences.default_env}
-                  onChange={(e) =>
-                    setPreferences((prev) => ({ ...prev, default_env: e.target.value }))
-                  }
-                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
-                >
-                  <option value="sandbox">Sandbox</option>
-                  <option value="production">Production</option>
-                </select>
-              </div>
             </div>
           </div>
 
@@ -574,7 +629,10 @@ export function ProfileSettingsPage() {
             const isJira = conn.provider === 'jira';
             const isGH = conn.provider === 'github';
             const isConnected = Boolean(conn.connected);
-            const isOAuthPersisted = conn.source === 'oauth_connection' || conn.source === 'oauth2_connection' || conn.source === 'api_token_connection';
+            const canManage = isSF
+              ? profile?.role === 'admin'
+              : ['approver', 'admin'].includes(profile?.role);
+            const canReconnect = isSF ? canManage : ['operator', 'approver', 'admin'].includes(profile?.role);
 
             return (
               <div
@@ -626,6 +684,8 @@ export function ProfileSettingsPage() {
                       />
                       {conn.status === 'connected_env'
                         ? 'Active (.env)'
+                        : conn.status === 'error'
+                        ? 'Needs attention'
                         : isConnected
                         ? 'Connected'
                         : 'Not Connected'}
@@ -654,18 +714,46 @@ export function ProfileSettingsPage() {
                     </div>
                   </div>
 
+                  {!isGH && (
+                    <SavedConnections
+                      card={conn}
+                      canManage={canManage}
+                      canReconnect={canReconnect}
+                      busyId={busyConnectionId}
+                      onMakeDefault={(c) => askMakeDefault(conn.provider, c)}
+                      onTest={handleTestConnection}
+                      onReconnect={(c) => handleRedirectConnect(conn.provider, c.id)}
+                      onRename={handleRenameConnection}
+                      onDisconnect={(c) => askDisconnect(conn, c)}
+                    />
+                  )}
+
                   {/* Salesforce Sandbox / Production selector */}
                   {isSF && (
-                    <div className="flex items-center justify-between text-xs px-1">
-                      <span className="text-slate-500 font-medium">OAuth Target Org:</span>
-                      <select
-                        value={sfEnvChoice}
-                        onChange={(e) => setSfEnvChoice(e.target.value)}
-                        className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
-                      >
-                        <option value="sandbox">Sandbox (test.salesforce.com)</option>
-                        <option value="production">Production (login.salesforce.com)</option>
-                      </select>
+                    <div className="space-y-2">
+                      <label className="flex items-center justify-between gap-2 text-xs px-1">
+                        <span className="text-slate-500 font-medium shrink-0">New org type:</span>
+                        <select
+                          value={sfEnvChoice}
+                          onChange={(e) => setSfEnvChoice(e.target.value)}
+                          className="min-w-0 px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+                        >
+                          <option value="production">Production or Developer</option>
+                          <option value="sandbox">Sandbox</option>
+                        </select>
+                      </label>
+                      <label className="block text-xs px-1 space-y-1">
+                        <span className="text-slate-500 font-medium">Org address (optional)</span>
+                        <input
+                          value={sfAddress}
+                          onChange={(e) => setSfAddress(e.target.value)}
+                          placeholder="yourcompany.my.salesforce.com"
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                        />
+                        <span className="block text-[11px] text-slate-500">
+                          Opens that org&apos;s own login page. Use it if the general Salesforce login rejects you.
+                        </span>
+                      </label>
                     </div>
                   )}
                 </div>
@@ -675,7 +763,7 @@ export function ProfileSettingsPage() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleRedirectConnect(conn.provider)}
+                      onClick={() => (isGH ? handleRedirectConnect(conn.provider) : handleAddConnection(conn))}
                       disabled={redirectingProvider === conn.provider}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 bg-purple-600 hover:bg-purple-700 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
                     >
@@ -684,9 +772,7 @@ export function ProfileSettingsPage() {
                         ? 'Redirecting...'
                         : isGH
                         ? 'Open GitHub Integrations'
-                        : isConnected
-                        ? `Reconnect ${isSF ? 'Salesforce' : 'Jira'}`
-                        : `Connect ${isSF ? 'Salesforce' : 'Jira'}`}
+                        : `Add ${isSF ? 'Salesforce org' : 'Jira site'}`}
                     </button>
 
                     <button
@@ -715,18 +801,6 @@ export function ProfileSettingsPage() {
                         Connect via API Token
                       </button>
                     )}
-
-                    {isOAuthPersisted && !isGH && (
-                      <button
-                        type="button"
-                        onClick={() => handleDisconnect(conn.provider)}
-                        disabled={disconnectingProvider === conn.provider}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 hover:text-rose-800 ml-auto cursor-pointer"
-                      >
-                        <Unplug className="w-3 h-3" />
-                        {disconnectingProvider === conn.provider ? 'Disconnecting...' : 'Disconnect'}
-                      </button>
-                    )}
                   </div>
                 </div>
               </div>
@@ -734,6 +808,26 @@ export function ProfileSettingsPage() {
           })}
         </div>
       </div>
+
+      {confirmation && <ConfirmDialog {...confirmation} onClose={closeConfirmation} />}
+      {jiraSelection && (
+        <JiraSitePicker
+          selection={jiraSelection}
+          onClose={closeSitePicker}
+          onSaved={(message) => {
+            setJiraSelection(null);
+            showNotice('success', message);
+            loadData();
+          }}
+        />
+      )}
+      {sfOrgDialogOpen && (
+        <SalesforceOrgDialog
+          environment={sfEnvChoice}
+          onClose={closeOrgDialog}
+          onSignIn={() => handleRedirectConnect('salesforce')}
+        />
+      )}
 
       {/* Jira API Token Connection Modal */}
       {jiraModalOpen && (
@@ -794,6 +888,17 @@ export function ProfileSettingsPage() {
                   onChange={(e) => setJiraTokenForm((p) => ({ ...p, api_token: e.target.value }))}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900"
                 />
+                <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
+                  <a
+                    href="https://id.atlassian.com/manage-profile/security/api-tokens"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-purple-700 hover:text-purple-900"
+                  >
+                    Create a token at Atlassian
+                  </a>
+                  . Choose &ldquo;Create API token&rdquo;, not the one with scopes, and copy it before closing the page.
+                </p>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3">

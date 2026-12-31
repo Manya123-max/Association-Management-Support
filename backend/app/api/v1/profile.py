@@ -9,6 +9,7 @@ from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.auth import get_current_user, get_current_tenant_id
 from app.db.session import AsyncSessionLocal
@@ -145,7 +146,12 @@ async def _get_or_create_profile(session, current_user: Dict[str, Any], tenant_i
         preferences=dict(DEFAULT_PREFERENCES),
     )
     session.add(rec)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # A page asks for the profile more than once at the same time; another request created it first.
+        await session.rollback()
+        return (await session.execute(stmt)).scalar_one()
     await session.refresh(rec)
     return rec
 

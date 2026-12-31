@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Set
+from typing import Dict, Any, List
 from collections import defaultdict, deque
 from app.services.salesforce_metadata_service import salesforce_metadata_service
 

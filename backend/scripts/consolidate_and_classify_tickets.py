@@ -553,5 +553,8 @@ def run_unification_and_clustering():
     print(tier_summary)
 
 if __name__ == "__main__":
+    from app.core.tenant_context import DEFAULT_TENANT, use_process_default
+
+    use_process_default(DEFAULT_TENANT)
     run_unification_and_clustering()
 

@@ -31,8 +31,8 @@ def _get_fernet() -> Fernet:
         key_bytes = raw_key.encode("utf-8")
         if len(key_bytes) == 44:
             return Fernet(key_bytes)
-    except Exception:
-        pass
+    except Exception as _exc:
+        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/core/crypto.py', 34, _exc)
 
     digest = hashlib.sha256(raw_key.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))

@@ -1,12 +1,15 @@
 # Environment & Secrets (NEVER COMMIT)
 .env
-.env.*
+.env*
 *.env
-*.env.*
+*.env*
 **/.env
-**/.env.*
+**/.env*
 backend/.env
-backend/.env.*
+backend/.env*
+!.env.example
+!**/.env.example
+!backend/.env.example
 *.pem
 **/*.pem
 *.key
@@ -52,6 +55,7 @@ htmlcov/
 # Runtime State & Local Data
 backend/data/*.json
 backend/data/undo_logs/
+backend/data/companies/
 backend/data/memory/*.json
 *.log
 **/*.log

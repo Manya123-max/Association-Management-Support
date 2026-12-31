@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from app.db.session import AsyncSessionLocal
 from app.models.db_models import LicenseCompatibilityNote
+from app.core.tenant_context import current_tenant
 
 logger = logging.getLogger("license_compatibility")
 
@@ -77,9 +78,10 @@ class LicenseCompatibilityService:
         is_compatible: bool,
         evidence: str = "",
         ticket_id: Optional[str] = None,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
     ) -> None:
         """Remembers what the org demonstrated. Never raises."""
+        tenant_id = tenant_id or current_tenant()
         if not (salesforce_org_id and user_license_name and permission_set_license):
             return
         try:

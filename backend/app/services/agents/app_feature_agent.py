@@ -16,7 +16,7 @@ class AppFeatureAgent:
 
     async def execute_feature_task(self, task_action: str, payload: Dict[str, Any], project_id: str) -> Dict[str, Any]:
         logger.info(f"[AppFeatureAgent] Executing diagnostic/feature action '{task_action}' for project '{project_id}'...")
-        
+
         project_config = project_context_service.get_project_config(project_id)
         instance_url = project_config['salesforce_org']['instance_url']
 

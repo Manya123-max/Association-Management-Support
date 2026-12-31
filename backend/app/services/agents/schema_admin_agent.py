@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Dict, Any
 from app.services.project_context_service import project_context_service
@@ -15,7 +16,7 @@ class SchemaAdminAgent:
 
     async def execute_schema_task(self, task_action: str, object_name: str, payload: Dict[str, Any], project_id: str) -> Dict[str, Any]:
         logger.info(f"[SchemaAdminAgent] Executing DDL action '{task_action}' on {object_name} for project '{project_id}'...")
-        
+
         project_config = project_context_service.get_project_config(project_id)
         instance_url = project_config.get("salesforce_org", {}).get("instance_url", salesforce_service.base_lightning_url)
 
@@ -23,7 +24,8 @@ class SchemaAdminAgent:
             if task_action in ["TOOLING_DDL_OBJECT", "create_custom_object"]:
                 label = payload.get("label") or payload.get("object_label") or object_name.replace("__c", "").replace("_", " ")
                 api_name = payload.get("api_name") or object_name
-                res = salesforce_service.create_custom_object(
+                res = await asyncio.to_thread(
+                    salesforce_service.create_custom_object,
                     object_label=label,
                     plural_label=payload.get("plural_label", f"{label}s"),
                     api_name=api_name,
@@ -49,7 +51,8 @@ class SchemaAdminAgent:
                 field_label = payload.get("field_label") or field_name.replace("__c", "").replace("_", " ")
                 related_to = payload.get("related_to_object")
 
-                res = salesforce_service.create_custom_field_and_relationship(
+                res = await asyncio.to_thread(
+                    salesforce_service.create_custom_field_and_relationship,
                     target_object=object_name,
                     field_name=field_name,
                     field_type=field_type,

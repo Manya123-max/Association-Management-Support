@@ -26,7 +26,7 @@ class AccessExtractorService:
             return None
 
         clean_text = text.strip()
-        
+
         # Helper regex extractors
         def extract_pattern(pattern: str, src: str) -> Optional[str]:
             m = re.search(pattern, src, re.IGNORECASE)
@@ -220,8 +220,8 @@ class AccessExtractorService:
                         if isinstance(data, dict):
                             req = AccessRequest(**data)
                             return self.validate_missing_fields(req)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/access_extractor_service.py', 223, _exc)
 
             return AccessRequest(family="other", missing_fields=["extraction_failed"])
 

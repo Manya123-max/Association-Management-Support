@@ -21,7 +21,6 @@ import numpy as np
 from app.models.effort_benchmark_models import (
     MeasurementSource,
     CapabilityCategory,
-    OutcomeCategory,
     PredictionTarget,
     PredictionStatus,
     AgentExecutionPredictability,
@@ -37,17 +36,21 @@ from app.services.prediction_feature_extractor import PredictionFeatureExtractor
 from app.services.effort_gbdt_model import PureNumpyGBDT
 from app.services.playbook_service import playbook_service
 from app.services.plain_guidance_service import plain_guidance_service
+from app.core.tenant_context import PerTenant, current_tenant
+from app.core.company_files import company_path
 
 logger = logging.getLogger("nexusops.prediction_engine")
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
 APP_DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
-PREDICTION_STORE_FILE = os.path.join(DATA_DIR, "benchmark_predictions.json")
-GBDT_MODEL_FILE = (
+DEFAULT_PREDICTION_STORE_FILE = os.path.join(DATA_DIR, "benchmark_predictions.json")
+PREDICTION_STORE_FILE = DEFAULT_PREDICTION_STORE_FILE
+DEFAULT_GBDT_MODEL_FILE = (
     os.path.join(APP_DATA_DIR, "effort_prediction_models.json")
     if os.path.exists(os.path.join(APP_DATA_DIR, "effort_prediction_models.json"))
     else os.path.join(DATA_DIR, "effort_prediction_models.json")
 )
+GBDT_MODEL_FILE = DEFAULT_GBDT_MODEL_FILE
 
 MIN_ML_TRAIN_SAMPLES = 10
 MIN_VAL_INTERVAL_SAMPLES = 6
@@ -204,33 +207,105 @@ class PredictionEngineService:
         self._gbdt_meta: Dict[str, Any] = {}
         self._load_store()
 
+    def _load_gbdt_artifact(self, art: Dict[str, Any]) -> None:
+        if isinstance(art.get("human_effort_model"), dict):
+            self._gbdt_human_model = PureNumpyGBDT.from_dict(art["human_effort_model"])
+        if isinstance(art.get("agent_execution_model"), dict):
+            self._gbdt_agent_model = PureNumpyGBDT.from_dict(art["agent_execution_model"])
+        self._gbdt_meta = {
+            "model_version": art.get("model_version", "effort-gbdt-v1.0"),
+            "trained_at": art.get("trained_at"),
+            "train_samples": art.get("train_samples", 4375),
+            "human_metrics": (art.get("human_effort_model") or {}).get("validation_metrics", {}),
+            "agent_metrics": (art.get("agent_execution_model") or {}).get("validation_metrics", {}),
+        }
+        logger.info(
+            f"[PredictionEngine] Loaded trained GBDT models ({self._gbdt_meta['model_version']}, "
+            f"n={self._gbdt_meta['train_samples']})."
+        )
+
     def _load_store(self) -> None:
-        os.makedirs(DATA_DIR, exist_ok=True)
+        if PREDICTION_STORE_FILE == DEFAULT_PREDICTION_STORE_FILE:
+            try:
+                from sqlalchemy import select
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import (
+                    PredictionRecord,
+                    PredictionModelMetadataRecord,
+                    PredictionActualOutcomeRecord,
+                )
+
+                with SyncSessionLocal() as session:
+                    gbdt_row = session.get(PredictionModelMetadataRecord, "gbdt_bundle_default")
+                    if gbdt_row and isinstance(gbdt_row.model_artifact, dict):
+                        self._load_gbdt_artifact(gbdt_row.model_artifact)
+                    elif os.path.exists(GBDT_MODEL_FILE):
+                        from app.db.json_state_migration import migrate_json_state_to_db
+                        migrate_json_state_to_db(gbdt_model_path=GBDT_MODEL_FILE)
+                        gbdt_row = session.get(PredictionModelMetadataRecord, "gbdt_bundle_default")
+                        if gbdt_row and isinstance(gbdt_row.model_artifact, dict):
+                            self._load_gbdt_artifact(gbdt_row.model_artifact)
+                        else:
+                            # The trained model holds only numeric weights, so every company starts from it.
+                            with open(GBDT_MODEL_FILE, "r", encoding="utf-8") as f:
+                                self._load_gbdt_artifact(json.load(f))
+
+                    preds = session.execute(select(PredictionRecord)).scalars().all()
+                    models = session.execute(select(PredictionModelMetadataRecord)).scalars().all()
+                    outcomes = session.execute(select(PredictionActualOutcomeRecord)).scalars().all()
+                    if not preds and os.path.exists(company_path(DEFAULT_PREDICTION_STORE_FILE)):
+                        from app.db.json_state_migration import migrate_json_state_to_db
+                        migrate_json_state_to_db(predictions_path=DEFAULT_PREDICTION_STORE_FILE)
+                        preds = session.execute(select(PredictionRecord)).scalars().all()
+                        models = session.execute(select(PredictionModelMetadataRecord)).scalars().all()
+
+                    self._predictions = {p.id: (p.evidence_json or {}) for p in preds if p.evidence_json}
+                    self._models = {
+                        m.id: (m.model_artifact or {
+                            "model_id": m.id,
+                            "target": m.target,
+                            "model_type": m.model_type,
+                            "version": m.version,
+                            "training_sample_count": m.training_sample_count,
+                            "feature_schema": m.feature_schema or [],
+                            "validation_metrics": m.validation_metrics or {},
+                            "model_status": m.model_status,
+                            "deployment_status": m.deployment_status,
+                        })
+                        for m in models
+                        if m.id != "gbdt_bundle_default"
+                    }
+                    self._outcomes = [
+                        {
+                            "outcome_id": o.id,
+                            "prediction_id": o.prediction_id,
+                            "tenant_id": o.tenant_id,
+                            "ticket_id": o.ticket_id,
+                            "prediction_target": o.prediction_target,
+                            "predicted_value": o.predicted_value,
+                            "actual_value": o.actual_value,
+                            "outcome_provenance": o.outcome_provenance,
+                            "signed_error": o.signed_error,
+                            "absolute_error": o.absolute_error,
+                            "evaluation_status": o.evaluation_status,
+                        }
+                        for o in outcomes
+                    ]
+                    return
+            except Exception as e:
+                logger.debug(f"[PredictionEngine] PostgreSQL load fallback: {e}")
+
         if os.path.exists(GBDT_MODEL_FILE):
             try:
                 with open(GBDT_MODEL_FILE, "r", encoding="utf-8") as f:
                     art = json.load(f)
                 if isinstance(art, dict):
-                    if isinstance(art.get("human_effort_model"), dict):
-                        self._gbdt_human_model = PureNumpyGBDT.from_dict(art["human_effort_model"])
-                    if isinstance(art.get("agent_execution_model"), dict):
-                        self._gbdt_agent_model = PureNumpyGBDT.from_dict(art["agent_execution_model"])
-                    self._gbdt_meta = {
-                        "model_version": art.get("model_version", "effort-gbdt-v1.0"),
-                        "trained_at": art.get("trained_at"),
-                        "train_samples": art.get("train_samples", 4375),
-                        "human_metrics": (art.get("human_effort_model") or {}).get("validation_metrics", {}),
-                        "agent_metrics": (art.get("agent_execution_model") or {}).get("validation_metrics", {}),
-                    }
-                    logger.info(
-                        f"[PredictionEngine] Loaded trained GBDT models ({self._gbdt_meta['model_version']}, "
-                        f"n={self._gbdt_meta['train_samples']})."
-                    )
+                    self._load_gbdt_artifact(art)
             except Exception as e:
                 logger.warning(f"[PredictionEngine] Failed to load GBDT models: {e}")
-        if os.path.exists(PREDICTION_STORE_FILE):
+        if os.path.exists(company_path(PREDICTION_STORE_FILE)):
             try:
-                with open(PREDICTION_STORE_FILE, "r", encoding="utf-8") as f:
+                with open(company_path(PREDICTION_STORE_FILE), "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, dict):
                     self._predictions = data.get("predictions", {})
@@ -240,9 +315,109 @@ class PredictionEngineService:
                 logger.warning(f"[PredictionEngine] Failed to load prediction store: {e}")
 
     def _save_store(self) -> None:
+        if PREDICTION_STORE_FILE == DEFAULT_PREDICTION_STORE_FILE:
+            try:
+                from app.db.session import SyncSessionLocal
+                from app.models.db_models import (
+                    PredictionRecord,
+                    PredictionModelMetadataRecord,
+                    PredictionActualOutcomeRecord,
+                    Tenant,
+                    utc_now,
+                )
+
+                with SyncSessionLocal() as session:
+                    for pid, p_rec in self._predictions.items():
+                        tid = p_rec.get("tenant_id", "tenant_default") or "tenant_default"
+                        if not session.get(Tenant, tid):
+                            session.add(Tenant(id=tid, name="Default Organization", slug=tid.replace("tenant_", "") or "default"))
+                            session.flush()
+                        rec = session.get(PredictionRecord, pid)
+                        if rec:
+                            rec.predicted_value = p_rec.get("predicted_value")
+                            rec.lower_bound = p_rec.get("lower_bound")
+                            rec.upper_bound = p_rec.get("upper_bound")
+                            rec.confidence_level = str(p_rec.get("confidence_level") or "INSUFFICIENT")
+                            rec.status = str(p_rec.get("status") or "INSUFFICIENT_DATA")
+                            rec.prediction_method = str(p_rec.get("prediction_method") or "none")
+                            rec.evidence_json = p_rec
+                            rec.explanation = str(p_rec.get("explanation") or "")
+                        else:
+                            session.add(PredictionRecord(
+                                id=pid,
+                                tenant_id=tid,
+                                dataset_id=p_rec.get("dataset_id"),
+                                ticket_id=str(p_rec.get("ticket_id") or ""),
+                                prediction_target=str(p_rec.get("prediction_target") or "human_active_effort_minutes"),
+                                predicted_value=p_rec.get("predicted_value"),
+                                lower_bound=p_rec.get("lower_bound"),
+                                upper_bound=p_rec.get("upper_bound"),
+                                confidence_level=str(p_rec.get("confidence_level") or "INSUFFICIENT"),
+                                status=str(p_rec.get("status") or "INSUFFICIENT_DATA"),
+                                prediction_method=str(p_rec.get("prediction_method") or "none"),
+                                model_version=str(p_rec.get("model_version") or "2.0.0"),
+                                feature_snapshot=p_rec.get("feature_snapshot") or {},
+                                evidence_json=p_rec,
+                                explanation=str(p_rec.get("explanation") or ""),
+                                provenance=str(p_rec.get("provenance") or "ESTIMATED"),
+                                created_at=utc_now(),
+                            ))
+
+                    for m_key, m_meta in self._models.items():
+                        mid = str(m_meta.get("model_id") or m_key)
+                        mrec = session.get(PredictionModelMetadataRecord, mid)
+                        if mrec:
+                            mrec.validation_metrics = m_meta.get("validation_metrics") or {}
+                            mrec.model_status = str(m_meta.get("model_status") or "INSUFFICIENT_DATA")
+                            mrec.deployment_status = str(m_meta.get("deployment_status") or "NOT_DEPLOYED")
+                            mrec.training_sample_count = int(m_meta.get("training_sample_count") or 0)
+                            mrec.model_artifact = m_meta
+                        else:
+                            session.add(PredictionModelMetadataRecord(
+                                id=mid,
+                                target=str(m_meta.get("target") or m_key),
+                                model_type=str(m_meta.get("model_type") or "similarity"),
+                                version=str(m_meta.get("version") or "2.0.0"),
+                                training_timestamp=utc_now(),
+                                training_sample_count=int(m_meta.get("training_sample_count") or 0),
+                                feature_schema=m_meta.get("feature_schema") or [],
+                                validation_metrics=m_meta.get("validation_metrics") or {},
+                                model_status=str(m_meta.get("model_status") or "INSUFFICIENT_DATA"),
+                                deployment_status=str(m_meta.get("deployment_status") or "NOT_DEPLOYED"),
+                                model_artifact=m_meta,
+                            ))
+
+                    for o in self._outcomes:
+                        oid = str(o.get("outcome_id") or o.get("id") or "")
+                        pid = str(o.get("prediction_id") or "")
+                        if not oid or not pid or not session.get(PredictionRecord, pid):
+                            continue
+                        if not session.get(PredictionActualOutcomeRecord, oid):
+                            tid = o.get("tenant_id", "tenant_default") or "tenant_default"
+                            session.add(PredictionActualOutcomeRecord(
+                                id=oid,
+                                prediction_id=pid,
+                                tenant_id=tid,
+                                ticket_id=str(o.get("ticket_id") or ""),
+                                prediction_target=str(o.get("prediction_target") or "human_active_effort_minutes"),
+                                predicted_value=o.get("predicted_value"),
+                                actual_value=float(o.get("actual_value") or 0.0),
+                                outcome_provenance=str(o.get("outcome_provenance") or "MEASURED"),
+                                signed_error=o.get("signed_error"),
+                                absolute_error=o.get("absolute_error"),
+                                evaluation_status=str(o.get("evaluation_status") or "EVALUATED"),
+                                created_at=utc_now(),
+                            ))
+
+                    session.commit()
+                return
+            except Exception as e:
+                logger.debug(f"[PredictionEngine] PostgreSQL save fallback: {e}")
+
         try:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            with open(PREDICTION_STORE_FILE, "w", encoding="utf-8") as f:
+            store_dir = os.path.dirname(company_path(PREDICTION_STORE_FILE)) or DATA_DIR
+            os.makedirs(store_dir, exist_ok=True)
+            with open(company_path(PREDICTION_STORE_FILE), "w", encoding="utf-8") as f:
                 json.dump(
                     {
                         "predictions": self._predictions,
@@ -262,13 +437,14 @@ class PredictionEngineService:
     @staticmethod
     def build_human_training_corpus(
         datasets: Dict[str, Dict[str, Any]],
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         exclude_dataset_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Builds clean training records ONLY from tickets with verified/reported active human effort.
         Excludes: resolution duration, model predictions, synthetic values, duplicates, and invalid targets.
         """
+        tenant_id = tenant_id or current_tenant()
         records: List[Dict[str, Any]] = []
         seen_keys = set()
 
@@ -725,11 +901,12 @@ class PredictionEngineService:
         tickets: List[Dict[str, Any]],
         all_datasets: Dict[str, Dict[str, Any]],
         agent_benchmark: Dict[str, Any],
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Runs batch predictive evaluation for an uploaded dataset without overwriting actuals.
         """
+        tenant_id = tenant_id or current_tenant()
         human_corpus = self.build_human_training_corpus(all_datasets, tenant_id=tenant_id)
         agent_corpus = self.build_agent_training_corpus(agent_benchmark)
 
@@ -1338,9 +1515,10 @@ class PredictionEngineService:
         target: PredictionTarget,
         actual_value: float,
         provenance: MeasurementSource,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         cohort: str = "Unclassified",
     ) -> PredictionActualOutcome:
+        tenant_id = tenant_id or current_tenant()
         if actual_value <= 0:
             raise ValueError("Actual outcome value must be > 0.")
 
@@ -1389,9 +1567,10 @@ class PredictionEngineService:
 
     def get_accuracy_report(
         self,
-        tenant_id: str = "tenant_default",
+        tenant_id: Optional[str] = None,
         dataset_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        tenant_id = tenant_id or current_tenant()
         filtered = [
             o for o in self._outcomes
             if (tenant_id == "tenant_default" or o.get("tenant_id") == tenant_id)
@@ -1426,11 +1605,12 @@ class PredictionEngineService:
             "recent_outcomes": filtered[-20:],
         }
 
-    def get_dataset_predictions(self, dataset_id: str, tenant_id: str = "tenant_default") -> List[Dict[str, Any]]:
+    def get_dataset_predictions(self, dataset_id: str, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        tenant_id = tenant_id or current_tenant()
         return [
             p for p in self._predictions.get(dataset_id, [])
             if tenant_id == "tenant_default" or p.get("tenant_id", "tenant_default") == tenant_id
         ]
 
 
-prediction_engine_service = PredictionEngineService()
+prediction_engine_service = PerTenant(PredictionEngineService)

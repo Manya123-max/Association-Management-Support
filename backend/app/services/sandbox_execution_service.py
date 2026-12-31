@@ -12,11 +12,13 @@ Security Guarantees:
 7. Guaranteed Cleanup: Temporary workspaces are always cleaned up in finally blocks.
 """
 
+import asyncio
 import os
 import re
 import stat
 import shutil
 import subprocess
+import tempfile
 import logging
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -25,6 +27,7 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.config import settings
 from app.models.db_models import CodeExecutionTask, GitHubRepository
 from app.services.approval_store import approval_store
 
@@ -131,10 +134,63 @@ class SandboxExecutionService:
 
         if custom_env:
             for k, v in custom_env.items():
-                if not any(secret_kw in k.upper() for secret_kw in ["SECRET", "TOKEN", "KEY", "PASS", "AUTH", "DATABASE"]):
+                if not any(secret_kw in k.upper() for secret_kw in ["SECRET", "TOKEN", "KEY", "PASS", "AUTH", "DATABASE", "PROXY", "CREDENTIAL"]):
                     clean_env[k] = v
 
         return clean_env
+
+    def validate_command(self, cmd: List[str]) -> List[str]:
+        """Validate command binary against ALLOWED_COMMANDS and block dangerous arguments."""
+        if not cmd:
+            raise SandboxSecurityError("Empty command list provided.")
+
+        binary = Path(cmd[0]).name.lower()
+        if binary.endswith(".exe"):
+            binary = binary[:-4]
+
+        if binary not in ALLOWED_COMMANDS:
+            raise SandboxSecurityError(
+                f"Execution blocked: Binary '{binary}' is not in the sandbox allowlist {sorted(list(ALLOWED_COMMANDS))}."
+            )
+
+        cmd_str = " ".join(cmd)
+        for pattern in DISALLOWED_PATTERNS:
+            if pattern in cmd_str:
+                raise SandboxSecurityError(f"Execution blocked: Command contains disallowed pattern '{pattern}'.")
+        return list(cmd)
+
+    def is_isolation_ready(self) -> bool:
+        """Return True only when an isolated container runner (--network=none, non-root) is enabled."""
+        return str(getattr(settings, "sandbox_runner_mode", "disabled")).strip().lower() == "docker"
+
+    def build_isolated_container_command(
+        self,
+        cmd: List[str],
+        cwd: Path,
+        clean_env: Optional[Dict[str, str]] = None,
+        image: Optional[str] = None,
+    ) -> List[str]:
+        """Build a hardened non-root, no-network Docker container invocation for sandbox execution."""
+        validated = self.validate_command(cmd)
+        env_map = clean_env if clean_env is not None else self.sanitize_environment()
+        img = image or getattr(settings, "sandbox_runner_image", "python:3.11-slim")
+        docker_cmd = [
+            "docker", "run", "--rm",
+            "--network=none",
+            "--user", "65534:65534",
+            "--cap-drop=ALL",
+            "--security-opt", "no-new-privileges:true",
+            "--pids-limit=64",
+            "--memory=512m",
+            "-v", f"{cwd.resolve()}:/workspace",
+            "-w", "/workspace",
+        ]
+        for k, v in env_map.items():
+            if not any(secret_kw in k.upper() for secret_kw in ["SECRET", "TOKEN", "KEY", "PASS", "AUTH", "DATABASE", "PROXY", "CREDENTIAL"]):
+                docker_cmd.extend(["-e", f"{k}={v}"])
+        docker_cmd.append(img)
+        docker_cmd.extend(validated)
+        return docker_cmd
 
     def assert_path_within_workspace(self, target_path: Path, workspace_path: Path) -> Path:
         """
@@ -152,8 +208,15 @@ class SandboxExecutionService:
         return resolved_target
 
     def _validate_sandbox_path(self, workspace_path: Path, relative_or_target_path: Any) -> Path:
-        """Helper alias to validate that a path does not escape the workspace."""
-        rel_str = str(relative_or_target_path)
+        """Helper alias to validate that a path does not escape the workspace (Linux & Windows)."""
+        import ntpath
+        import posixpath
+
+        rel_str = str(relative_or_target_path).strip()
+        if (ntpath.isabs(rel_str) or posixpath.isabs(rel_str)) and not os.path.isabs(rel_str):
+            raise SandboxSecurityError(
+                f"Path traversal detected: Target '{relative_or_target_path}' uses a foreign absolute path outside workspace '{workspace_path}'"
+            )
         if os.path.isabs(rel_str):
             target = Path(rel_str)
         else:
@@ -166,8 +229,8 @@ class SandboxExecutionService:
             try:
                 os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
                 func(p)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/sandbox_execution_service.py', 232, _exc)
 
         if path.exists():
             shutil.rmtree(path, onerror=_onerror)
@@ -195,31 +258,19 @@ class SandboxExecutionService:
         cmd: List[str],
         cwd: Path,
         timeout_seconds: int = 60,
-        env_overrides: Optional[Dict[str, str]] = None
+        env_overrides: Optional[Dict[str, str]] = None,
+        askpass_env: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Executes a single command under strict allowlist, timeout, and environment restrictions.
         """
-        if not cmd:
-            raise SandboxSecurityError("Empty command list provided.")
-
-        binary = Path(cmd[0]).name.lower()
-        if binary.endswith(".exe"):
-            binary = binary[:-4]
-
-        if binary not in ALLOWED_COMMANDS:
-            raise SandboxSecurityError(
-                f"Execution blocked: Binary '{binary}' is not in the sandbox allowlist {sorted(list(ALLOWED_COMMANDS))}."
-            )
-
-        cmd_str = " ".join(cmd)
-        for pattern in DISALLOWED_PATTERNS:
-            if pattern in cmd_str:
-                raise SandboxSecurityError(f"Execution blocked: Command contains disallowed pattern '{pattern}'.")
-
+        self.validate_command(cmd)
         clean_env = self.sanitize_environment(env_overrides)
+        if askpass_env:
+            clean_env.update(askpass_env)
 
-        logger.info(f"[Sandbox] Executing: {' '.join(cmd)} in {cwd} (Timeout: {timeout_seconds}s)")
+        redacted_cmd = " ".join(re.sub(r"://[^@\s]+@", "://***MASKED***@", str(a)) for a in cmd)
+        logger.info(f"[Sandbox] Executing: {redacted_cmd} in {cwd} (Timeout: {timeout_seconds}s)")
         start_time = datetime.now(timezone.utc)
 
         try:
@@ -249,6 +300,33 @@ class SandboxExecutionService:
         except Exception as e:
             logger.error(f"[Sandbox] Execution failed: {e}")
             raise
+
+    async def execute_sandboxed_command_async(
+        self,
+        cmd: List[str],
+        cwd: Path,
+        timeout_seconds: int = 60,
+        env_overrides: Optional[Dict[str, str]] = None,
+        askpass_env: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Async wrapper running execute_sandboxed_command off the event loop."""
+        return await asyncio.to_thread(
+            self.execute_sandboxed_command,
+            cmd,
+            cwd,
+            timeout_seconds,
+            env_overrides,
+            askpass_env,
+        )
+
+    async def run_tests_async(
+        self,
+        workspace_path: Path,
+        test_command: Optional[List[str]] = None,
+        timeout_seconds: int = 120,
+    ) -> Dict[str, Any]:
+        """Async wrapper running run_sandbox_tests off the event loop."""
+        return await asyncio.to_thread(self.run_sandbox_tests, workspace_path, test_command, timeout_seconds)
 
     def init_workspace_git(self, workspace_path: Path, branch_name: str):
         """Initializes a local git repository in the workspace for tracking changes."""
@@ -373,7 +451,25 @@ class SandboxExecutionService:
                     "message": "No executable test suite found in sandbox; syntax/diff checks only."
                 }
         try:
-            res = self.execute_sandboxed_command(cmd, cwd=workspace_path, timeout_seconds=timeout_seconds)
+            if self.is_isolation_ready() and os.path.basename(cmd[0]) in ("pytest", "python", "python3", "npm", "node", "ruff"):
+                isolated_cmd = self.build_isolated_container_command(cmd, cwd=workspace_path)
+                proc = subprocess.run(
+                    isolated_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=timeout_seconds,
+                    shell=False,
+                )
+                res = {
+                    "success": proc.returncode == 0,
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout,
+                    "stderr": proc.stderr,
+                    "duration_ms": 0,
+                }
+            else:
+                res = self.execute_sandboxed_command(cmd, cwd=workspace_path, timeout_seconds=timeout_seconds)
             return {
                 "command": " ".join(cmd),
                 "passed": res["success"],
@@ -491,31 +587,58 @@ class SandboxExecutionService:
         remote_name: str = "origin"
     ) -> Dict[str, Any]:
         """
-        Pushes the approved branch using GitHub App installation access token.
-        Sanitizes remote and logs to prevent credential leakage.
+        Pushes the approved branch using GitHub App installation access token via an ephemeral
+        GIT_ASKPASS helper so credentials never appear in CLI arguments, git config, or logs.
         """
-        if not re.match(r"^[a-zA-Z0-9_\-\./]+$", branch_name):
+        if not re.match(r"^[a-zA-Z0-9_\-\./]+$", branch_name or "") or ".." in branch_name or branch_name.startswith("-"):
             raise SandboxSecurityError(f"Invalid branch name '{branch_name}'.")
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", repo_owner or "") or repo_owner.startswith("-"):
+            raise SandboxSecurityError(f"Invalid repository owner '{repo_owner}'.")
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", repo_name or "") or repo_name.startswith("-"):
+            raise SandboxSecurityError(f"Invalid repository name '{repo_name}'.")
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", remote_name or "") or remote_name.startswith("-"):
+            raise SandboxSecurityError(f"Invalid remote name '{remote_name}'.")
 
-        auth_url = f"https://x-access-token:{installation_token}@github.com/{repo_owner}/{repo_name}.git"
+        clean_url = f"https://github.com/{repo_owner}/{repo_name}.git"
 
         # Check existing remotes
         remotes_res = self.execute_sandboxed_command(["git", "remote"], cwd=workspace_path)
         remotes = [r.strip() for r in remotes_res.get("stdout", "").splitlines() if r.strip()]
 
         if remote_name in remotes:
-            self.execute_sandboxed_command(["git", "remote", "set-url", remote_name, auth_url], cwd=workspace_path)
+            self.execute_sandboxed_command(["git", "remote", "set-url", remote_name, clean_url], cwd=workspace_path)
         else:
-            self.execute_sandboxed_command(["git", "remote", "add", remote_name, auth_url], cwd=workspace_path)
+            self.execute_sandboxed_command(["git", "remote", "add", remote_name, clean_url], cwd=workspace_path)
 
-        try:
+        with tempfile.TemporaryDirectory(prefix="nexus_git_auth_") as auth_dir:
+            auth_path = Path(auth_dir)
+            tok_file = auth_path / "tok"
+            tok_file.write_text(installation_token or "", encoding="utf-8")
+            os.chmod(tok_file, 0o600)
+
+            askpass_script = auth_path / "askpass.sh"
+            askpass_script.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  *Username*) printf "x-access-token\\n" ;;\n'
+                f'  *) cat "{tok_file}" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            os.chmod(askpass_script, 0o700)
+
             push_res = self.execute_sandboxed_command(
                 ["git", "push", "-u", remote_name, f"{branch_name}:{branch_name}"],
                 cwd=workspace_path,
-                timeout_seconds=60
+                timeout_seconds=60,
+                askpass_env={
+                    "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_ASKPASS": str(askpass_script),
+                },
             )
             if not push_res.get("success"):
-                err_msg = push_res.get("stderr", "").replace(installation_token, "***MASKED_TOKEN***")
+                raw_err = push_res.get("stderr", "") or ""
+                err_msg = raw_err.replace(installation_token, "***MASKED_TOKEN***") if installation_token else raw_err
                 raise RuntimeError(f"Git push failed: {err_msg}")
 
             return {
@@ -523,13 +646,6 @@ class SandboxExecutionService:
                 "branch": branch_name,
                 "remote": remote_name
             }
-        finally:
-            # Scrub remote URL so token never persists in workspace config
-            try:
-                scrubbed_url = f"https://github.com/{repo_owner}/{repo_name}.git"
-                self.execute_sandboxed_command(["git", "remote", "set-url", remote_name, scrubbed_url], cwd=workspace_path)
-            except Exception:
-                pass
 
     async def execute_code_task(
         self,
@@ -567,6 +683,12 @@ class SandboxExecutionService:
         branch_name = f"agentic/{ticket_id}_{plan_hash[:8]}"
         approved_files = approved_plan.get("modified_files") or approved_plan.get("relevant_files") or []
         changes = approved_plan.get("changes") or approved_plan.get("proposed_changes") or []
+        locked_test_command = approved_plan.get("test_command")
+        if locked_test_command is not None and test_command is not None and list(test_command) != list(locked_test_command):
+            raise SandboxSecurityError(
+                "Execution rejected: test_command does not match the approved plan hash."
+            )
+        effective_test_command = locked_test_command if locked_test_command is not None else test_command
 
         # Find or create DB task record
         stmt = select(CodeExecutionTask).where(CodeExecutionTask.id == task_id)
@@ -612,26 +734,26 @@ class SandboxExecutionService:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(content, encoding="utf-8")
 
-            # Initialize git repository and checkout branch
-            self.init_workspace_git(workspace, branch_name)
+            # Initialize git repository and checkout branch off the event loop
+            await asyncio.to_thread(self.init_workspace_git, workspace, branch_name)
 
             # Commit initial files as base commit so diff only captures proposed changes
-            self.execute_sandboxed_command(["git", "add", "-A"], cwd=workspace)
-            self.execute_sandboxed_command(["git", "commit", "-m", "Initial baseline"], cwd=workspace)
+            await self.execute_sandboxed_command_async(["git", "add", "-A"], cwd=workspace)
+            await self.execute_sandboxed_command_async(["git", "commit", "-m", "Initial baseline"], cwd=workspace)
 
             # Apply only approved code changes
-            applied = self.apply_approved_patch(workspace, changes, approved_files)
+            applied = await asyncio.to_thread(self.apply_approved_patch, workspace, changes, approved_files)
             task.modified_files = applied
 
             # Validate git diff
-            diff_text, diff_valid, diff_err = self.validate_git_diff(workspace, approved_files)
+            diff_text, diff_valid, diff_err = await asyncio.to_thread(self.validate_git_diff, workspace, approved_files)
             task.diff_content = diff_text
 
             if not diff_valid:
                 raise ScopeViolationError(diff_err)
 
-            # Run tests in sandbox
-            test_res = self.run_sandbox_tests(workspace, test_command)
+            # Run tests in sandbox using strictly the hash-locked test command
+            test_res = await self.run_tests_async(workspace, effective_test_command)
             task.test_results = test_res
 
             if test_res.get("skipped"):
@@ -653,7 +775,7 @@ class SandboxExecutionService:
             else:
                 # Create commit on dedicated branch
                 commit_msg = f"fix({ticket_id}): {approved_plan.get('root_cause', 'Apply approved code changes')[:72]}"
-                commit_sha = self.create_commit(workspace, commit_msg)
+                commit_sha = await asyncio.to_thread(self.create_commit, workspace, commit_msg)
                 task.commit_sha = commit_sha
                 task.status = "COMPLETED"
                 task.completed_at = datetime.now(timezone.utc)

@@ -1,9 +1,19 @@
 import os
+import sys
+from urllib.parse import urlsplit
 from typing import List, Optional
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
+_IS_TEST_ENV = (
+    "pytest" in sys.modules
+    or os.getenv("TESTING", "").strip().lower() in ("1", "true", "yes")
+)
+
 class Settings(BaseSettings):
+    # Optional vector retrieval flag (disabled when Qdrant container is absent)
+    qdrant_enabled: bool = Field(default=False, env="QDRANT_ENABLED")
+
     jira_base_url: str = Field(default="https://your-company.atlassian.net", env="JIRA_BASE_URL")
     jira_user_email: str = Field(default="admin@your-company.com", env="JIRA_USER_EMAIL")
     jira_api_token: str = Field(default="", env="JIRA_API_TOKEN")
@@ -13,7 +23,7 @@ class Settings(BaseSettings):
     jira_project_keys: str = Field(default="", env="JIRA_PROJECT_KEYS")
     jira_webhook_secret: str = Field(default="", env="JIRA_WEBHOOK_SECRET")
     jira_rovo_mcp_url: str = Field(default="https://mcp.atlassian.com/v1", env="JIRA_ROVO_MCP_URL")
-    
+
     # Anthropic Claude SDK & Unified Model Configuration
     anthropic_api_key: str = Field(default="", env="ANTHROPIC_API_KEY")
     anthropic_model: str = Field(default="claude-sonnet-5-5", env="ANTHROPIC_MODEL")
@@ -68,6 +78,9 @@ class Settings(BaseSettings):
     auth_max_login_attempts: int = Field(default=8, env="AUTH_MAX_LOGIN_ATTEMPTS")
     auth_login_lockout_seconds: int = Field(default=300, env="AUTH_LOGIN_LOCKOUT_SECONDS")
 
+    # Lets several separate installations use the same accounts. Blank keeps accounts on this one only.
+    shared_accounts_database_url: str = Field(default="", env="SHARED_ACCOUNTS_DATABASE_URL")
+
     # Sign in with Salesforce (OAuth 2.0 authorization code + PKCE)
     sf_oauth_enabled: bool = Field(default=False, env="SF_OAUTH_ENABLED")
     sf_oauth_client_id: str = Field(default="", env="SF_OAUTH_CLIENT_ID")
@@ -82,6 +95,7 @@ class Settings(BaseSettings):
     sf_client_id: str = Field(default="", env="SF_CLIENT_ID")
     sf_client_secret: str = Field(default="", env="SF_CLIENT_SECRET")
     sf_domain: str = Field(default="login", env="SF_DOMAIN")
+    sf_expected_org_id: str = Field(default="", env="SF_EXPECTED_ORG_ID")
 
     # Federated In-Situ Zero-Copy MCP Integration
     confluence_base_url: str = Field(default="", env="CONFLUENCE_BASE_URL")
@@ -97,6 +111,10 @@ class Settings(BaseSettings):
     github_app_private_key: str = Field(default="", env="GITHUB_APP_PRIVATE_KEY")
     github_app_private_key_path: str = Field(default="", env="GITHUB_APP_PRIVATE_KEY_PATH")
     github_webhook_secret: str = Field(default="", env="GITHUB_WEBHOOK_SECRET")
+    # The GitHub App's own sign-in, used to check who owns an installation before linking it.
+    github_client_id: str = Field(default="", env="GITHUB_CLIENT_ID")
+    github_client_secret: str = Field(default="", env="GITHUB_CLIENT_SECRET")
+    github_redirect_uri: str = Field(default="", env="GITHUB_REDIRECT_URI")
     ams_public_url: str = Field(default="http://localhost:3001", env="AMS_PUBLIC_URL")
     connector_encryption_key: str = Field(default="", env="CONNECTOR_ENCRYPTION_KEY")
     sf_redirect_uri: str = Field(default="", env="SF_REDIRECT_URI")
@@ -131,16 +149,19 @@ class Settings(BaseSettings):
     ai_engineering_planner_max_context_bytes: int = Field(default=350000, env="AI_ENGINEERING_PLANNER_MAX_CONTEXT_BYTES")
     ai_engineering_planner_max_retries: int = Field(default=2, env="AI_ENGINEERING_PLANNER_MAX_RETRIES")
 
-    # Controlled AI Code Implementation (Phase 4C)
+    # Controlled AI Code Implementation & Sandbox Execution (Phase 4C / Phase 5)
     ai_code_implementation_enabled: bool = Field(default=False, env="AI_CODE_IMPLEMENTATION_ENABLED")
     engineering_implementation_enabled: bool = Field(default=False, env="ENGINEERING_IMPLEMENTATION_ENABLED")
+    sandbox_execution_enabled: bool = Field(default=False, env="SANDBOX_EXECUTION_ENABLED")
+    sandbox_runner_mode: str = Field(default="disabled", env="SANDBOX_RUNNER_MODE")
+    sandbox_runner_image: str = Field(default="python:3.11-slim", env="SANDBOX_RUNNER_IMAGE")
     implementation_max_steps: int = Field(default=15, env="IMPLEMENTATION_MAX_STEPS")
     implementation_max_file_changes: int = Field(default=10, env="IMPLEMENTATION_MAX_FILE_CHANGES")
     implementation_max_diff_bytes: int = Field(default=100000, env="IMPLEMENTATION_MAX_DIFF_BYTES")
     implementation_timeout_seconds: float = Field(default=180.0, env="IMPLEMENTATION_TIMEOUT_SECONDS")
     implementation_max_correction_retries: int = Field(default=2, env="IMPLEMENTATION_MAX_CORRECTION_RETRIES")
 
-    backend_host: str = Field(default="0.0.0.0", env="BACKEND_HOST")
+    backend_host: str = Field(default="127.0.0.1", env="BACKEND_HOST")
     backend_port: int = Field(default=8000, env="BACKEND_PORT")
     environment: str = Field(default="development", env="ENVIRONMENT")
     jwt_secret: str = Field(default="", env="JWT_SECRET")
@@ -148,35 +169,93 @@ class Settings(BaseSettings):
     allow_mocks: bool = Field(default=False, env="ALLOW_MOCKS")
     allow_dev_auth_fallback: bool = Field(default=False, env="ALLOW_DEV_AUTH_FALLBACK")
     allow_unsigned_webhooks: bool = Field(default=False, env="ALLOW_UNSIGNED_WEBHOOKS")
+    trusted_proxy_cidrs: str = Field(
+        default="127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+        env="TRUSTED_PROXY_CIDRS",
+    )
 
-    # Redis Configuration
+    # Postgres & Redis Configuration
+    postgres_password: str = Field(default="", env="POSTGRES_PASSWORD")
+    database_url: str = Field(default="", env="DATABASE_URL")
+    sync_database_url: str = Field(default="", env="SYNC_DATABASE_URL")
     redis_host: str = Field(default="localhost", env="REDIS_HOST")
     redis_port: int = Field(default=6379, env="REDIS_PORT")
     redis_password: str = Field(default="", env="REDIS_PASSWORD")
+    redis_url: str = Field(default="", env="REDIS_URL")
+    redis_ssl: bool = Field(default=False, env="REDIS_SSL")
+    redis_ssl_ca_certs: Optional[str] = Field(default=None, env="REDIS_SSL_CA_CERTS")
+    redis_ssl_cert_reqs: str = Field(default="required", env="REDIS_SSL_CERT_REQS")
+    disable_embedded_workers: bool = Field(default=False, env="DISABLE_EMBEDDED_WORKERS")
+    log_format: str = Field(default="text", env="LOG_FORMAT")
+    alert_webhook_url: str = Field(default="", env="ALERT_WEBHOOK_URL")
+    alert_email: str = Field(default="", env="ALERT_EMAIL")
 
     def validate_secrets(self) -> None:
         """
         Validates mandatory security secrets at application startup.
-        Fails startup if mandatory secrets are missing or equal known default insecure values in production.
+        Rejects known default secrets in every environment and requires strong
+        custom secrets outside local development.
         """
-        known_insecure_defaults = [
+        known_insecure_defaults = {
             "nexusops_secure_jwt_secret_key_2026",
             "nexusops_jira_webhook_secret_2026",
             "cms_password",
-            "cms_redis_password"
-        ]
-
-        known_insecure_defaults += [
-            "cms_webhook_secret_secure_2026", "cms_postgres_password_secure_2026",
-            "cms_redis_password_secure_2026", "your_jwt_secret_key_change_in_production",
+            "cms_redis_password",
+            "cms_webhook_secret_secure_2026",
+            "cms_postgres_password_secure_2026",
+            "cms_redis_password_secure_2026",
+            "ams_github_webhook_secret_2026",
+            "your_jwt_secret_key_change_in_production",
             "your_jwt_signing_secret_min_32_chars",
-        ]
+            "your_jira_webhook_hmac_secret_here",
+            "your_postgres_password_here",
+            "your_redis_password_here",
+        }
+
+        def _url_password(raw_url: str) -> str:
+            try:
+                return urlsplit(raw_url or "").password or ""
+            except Exception:
+                return ""
+
+        # Reject known insecure defaults in EVERY environment (including development)
+        if self.jwt_secret in known_insecure_defaults:
+            raise ValueError("SECURITY BLOCKER: JWT_SECRET uses a known insecure default value.")
+        if self.jira_webhook_secret in known_insecure_defaults:
+            raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET uses a known insecure default value.")
+        if self.github_webhook_secret in known_insecure_defaults:
+            raise ValueError("SECURITY BLOCKER: GITHUB_WEBHOOK_SECRET uses a known insecure default value.")
+
+        for candidate in (
+            self.postgres_password,
+            _url_password(self.database_url),
+            _url_password(self.sync_database_url),
+            _url_password(self.shared_accounts_database_url),
+        ):
+            if candidate and candidate in known_insecure_defaults:
+                raise ValueError("SECURITY BLOCKER: POSTGRES_PASSWORD / DATABASE_URL uses a known insecure default value.")
+
+        for candidate in (self.redis_password, _url_password(self.redis_url)):
+            if candidate and candidate in known_insecure_defaults:
+                raise ValueError("SECURITY BLOCKER: REDIS_PASSWORD / REDIS_URL uses a known insecure default value.")
+
+        if self.allow_dev_auth_fallback:
+            pub_host = (urlsplit(self.ams_public_url or "").hostname or "").lower()
+            if str(self.environment).lower() != "development" or (
+                pub_host and pub_host not in {"localhost", "127.0.0.1", "::1"}
+            ):
+                raise ValueError(
+                    "SECURITY BLOCKER: ALLOW_DEV_AUTH_FALLBACK must be false outside local localhost development."
+                )
+
         # Every environment except local development is treated as production-like.
         if str(self.environment).lower() != "development":
             if not self.jwt_secret or len(self.jwt_secret) < 32 or self.jwt_secret in known_insecure_defaults:
                 raise ValueError("SECURITY BLOCKER: JWT_SECRET must be a custom secret of at least 32 characters outside development.")
             if not self.jira_webhook_secret or self.jira_webhook_secret in known_insecure_defaults:
                 raise ValueError("SECURITY BLOCKER: JIRA_WEBHOOK_SECRET must be configured outside development.")
+            if not (self.connector_encryption_key or "").strip():
+                raise ValueError("SECURITY BLOCKER: CONNECTOR_ENCRYPTION_KEY must be configured outside development.")
             if self.allow_dev_auth_fallback or self.allow_unsigned_webhooks or self.allow_mocks:
                 raise ValueError("SECURITY BLOCKER: ALLOW_DEV_AUTH_FALLBACK / ALLOW_UNSIGNED_WEBHOOKS / ALLOW_MOCKS must be false outside development.")
 
@@ -223,8 +302,40 @@ class Settings(BaseSettings):
         return self.sf_oauth_client_secret or self.sf_client_secret
 
     @property
+    def resolved_sf_oauth_redirect_uri(self) -> str:
+        configured = (self.sf_oauth_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/auth/salesforce/callback"
+
+    @property
+    def resolved_sf_redirect_uri(self) -> str:
+        configured = (self.sf_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/connectors/salesforce/callback"
+
+    @property
+    def resolved_jira_redirect_uri(self) -> str:
+        configured = (self.jira_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/connectors/jira/callback"
+
+    @property
+    def resolved_github_redirect_uri(self) -> str:
+        configured = (self.github_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.ams_public_url.rstrip('/')}/api/v1/github/link/callback"
+
+    @property
+    def github_user_auth_ready(self) -> bool:
+        return bool(self.github_client_id.strip() and self.github_client_secret.strip())
+
+    @property
     def salesforce_oauth_ready(self) -> bool:
-        return bool(self.sf_oauth_enabled and self.salesforce_oauth_client_id and self.sf_oauth_redirect_uri)
+        return bool(self.sf_oauth_enabled and self.salesforce_oauth_client_id and self.resolved_sf_oauth_redirect_uri)
 
     @property
     def allowed_origins_list(self) -> List[str]:
@@ -245,7 +356,11 @@ class Settings(BaseSettings):
         return self.model_agent or self.anthropic_model
 
     model_config = {
-        "env_file": (os.path.join(os.path.dirname(__file__), "../../.env"), os.path.join(os.path.dirname(__file__), "../.env"), ".env"),
+        "env_file": None if _IS_TEST_ENV else (
+            os.path.join(os.path.dirname(__file__), "../../.env"),
+            os.path.join(os.path.dirname(__file__), "../.env"),
+            ".env",
+        ),
         "env_file_encoding": "utf-8",
         "extra": "ignore",
         "protected_namespaces": ("settings_",)

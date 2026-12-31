@@ -11,13 +11,13 @@ Orchestrates AI-driven code change planning:
 import uuid
 import json
 import logging
-from typing import Dict, Any, List, Optional, Set
+from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
-from sqlalchemy import select, update
+from sqlalchemy import select, func
 
 from app.config import settings
 from app.db.session import AsyncSessionLocal
-from app.models.db_models import EngineeringPlanRecord, Project
+from app.models.db_models import EngineeringPlanRecord
 from app.models.engineering_plan_models import (
     EngineeringPlan,
     PlanMetadata,
@@ -33,7 +33,6 @@ from app.models.engineering_plan_models import (
     RollbackPlan,
     AcceptanceCriteriaItem,
     HumanReviewChecklist,
-    EngineeringPlanValidationReport,
     EngineeringPlanReviewRecord,
     PlanStatus,
     PlanReviewDecision
@@ -44,7 +43,7 @@ from app.services.code_engineering.engineering_planning_context_builder import (
 )
 from app.services.code_engineering.engineering_plan_validator import engineering_plan_validator
 from app.services.approval_store import approval_store
-from app.services.policy import policy_engine
+from app.core.tenant_context import PerTenant
 
 logger = logging.getLogger("engineering_planner_service")
 logger.setLevel(logging.INFO)
@@ -92,8 +91,23 @@ class EngineeringPlannerService:
         clean_ticket_id = ticket_id.upper().strip()
         project_key = clean_ticket_id.split("-")[0] if "-" in clean_ticket_id else clean_ticket_id
 
-        # Determine version number
-        version = 1
+        # Determine version number (monotonic per ticket + tenant even without parent_plan_id)
+        max_existing_version = 0
+        try:
+            async with AsyncSessionLocal() as session:
+                max_stmt = select(func.max(EngineeringPlanRecord.version)).where(
+                    EngineeringPlanRecord.ticket_id == clean_ticket_id,
+                )
+                db_max = (await session.execute(max_stmt)).scalar()
+                if db_max is not None:
+                    max_existing_version = max(max_existing_version, int(db_max))
+        except Exception as ex:
+            logger.debug(f"[Planner] Could not read max plan version from DB: {ex}")
+        for mem_plan in self._in_memory_plans.values():
+            if mem_plan.metadata.ticket_id == clean_ticket_id:
+                max_existing_version = max(max_existing_version, int(mem_plan.metadata.plan_version))
+
+        version = max_existing_version + 1
         if parent_plan_id:
             parent_version = None
             try:
@@ -108,7 +122,7 @@ class EngineeringPlannerService:
                 if mem_parent:
                     parent_version = mem_parent.metadata.plan_version
             if parent_version is not None:
-                version = parent_version + 1
+                version = max(version, parent_version + 1)
 
         plan_id = f"eng_plan_{clean_ticket_id}_{uuid.uuid4().hex[:8]}"
 
@@ -745,7 +759,10 @@ class EngineeringPlannerService:
                         EngineeringPlanRecord.ticket_id == clean_key,
                         EngineeringPlanRecord.tenant_id == tenant_id
                     )
-                    .order_by(EngineeringPlanRecord.version.desc())
+                    .order_by(
+                        EngineeringPlanRecord.version.desc(),
+                        EngineeringPlanRecord.created_at.desc(),
+                    )
                 )
                 record = (await session.execute(stmt)).scalars().first()
                 if record:
@@ -760,7 +777,10 @@ class EngineeringPlannerService:
             if p.metadata.ticket_id == clean_key and p.metadata.tenant_id == tenant_id
         ]
         if matching:
-            matching.sort(key=lambda x: x.metadata.plan_version, reverse=True)
+            matching.sort(
+                key=lambda x: (x.metadata.plan_version, x.metadata.created_at or ""),
+                reverse=True,
+            )
             return matching[0]
         return None
 
@@ -1037,4 +1057,4 @@ class EngineeringPlannerService:
         return new_plan
 
 
-engineering_planner_service = EngineeringPlannerService()
+engineering_planner_service = PerTenant(EngineeringPlannerService)

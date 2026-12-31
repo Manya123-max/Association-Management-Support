@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 from app.models.access_request import AccessRequest
 from app.services.access_resolver_service import AccessResolutionResult
 from app.services.policy import policy_engine, PolicyDecision
@@ -23,21 +23,22 @@ OP_TO_TOOL_MAP = {
 class AccessPlanBuilderService:
     """
     Plan Builder & Tier Decision Engine:
-    Constructs an immutable execution plan detailing 'before' state, exact ordered DML operations, 
+    Constructs an immutable execution plan detailing 'before' state, exact ordered DML operations,
     and 'expected_after' state. Evaluates deterministic policy & per-project config tier rules.
     """
 
     def build_plan(
-        self, 
-        issue_key: str, 
-        req: AccessRequest, 
-        res: AccessResolutionResult, 
+        self,
+        issue_key: str,
+        req: AccessRequest,
+        res: AccessResolutionResult,
         project_config: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        
+
         project_config = project_config or {}
         jira_key = (issue_key.split("-")[0] if "-" in issue_key else issue_key).upper()
-        env = (req.environment or project_config.get("default_env", "sandbox")).lower()
+        from app.services.salesforce_service import salesforce_service
+        env = (req.environment or project_config.get("default_env") or salesforce_service.get_policy_environment()).lower()
 
         # Build initial 'before' state
         before_state = {

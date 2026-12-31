@@ -5,8 +5,10 @@ Two ways in: a local account with a password, or Sign in with Salesforce. Either
 is a short-lived token in an httpOnly cookie, and the role attached to it is derived from the
 connected Salesforce org and Jira account rather than chosen by the caller.
 """
+import hmac
 import logging
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -14,11 +16,15 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.core.auth import create_access_token, get_current_tenant_id, get_current_user, require_role
+from app.core.tenant_context import set_current_tenant
 from app.services.identity.password import WeakPasswordError
 from app.services.identity.salesforce_oauth_service import OAuthError, salesforce_oauth_service
+from app.services.identity.shared_accounts_service import SharedAccountsUnavailable
 from app.services.identity.user_service import AuthError, RegistrationError, user_service
 
 logger = logging.getLogger("auth_api")
+
+SF_LOGIN_STATE_COOKIE = "sf_login_oauth_state"
 
 router = APIRouter(prefix="/auth", tags=["Console Sign-In"])
 
@@ -114,35 +120,67 @@ async def change_password(
 # ---------------------------------------------------------------- Sign in with Salesforce
 
 @router.get("/salesforce/start")
-async def start_salesforce_sign_in(next: str = Query(default="/")):
+async def start_salesforce_sign_in(next: str = Query(default="/"), sandbox: bool = Query(default=False)):
     try:
-        return RedirectResponse(salesforce_oauth_service.build_authorize_url(next_path=next), status_code=302)
+        auth_url = salesforce_oauth_service.build_authorize_url(next_path=next, sandbox=sandbox)
+        state = parse_qs(urlparse(auth_url).query).get("state", [""])[0]
+        resp = RedirectResponse(auth_url, status_code=302)
+        if state:
+            resp.set_cookie(
+                key=SF_LOGIN_STATE_COOKIE,
+                value=state,
+                max_age=600,
+                httponly=True,
+                secure=settings.cookie_is_secure,
+                samesite="lax",
+                path="/",
+            )
+        return resp
     except OAuthError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/salesforce/callback")
 async def complete_salesforce_sign_in(
+    request: Request,
     code: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     error_description: Optional[str] = Query(default=None),
 ):
     if not code or not state:
         reason = error_description or "Salesforce did not complete the sign-in."
-        return RedirectResponse(_console_url(f"/login?error={reason}"), status_code=302)
+        resp = RedirectResponse(_console_url(f"/login?error={reason}"), status_code=302)
+        resp.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
+        return resp
+
+    cookie_state = request.cookies.get(SF_LOGIN_STATE_COOKIE) or ""
+    if not cookie_state or not hmac.compare_digest(cookie_state, state):
+        resp = RedirectResponse(
+            _console_url("/login?error=Sign-in session check failed. Please try signing in again."),
+            status_code=302,
+        )
+        resp.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
+        return resp
+
     try:
         identity, next_path = await salesforce_oauth_service.complete(code, state)
+        tenant_id = await user_service.company_for_salesforce(identity)
+        set_current_tenant(tenant_id)
         user, _created = await user_service.upsert_from_salesforce(
             salesforce_user_id=identity["salesforce_user_id"],
             organization_id=identity["organization_id"],
             email=identity["email"],
             full_name=identity.get("full_name"),
+            tenant_id=tenant_id,
             details={"username": identity.get("username")},
         )
-    except (OAuthError, AuthError, RegistrationError) as e:
-        return RedirectResponse(_console_url(f"/login?error={e}"), status_code=302)
+    except (OAuthError, AuthError, RegistrationError, SharedAccountsUnavailable) as e:
+        resp = RedirectResponse(_console_url(f"/login?error={e}"), status_code=302)
+        resp.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
+        return resp
 
     redirect = RedirectResponse(_console_url(next_path), status_code=302)
+    redirect.delete_cookie(SF_LOGIN_STATE_COOKIE, path="/")
     _set_session_cookie(redirect, create_access_token(user))
     return redirect
 
@@ -184,12 +222,13 @@ async def create_user(
 async def set_user_role(
     user_id: str,
     payload: Dict[str, Any] = Body(...),
+    tenant_id: str = Depends(get_current_tenant_id),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
 ):
     if user_id == current_user.get("id"):
         raise HTTPException(status_code=400, detail="You cannot change your own role.")
     try:
-        return await user_service.set_role_override(user_id, payload.get("role_override"))
+        return await user_service.set_role_override(user_id, payload.get("role_override"), tenant_id=tenant_id)
     except (RegistrationError, AuthError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -198,12 +237,13 @@ async def set_user_role(
 async def set_user_active(
     user_id: str,
     payload: Dict[str, Any] = Body(...),
+    tenant_id: str = Depends(get_current_tenant_id),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
 ):
     if user_id == current_user.get("id"):
         raise HTTPException(status_code=400, detail="You cannot deactivate your own account.")
     try:
-        return await user_service.set_active(user_id, bool(payload.get("is_active", True)))
+        return await user_service.set_active(user_id, bool(payload.get("is_active", True)), tenant_id=tenant_id)
     except AuthError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -211,10 +251,11 @@ async def set_user_active(
 @router.post("/users/{user_id}/resync-role", response_model=Dict[str, Any])
 async def resync_user_role(
     user_id: str,
+    tenant_id: str = Depends(get_current_tenant_id),
     current_user: Dict[str, Any] = Depends(require_role(["admin"])),
 ):
     """Re-reads the connected Salesforce org and Jira account and updates this person's role."""
     try:
-        return await user_service.resync_role(user_id)
+        return await user_service.resync_role(user_id, tenant_id=tenant_id)
     except AuthError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

@@ -23,7 +23,8 @@ from app.models.apex_intelligence_models import (
 )
 from app.services.code_engineering.apex_parser import apex_parser
 from app.services.tenant_repository_service import tenant_repository_service
-from app.services.github_service import github_service, CrossTenantAccessError, GitHubInstallationError
+from app.services.github_service import github_service, CrossTenantAccessError
+from app.core.tenant_context import current_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -236,7 +237,7 @@ class ApexCodeContextService:
                 repo = await tenant_repository_service.resolve_repository_for_ticket(
                     session=session,
                     tenant_id=tenant_id,
-                    project_key=project_key
+                    jira_project_key=project_key
                 )
                 if repo:
                     return repo.full_name, repo.default_branch or "main"
@@ -519,13 +520,14 @@ class ApexCodeContextService:
         self,
         ticket_id: str,
         ticket_context: Dict[str, Any],
-        tenant_id: str = "tenant_default"
+        tenant_id: Optional[str] = None
     ) -> ApexCodeAnalysisResult:
         """
         Main entry point for Apex Code Intelligence Phase 1.
         Evaluates relevance, resolves authorized repository, retrieves source files,
         runs deterministic parser, and builds read-only analysis context.
         """
+        tenant_id = tenant_id or current_tenant()
         start_time = time.time()
         timeout = getattr(settings, "apex_investigation_timeout_seconds", 25.0)
 
@@ -631,12 +633,25 @@ class ApexCodeContextService:
         repo_name, default_branch = repo_info
 
         # 3. Discover and retrieve files
-        retrieved_files = await self.discover_and_retrieve_files(
-            tenant_id=tenant_id,
-            repo_full_name=repo_name,
-            candidate_symbols=relevance.extracted_symbols,
-            ref=default_branch
-        )
+        try:
+            retrieved_files = await self.discover_and_retrieve_files(
+                tenant_id=tenant_id,
+                repo_full_name=repo_name,
+                candidate_symbols=relevance.extracted_symbols,
+                ref=default_branch
+            )
+        except Exception as exc:
+            logger.error(f"[ApexContext] File discovery failed for {ticket_id} ({repo_name}): {exc}")
+            return ApexCodeAnalysisResult(
+                ticket_id=ticket_id,
+                relevance=relevance,
+                repository_resolved=repo_name,
+                branch_or_ref=default_branch,
+                execution_boundary=boundary,
+                status="error",
+                error_message=str(exc),
+                duration_ms=(time.time() - start_time) * 1000
+            )
 
         # 4. Analyze source files
         files_with_content: List[Tuple[ApexSourceFile, str]] = [

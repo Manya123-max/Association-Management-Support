@@ -103,10 +103,10 @@ export function DashboardPage() {
       }
     });
 
-    // Background interval to refresh health check every 15 seconds
+    // Slow fallback interval to refresh health check every 60 seconds
     const healthInterval = setInterval(() => {
       fetchHealth();
-    }, 15000);
+    }, 60000);
 
     return () => {
       unsubscribe();
@@ -699,6 +699,7 @@ export function DashboardPage() {
           {healthData?.services && Object.entries(healthData.services).map(([key, svc]) => {
             const isHealthy = svc.status === 'healthy';
             const isUnconfigured = svc.status === 'unconfigured';
+            const isDisabled = svc.status === 'disabled';
 
             return (
               <div
@@ -708,7 +709,7 @@ export function DashboardPage() {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-900 truncate">{svc.name}</span>
                   <span className={`w-2 h-2 rounded-full ${
-                    isHealthy ? 'bg-emerald-500 animate-pulse' : isUnconfigured ? 'bg-amber-400' : 'bg-rose-500'
+                    isHealthy ? 'bg-emerald-500 animate-pulse' : isUnconfigured ? 'bg-amber-400' : isDisabled ? 'bg-slate-300' : 'bg-rose-500'
                   }`} />
                 </div>
 
@@ -719,7 +720,7 @@ export function DashboardPage() {
 
                 <div className="pt-1.5 border-t border-slate-200/50 flex items-center justify-between text-[10px]">
                   <span className={`font-semibold capitalize ${
-                    isHealthy ? 'text-emerald-700' : isUnconfigured ? 'text-amber-700' : 'text-rose-700'
+                    isHealthy ? 'text-emerald-700' : isUnconfigured ? 'text-amber-700' : isDisabled ? 'text-slate-500' : 'text-rose-700'
                   }`}>
                     {svc.status}
                   </span>

@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 
 from app.services.jira_service import jira_service
 from app.services.policy import set_execution_context
+from app.core.tenant_context import PerTenant
 
 logger = logging.getLogger("nexusops.jira_milestones")
 
@@ -131,7 +132,7 @@ class JiraMilestoneService:
             try:
                 curr_status = await self.get_current_jira_status(clean_key)
                 if curr_status and curr_status.lower() != desired_transition.lower():
-                    set_execution_context(actor="coordinator", env="sandbox")
+                    set_execution_context(actor="coordinator")
                     await jira_service.transition_issue(clean_key, desired_transition)
                     transitioned = True
                     logger.info(f"[JiraMilestone] Transitioned {clean_key} from '{curr_status}' to '{desired_transition}'")
@@ -277,4 +278,4 @@ class JiraMilestoneService:
         return f"ℹ️ **[AMS Code Engineering] Milestone Update: {milestone}**\n• {ts}"
 
 
-jira_milestone_service = JiraMilestoneService()
+jira_milestone_service = PerTenant(JiraMilestoneService)

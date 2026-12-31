@@ -1,7 +1,6 @@
 import logging
-import asyncio
 import re
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from app.config import settings
 from app.services.salesforce_service import salesforce_service, _escape_soql_literal
 from app.services.jira_service import jira_service
@@ -675,7 +674,8 @@ class ClaudeAgentService:
         elif pol_res["decision"] == PolicyDecision.REQUIRE_APPROVAL:
             clean_key = issue_key.upper().strip()
             from app.services.approval_store import approval_store
-            import time, hashlib
+            import time
+            import hashlib
             sig = f"{summary}|{desc_text}".strip()
             c_hash = hashlib.sha256(sig.encode("utf-8")).hexdigest()
             ops_planned = [{
@@ -1057,8 +1057,8 @@ class ClaudeAgentService:
                     clean_key,
                     f"⚠️ **[NexusOps] Ticket Blocked - Escalated to Needs Human**\n\n{err_msg}"
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/claude_agent_service.py', 1060, _exc)
             return {
                 "status": "blocked",
                 "run_id": run_id,
@@ -1194,8 +1194,8 @@ class ClaudeAgentService:
                 clean_key,
                 f"⚠️ **[Approval Execution Failed - Needs Human]**\n\n{err_msg}"
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Non-fatal exception ignored in %s:%s: %s", 'app/services/claude_agent_service.py', 1197, _exc)
         return {
             "status": "error",
             "jira_issue_key": clean_key,

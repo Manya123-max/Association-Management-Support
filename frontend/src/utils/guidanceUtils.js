@@ -56,7 +56,7 @@ export function translateStep(stepStr, index, ticketContext = {}) {
   if (!stepStr) return { title: `Step ${index + 1}`, description: '' };
 
   // Remove leading numbers e.g. "1. "
-  const raw = stepStr.replace(/^\d+[\.\)]\s*/, '').trim();
+  const raw = stepStr.replace(/^\d+[.)]\s*/, '').trim();
   const lower = raw.toLowerCase();
 
   // Try extracting person / entity name from ticket if present
@@ -106,7 +106,7 @@ export function translateStep(stepStr, index, ticketContext = {}) {
   }
 
   // Generic fallback: Split on first period or clause
-  const parts = raw.split(/[:\.]\s+/);
+  const parts = raw.split(/[:.]\s+/);
   if (parts.length > 1) {
     return {
       title: parts[0].trim(),

@@ -14,7 +14,7 @@ class AccessRequest(BaseModel):
         "password_help",
         "other"
     ] = Field(default="other", description="Classified ticket request family")
-    
+
     user_email: Optional[str] = Field(default=None, description="Target or new user email address")
     username: Optional[str] = Field(default=None, description="Target or new user Salesforce username")
     first_name: Optional[str] = Field(default=None, description="User first name")

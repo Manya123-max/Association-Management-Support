@@ -1,11 +1,10 @@
 import os
 import json
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 
 try:
     from qdrant_client import QdrantClient
-    from qdrant_client.http import models as qmodels
     HAS_QDRANT = True
 except ImportError:
     HAS_QDRANT = False
@@ -143,13 +142,13 @@ class UnifiedRAGIngestor:
                 sub_cluster_name = str(row.get("sub_cluster_name", "")).strip()
                 specialist_agent = str(row.get("specialist_agent", "IdentityAccessAgent")).strip()
                 governance_tier = str(row.get("governance_tier", "L1_AUTONOMOUS")).strip()
-                
+
                 # Derive simplified Tier (L1 / L2 / L3)
                 sf_agent_tier = "L1" if "L1" in governance_tier else ("L2" if "L2" in governance_tier else "L3")
-                
+
                 target_sobjects = str(row.get("target_salesforce_objects", "Case")).strip()
                 recommended_tools = str(row.get("recommended_tools", "")).strip()
-                
+
                 # Construct composite embedding string capturing full operational context
                 embedding_text = str(row.get("vector_text_payload") or "").strip()
                 if not embedding_text:

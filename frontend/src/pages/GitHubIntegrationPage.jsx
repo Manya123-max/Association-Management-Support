@@ -24,6 +24,11 @@ import {
   Copy
 } from 'lucide-react';
 import { apiService } from '../services/apiService';
+import { GitHubAppStatusCard } from '../components/github/GitHubAppStatusCard';
+import { ConnectedInstallationsCard } from '../components/github/ConnectedInstallationsCard';
+import { RepositoryRegistrySection } from '../components/github/RepositoryRegistrySection';
+import { GitHubLinkDialog } from '../components/github/GitHubLinkDialog';
+import { ProjectMappingsSection } from '../components/github/ProjectMappingsSection';
 
 function GitHubIcon(props) {
   return (
@@ -57,6 +62,7 @@ export function GitHubIntegrationPage() {
   const [addMappingModalOpen, setAddMappingModalOpen] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [availableInstallations, setAvailableInstallations] = useState([]);
+  const [githubSelection, setGithubSelection] = useState(null);
   const [loadingAvailable, setLoadingAvailable] = useState(false);
   const [connectingInstId, setConnectingInstId] = useState(null);
   const [showManualForm, setShowManualForm] = useState(false);
@@ -126,6 +132,10 @@ export function GitHubIntegrationPage() {
   }, []);
 
   const handleOpenConnectModal = () => {
+    if (!statusInfo?.may_link_by_number) {
+      handleLaunchGitHubInstall();
+      return;
+    }
     setConnectModalOpen(true);
     setShowManualForm(false);
     loadAvailableInstallations();
@@ -183,6 +193,26 @@ export function GitHubIntegrationPage() {
     }
   }, [selectedProjectKey, loadProjectMappings]);
 
+  const startGitHubLink = useCallback(async () => {
+    try {
+      window.location.href = (await apiService.startGitHubLink()).authorize_url;
+    } catch (err) {
+      showNotification('error', err.message || 'GitHub sign-in could not be started.');
+    }
+  }, []);
+
+  // Back from GitHub sign-in: either a list to choose from or a reason it failed
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('github_error')) showNotification('error', params.get('github_error'));
+    if (params.get('github_select')) setGithubSelection(params.get('github_select'));
+    if (params.get('github_error') || params.get('github_select')) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
+
+  const closeGithubSelection = useCallback(() => setGithubSelection(null), []);
+
   // Catch 1-click GitHub installation redirect params (installation_id, setup_action, state)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -203,6 +233,13 @@ export function GitHubIntegrationPage() {
       }
 
       const runCallback = async () => {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        const status = await apiService.getGitHubIntegrationStatus().catch(() => null);
+        if (status?.user_auth_ready) {
+          // The number in the address proves nothing, so GitHub is asked who owns it.
+          await startGitHubLink();
+          return;
+        }
         showNotification('info', `Connecting GitHub installation #${idNum} and synchronizing repositories...`);
         try {
           const res = await apiService.completeGitHubInstallationCallback(idNum, setupAction, stateParam);
@@ -219,7 +256,7 @@ export function GitHubIntegrationPage() {
       };
       runCallback();
     }
-  }, [loadAllData, selectedProjectKey, loadProjectMappings]);
+  }, [loadAllData, selectedProjectKey, loadProjectMappings, startGitHubLink]);
 
   // Listen for messages from child popup window
   useEffect(() => {
@@ -252,6 +289,14 @@ export function GitHubIntegrationPage() {
   // Open GitHub installation in a dedicated popup window and auto-detect completion
   const handleLaunchGitHubInstall = (e) => {
     if (e) e.preventDefault();
+    if (statusInfo?.user_auth_ready) {
+      startGitHubLink();
+      return;
+    }
+    if (!statusInfo?.may_link_by_number) {
+      showNotification('error', 'GitHub sign-in is not set up on this server. Ask the platform administrator.');
+      return;
+    }
     const slug = statusInfo?.app_slug || 'ams-code-engineering';
     const installUrl = `https://github.com/apps/${slug}/installations/new?state=tenant_default`;
 
@@ -358,6 +403,8 @@ export function GitHubIntegrationPage() {
 
   // Auto-detect newly added GitHub installations if user configured on GitHub and focused back
   useEffect(() => {
+    // With other companies on the server, a new installation may be theirs.
+    if (!statusInfo?.may_link_by_number) return undefined;
     const handleFocusCheck = async () => {
       try {
         const available = await apiService.getAvailableGitHubInstallations();
@@ -388,7 +435,7 @@ export function GitHubIntegrationPage() {
       window.removeEventListener('focus', handleFocusCheck);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [loadAllData, selectedProjectKey, loadProjectMappings]);
+  }, [loadAllData, selectedProjectKey, loadProjectMappings, statusInfo?.may_link_by_number]);
 
   // Synchronize repositories
   const handleSyncInstallation = async (instId) => {
@@ -552,10 +599,10 @@ export function GitHubIntegrationPage() {
             <button
               onClick={handleLaunchGitHubInstall}
               className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-purple-600 rounded-lg hover:bg-purple-700 shadow-xs transition"
-              title="Install or configure GitHub App in the same tab"
+              title={statusInfo.user_auth_ready ? 'Sign in to GitHub to choose an account you own' : 'Install or configure the GitHub App'}
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Install GitHub App
+              {statusInfo.user_auth_ready ? 'Connect GitHub' : 'Install GitHub App'}
             </button>
           )}
         </div>
@@ -563,398 +610,57 @@ export function GitHubIntegrationPage() {
 
       {/* Grid: Installation Status & Overview */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* App Configuration Status Card */}
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-purple-600" />
-              GitHub App Status
-            </h2>
-            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-              statusInfo?.configured ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-            }`}>
-              {statusInfo?.configured ? 'Configured & Active' : 'Setup Required'}
-            </span>
-          </div>
-
-          <div className="space-y-2 text-xs">
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">App Slug:</span>
-              <span className="font-mono font-medium text-slate-700">{statusInfo?.app_slug || 'ams-code-engineering'}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">App ID Configured:</span>
-              <span className="font-semibold text-slate-700">{statusInfo?.app_id_configured ? 'Yes' : 'No'}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">Private Key:</span>
-              <span className="font-semibold text-slate-700">{statusInfo?.private_key_configured ? 'Loaded (PEM)' : 'Missing'}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">Webhook Secret:</span>
-              <span className="font-semibold text-slate-700">{statusInfo?.webhook_secret_configured ? 'Configured' : 'Missing'}</span>
-            </div>
-            <div className="flex justify-between py-1.5 items-center">
-              <span className="text-slate-500">Setup URL:</span>
-              <div className="flex items-center gap-1.5">
-                <code className="font-mono font-medium text-slate-700 text-[11px] bg-slate-100 px-1.5 py-0.5 rounded">
-                  {statusInfo?.setup_url || `${window.location.origin}/integrations`}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(statusInfo?.setup_url || `${window.location.origin}/integrations`);
-                    showNotification('success', 'Setup URL copied to clipboard!');
-                  }}
-                  className="p-1 text-slate-400 hover:text-purple-600 rounded transition"
-                  title="Copy Setup URL for GitHub App settings"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-2.5 bg-purple-50/70 rounded-lg border border-purple-100 text-[11px] text-purple-900 leading-relaxed">
-            <strong>Auto-Redirect Note:</strong> For GitHub to automatically redirect back to ResolveNow after you click Install on GitHub, ensure <strong>Setup URL</strong> in your GitHub App settings is set to <code className="bg-white px-1 py-0.5 rounded border border-purple-200 font-mono text-[10px]">{statusInfo?.setup_url || `${window.location.origin}/integrations`}</code> and <strong>Redirect on update</strong> is enabled.
-          </div>
-
-          {statusInfo?.setup_instructions && (
-            <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-amber-900 text-xs flex gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>{statusInfo.setup_instructions}</span>
-            </div>
-          )}
-        </div>
-
-        {/* Connected Installations Card */}
-        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-              <Radio className="w-4 h-4 text-purple-600" />
-              Connected GitHub Installations ({installations.length})
-            </h2>
-
-            <button
-              onClick={handleOpenConnectModal}
-              className="px-2.5 py-1 text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg border border-purple-200 transition flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Connect Installed App
-            </button>
-          </div>
-
-          {installations.length === 0 ? (
-            <div className="text-center py-8 px-4 bg-slate-50 rounded-lg border border-dashed border-slate-200">
-              <GitHubIcon className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-              <p className="text-xs font-semibold text-slate-700">No GitHub installations registered yet.</p>
-              <p className="text-[11px] text-slate-500 mt-1 max-w-sm mx-auto">
-                If you already installed the GitHub App on your personal or organization account:
-              </p>
-              <button
-                onClick={handleOpenConnectModal}
-                className="mt-3 px-3.5 py-1.5 text-xs font-semibold text-white bg-purple-600 hover:bg-purple-700 rounded-lg shadow-xs transition inline-flex items-center gap-1.5"
-              >
-                <Radio className="w-3.5 h-3.5" />
-                Connect Installed App (1-Click)
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {installations.map((inst) => (
-                <div
-                  key={inst.id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 bg-slate-50/70 border border-slate-200/80 rounded-xl gap-3"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center font-bold text-sm">
-                      {inst.account_login?.charAt(0).toUpperCase()}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-900">{inst.account_login}</span>
-                        <span className="px-1.5 py-0.5 bg-slate-200 text-slate-700 text-[10px] font-semibold rounded">
-                          {inst.account_type}
-                        </span>
-                        <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
-                          Active
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 flex items-center gap-3 mt-0.5">
-                        <span>Installation ID: <code className="font-mono">{inst.installation_id}</code></span>
-                        <span>•</span>
-                        <span>{inst.repositories_count || 0} repositories synchronized</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 self-end sm:self-auto">
-                    <button
-                      onClick={() => handleViewRepositories(inst.account_login)}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg shadow-2xs transition flex items-center gap-1"
-                      title="Scroll to repositories in registry"
-                    >
-                      <span>View Repos</span>
-                      <ArrowRight className="w-3 h-3 text-purple-600" />
-                    </button>
-                    <button
-                      onClick={() => handleSyncInstallation(inst.installation_id)}
-                      disabled={syncing}
-                      className="px-3 py-1.5 text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg border border-purple-200 transition flex items-center gap-1.5"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                      Sync Repos
-                    </button>
-                    <button
-                      onClick={() => {
-                        setTargetDisconnectInst(inst);
-                        setDisconnectModalOpen(true);
-                      }}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg border border-rose-200 transition"
-                      title="Disconnect Installation"
-                    >
-                      Disconnect
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <GitHubAppStatusCard
+          statusInfo={statusInfo}
+          onCopySetupUrl={(url) => {
+            navigator.clipboard.writeText(url);
+            showNotification('success', 'Setup URL copied to clipboard!');
+          }}
+        />
+        <ConnectedInstallationsCard
+          installations={installations}
+          syncing={syncing}
+          GitHubIcon={GitHubIcon}
+          onOpenConnectModal={handleOpenConnectModal}
+          onViewRepositories={handleViewRepositories}
+          onSyncInstallation={handleSyncInstallation}
+          onRequestDisconnect={(inst) => {
+            setTargetDisconnectInst(inst);
+            setDisconnectModalOpen(true);
+          }}
+        />
       </div>
 
-      {/* Repository Registry Section */}
-      <div id="repositories-table" className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden scroll-mt-6">
-        <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-              <GitBranch className="w-4 h-4 text-purple-600" />
-              Authorized Repositories Registry ({filteredRepositories.length})
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Stable GitHub repository identities and active status governance.
-            </p>
-          </div>
+      <RepositoryRegistrySection
+        filteredRepositories={filteredRepositories}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        activeFilter={activeFilter}
+        onFilterChange={setActiveFilter}
+        onToggleRepoStatus={handleToggleRepoStatus}
+      />
 
-          {/* Search & Active filter */}
-          <div className="flex items-center gap-3">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Search repositories or language..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500 w-56"
-              />
-            </div>
+      <ProjectMappingsSection
+        selectedProjectKey={selectedProjectKey}
+        onSelectProjectKey={setSelectedProjectKey}
+        availableProjects={availableProjects}
+        mappingsLoading={mappingsLoading}
+        projectMappings={projectMappings}
+        onOpenAddMapping={() => setAddMappingModalOpen(true)}
+        onRemoveMapping={handleRemoveMapping}
+      />
 
-            <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50 text-xs font-medium">
-              <button
-                onClick={() => setActiveFilter('all')}
-                className={`px-2.5 py-1.5 ${activeFilter === 'all' ? 'bg-white text-purple-700 font-bold shadow-xs' : 'text-slate-600'}`}
-              >
-                All
-              </button>
-              <button
-                onClick={() => setActiveFilter('active')}
-                className={`px-2.5 py-1.5 ${activeFilter === 'active' ? 'bg-white text-purple-700 font-bold shadow-xs' : 'text-slate-600'}`}
-              >
-                Active
-              </button>
-              <button
-                onClick={() => setActiveFilter('inactive')}
-                className={`px-2.5 py-1.5 ${activeFilter === 'inactive' ? 'bg-white text-purple-700 font-bold shadow-xs' : 'text-slate-600'}`}
-              >
-                Inactive
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Repository Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50/70 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                <th className="py-3 px-4">Repository</th>
-                <th className="py-3 px-4">GitHub ID</th>
-                <th className="py-3 px-4">Visibility</th>
-                <th className="py-3 px-4">Language</th>
-                <th className="py-3 px-4">Default Branch</th>
-                <th className="py-3 px-4">Last Synced</th>
-                <th className="py-3 px-4 text-center">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {filteredRepositories.length === 0 ? (
-                <tr>
-                  <td colSpan="7" className="text-center py-8 text-slate-400">
-                    No repositories found matching your filter criteria.
-                  </td>
-                </tr>
-              ) : (
-                filteredRepositories.map((repo) => (
-                  <tr key={repo.id} className="hover:bg-slate-50/60 transition">
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                        <Code className="w-3.5 h-3.5 text-purple-600 shrink-0" />
-                        <span>{repo.full_name}</span>
-                      </div>
-                      <span className="text-[10px] text-slate-400">Owner: {repo.owner || '—'}</span>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[11px] text-slate-500">
-                      {repo.github_repo_id}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        repo.visibility === 'public'
-                          ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                          : 'bg-slate-100 text-slate-700 border border-slate-200'
-                      }`}>
-                        {repo.visibility || (repo.is_private ? 'private' : 'public')}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4">
-                      {repo.primary_language ? (
-                        <span className="px-2 py-0.5 bg-purple-50 text-purple-700 rounded text-[10px] font-semibold border border-purple-100">
-                          {repo.primary_language}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 text-[10px]">—</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
-                      {repo.default_branch || 'main'}
-                    </td>
-                    <td className="py-3 px-4 text-slate-500 text-[11px]">
-                      {repo.last_synced_at ? new Date(repo.last_synced_at).toLocaleString() : 'Never'}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <button
-                        onClick={() => handleToggleRepoStatus(repo)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
-                          repo.is_active
-                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                            : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                        }`}
-                      >
-                        {repo.is_active ? 'Active' : 'Inactive'}
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Jira Project Mapping Section */}
-      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-              <Layers className="w-4 h-4 text-purple-600" />
-              Jira Project-to-Repository Mappings
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Configure which repositories Jira tickets are authorized to target.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-slate-600">Jira Project:</span>
-              <select
-                value={selectedProjectKey}
-                onChange={(e) => setSelectedProjectKey(e.target.value.toUpperCase())}
-                className="px-2.5 py-1 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500 text-slate-800"
-              >
-                {availableProjects && availableProjects.length > 0 ? (
-                  availableProjects.map((p) => {
-                    const key = p.key || p.jira_project_key || p.id;
-                    const name = p.name || key;
-                    return (
-                      <option key={key} value={key}>
-                        {key} ({name})
-                      </option>
-                    );
-                  })
-                ) : (
-                  <option value="">No Jira projects found</option>
-                )}
-              </select>
-            </div>
-
-            <button
-              onClick={() => setAddMappingModalOpen(true)}
-              className="px-3 py-1.5 text-xs font-semibold text-white bg-purple-600 rounded-lg hover:bg-purple-700 shadow-xs transition flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Mapping
-            </button>
-          </div>
-        </div>
-
-        {/* Mappings List */}
-        {mappingsLoading ? (
-          <div className="text-center py-8 text-xs text-slate-400">Loading mappings...</div>
-        ) : projectMappings.length === 0 ? (
-          <div className="text-center py-8 px-4 bg-slate-50 rounded-lg border border-dashed border-slate-200">
-            <Layers className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-            <p className="text-xs font-semibold text-slate-700">No repositories mapped to project {selectedProjectKey}.</p>
-            <p className="text-[11px] text-slate-500 mt-1">
-              Map an authorized repository to allow AI agents to resolve tickets under this Jira project.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {projectMappings.map((m) => (
-              <div
-                key={m.id}
-                className="p-4 bg-slate-50/70 border border-slate-200/80 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-900">
-                      {m.repository?.full_name || m.repository_id}
-                    </span>
-                    {m.is_primary && (
-                      <span className="px-1.5 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded">
-                        Primary Codebase
-                      </span>
-                    )}
-                    <span className="px-1.5 py-0.5 bg-purple-100 text-purple-700 text-[10px] font-semibold rounded">
-                      Priority {m.priority}
-                    </span>
-                    {m.allow_multi_project_mapping && (
-                      <span className="px-1.5 py-0.5 bg-blue-100 text-blue-700 text-[10px] font-semibold rounded">
-                        Multi-Project Allowed
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-500 flex items-center gap-3">
-                    <span>Branch: <code className="font-mono text-purple-700">{m.branch_mapping_rule}</code></span>
-                    <span>•</span>
-                    <span>Auto-PR: {m.auto_pr_enabled ? 'Enabled' : 'Disabled'}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-end sm:self-auto">
-                  <button
-                    onClick={() => handleRemoveMapping(m.repository_id)}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                    title="Remove Mapping"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {githubSelection && (
+        <GitHubLinkDialog
+          selection={githubSelection}
+          onClose={closeGithubSelection}
+          onLinked={(message) => {
+            setGithubSelection(null);
+            showNotification('success', message);
+            loadAllData();
+          }}
+        />
+      )}
 
       {/* Modal: Add Project Repository Mapping */}
       {addMappingModalOpen && (
